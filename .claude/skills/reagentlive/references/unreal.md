@@ -1,0 +1,70 @@
+# Unreal reads and scans
+
+## The library
+
+- `unreal.ref(x)` takes a ref, its printed text, an address, an exact
+  name, or a row holding one as `ref` (a `find` or `each` row, an object
+  field's `get` value); every `unreal.*` function takes the same. A `ue.*`
+  primitive takes a ref, its text or a result's ref value, not a row: pass
+  the row's `.ref` (`ue.info(row.ref)`).
+- An exact name resolves to the first object of that name that is no
+  `Package` (an asset's package shares its name); give a package path
+  (`/Game/...`) for the package. A name found once is cached for the
+  session and checked on each use.
+- **The game world:** `unreal.world()`, the game engine viewport's world.
+  Two live `World` objects are common (a streamed level): don't take the
+  first `find{class = 'World'}` row.
+- `unreal.fields` rows carry `class_name` (`struct_name`) beside an object
+  (struct) property's `class` (`struct`) ref, also on an array's `inner`.
+  When a target renames stock fields, `unreal.field(x, {name, owner, class,
+  type, struct, array})` finds the field by name first, else the unique match
+  declared by `owner`; `unreal.follow(x, {class, name, owner, getter})`
+  follows it (preferring a pure engine getter when calls are on);
+  `unreal.derives(x, name)` checks inheritance; `unreal.alive(x)` filters out
+  dying or pending-kill objects. `diff.values(before, after)` and
+  `diff.snap(addr, n)` / `diff.mem(snap)` diff decoded snapshots or raw bytes
+  across an in-game action. `unreal.describe`,
+  `unreal.type`, `unreal.fields`, `unreal.functions`, `unreal.find`,
+  `unreal.each`, `unreal.get`, `unreal.entries`, `unreal.decode`:
+  `describe('unreal')` lists them with their signatures, from the file
+  headers in `scripts/lib/ue/`, which say what each returns.
+- Primitives for what the library lacks: `ue.objects` (integer arrays of
+  a table range), `ue.info`, `ue.read(ref, offset, n)`, `ue.props`,
+  `ue.super`, `ue.funcs`, `ue.params`, `ue.enum`, `ue.script`,
+  `ue.interfaces`, `ue.name`, `ue.names`, `ue.text`.
+- **Read rows of a DataTable:** `unreal.rows(table, {n, first, fields,
+  match, nonzero})` gives `{name, row}` pages (32 by default) with `next`;
+  pass `next` back as `first`. A page may span ticks (rows with FText
+  cost milliseconds each). A refusal naming `RowMap` means the table's
+  native map is not where the stock layout has it: don't read it by hand
+  at a guessed offset.
+- **List an enum:** `unreal.enum('EName')` gives every `{name, value}`;
+  a field's enum value already reads `{value, name}`.
+- `unreal.functions` lists a class chain's functions, then its native
+  interfaces' (`interface = true`); those cannot be called on the object:
+  call the class's own implementation.
+
+## Values
+
+- `get` takes an instance: on a class or struct it refuses and names where
+  the values are (its instances, or `Default__<Class>`). Enums read
+  `{value, name}`. `nonzero` leaves out zero fields of every kind, at
+  every struct level: empty containers, all-zero raw bytes (an unbound
+  delegate) and structs whose members are all zero; array elements stay.
+- A `find` or `each` answer with a `note` applied a filter only in part
+  (a layout group off): say so before trusting the rows.
+- FText values read as their display string (`ue.text(x, offset)`, read
+  where the text lives when it runs; through the engine's
+  `Conv_TextToString` on the game thread); `{text = false, error}` when the
+  engine cannot make one. Each conversion costs as an engine call does
+  (the engine-calls reference).
+
+## Scans
+
+Scans span ticks and finish across a loading screen: `unreal.census`
+(instances per class), `unreal.name_find` (pooled names, with a cursor),
+`unreal.refs` (functions whose bytecode uses a name), `unreal.owner` (the
+object holding an address), `unreal.route` (reference chains to an
+object), `unreal.exec_entries` (native functions' entries).
+`scripts/lib/ue/scans.lua` says what each returns; their timings:
+the internal design notes (not published).

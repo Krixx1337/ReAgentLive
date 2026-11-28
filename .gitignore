@@ -1,6 +1,5 @@
-# Build trees (the presets build into out/), personal presets and Python caches.
-out/
-CMakeUserPresets.json
 __pycache__/
 *.pyc
-# The user's own skill lessons (references/improving.md).
+.pytest_cache/
+out/
+

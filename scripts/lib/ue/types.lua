@@ -1,0 +1,371 @@
+-- types.lua: refs, objects and types for the ue library (unreal.*).
+-- unreal.ref(x): a ref from a ref, a ref value, its text (ue:Class@0x...#i),
+--   an address, an exact name (an asset before the Package of its name) or
+--   a row holding one as ref; every unreal.* function takes these. A row
+--   is what find, each and an object field's get give; a name found once is
+--   cached for the session;
+--   unreal.describe(x): an object's name, class, outer,
+--   path and slot; unreal.type(x): the struct an object's fields come from;
+--   unreal.fields(x): every field of its type chain, most derived first, each
+--   with owner (the struct declaring it) and, for an object, class or struct
+--   property, class_name or struct_name beside the class or struct ref;
+--   unreal.derives(x, name): whether a class, struct or object's class is
+--   name or derives from it;
+--   unreal.field(x, {name, owner, type, class, struct, array}): one field of
+--   x by name (any case) first, else the unique field matching type/class/
+--   struct among owner's fields (or any owner); returns prop, how, candidates
+--   (nil, why, candidates when zero or ambiguous);
+--   unreal.functions(x): the functions of its class chain and its native
+--   interfaces; unreal.enum(x): every {name, value} of an enum (by exact
+--   name, the first object of that name that is an enum, or any ref), in
+--   order.
+-- needs: ue
+if not ue then return end
+local U = unreal or {}
+unreal = U
+local P = U._ or {}
+U._ = P
+
+local ue, rl = ue, rl
+local type, ipairs, error, pcall, tostring = type, ipairs, error, pcall, tostring
+local mtype = math.type
+local sformat, slower, sfind = string.format, string.lower, string.find
+local tconcat, tinsert = table.concat, table.insert
+
+P.MaxOuterSteps = 16
+
+-- A ref from anything a chunk or a client holds; raises when none.
+function U.ref(x, depth)
+  local kind = type(x)
+  if kind == 'userdata' then return x end
+  if kind == 'table' then
+    -- A row (find, each, an object field's get: {ref, name, class}) passes on its ref; a ref value is
+    -- {ref = {index, serial, address}, kind, class}, whose ref is a list.
+    local inner = x.ref
+    if inner ~= nil and x.kind == nil and not (type(inner) == 'table' and inner[1] ~= nil) and (depth or 0) < 2 then
+      return U.ref(inner, (depth or 0) + 1)
+    end
+    return ue.ref(x)
+  end
+  if mtype(x) == 'integer' then
+    local r = ue.object(x)
+    if not r then error(sformat('unreal.ref: no object at 0x%x (in its own table slot)', x), 2) end
+    return r
+  end
+  if kind == 'string' then
+    if sfind(x, '^ue:[^@%s]*@0[xX]%x+#%d') then return ue.ref(x) end  -- a ref's printed text
+    local hit = P.named(x)
+    if not hit then error('unreal.ref: no object named ' .. x, 2) end
+    return hit
+  end
+  error('unreal.ref: give a ref, a ref value a result gave ({ref = {...}}), its text (ue:Class@0x...#index), an address, '
+        .. 'an exact name, or a row with one as its ref (find, get)', 2)
+end
+
+-- Whether r is a class or struct (it has a super struct slot).
+function P.is_struct(r)
+  return (pcall(ue.super, r))
+end
+
+-- An object by exact name: the first that is no Package, since a package
+-- shares its asset's name (/Game/Data/DT_X holds DT_X); a Package only when
+-- no other object has the name, or for a package path (a name with '/').
+function P.named(text)
+  if sfind(text, '/', 1, true) then return P.by_name(text, 'path') end
+  local package  -- the first Package of the name, seen by the same walk
+  local hit = P.by_name(text, 'object', function(r, info)
+    if info.class_name ~= 'Package' then return true end
+    package = package or r
+    return false
+  end)
+  return hit or package
+end
+
+-- A class or struct by exact name.
+function U.struct(name)
+  local hit = type(name) == 'string' and P.by_name(name, 'struct', function(r) return P.is_struct(r) end)
+  if hit then return hit end
+  error('unreal.struct: no class or struct named ' .. tostring(name), 2)
+end
+
+-- The struct an object's fields come from: itself for a class or struct, else its class.
+function U.type(x)
+  local r = U.ref(x)
+  if P.is_struct(r) then return r end
+  return ue.info(r).class
+end
+
+-- The outer chain's names, innermost last, and the object's path.
+function P.path(info)
+  local parts, outer, steps = {info.path_name or info.name}, info.outer, 0
+  while outer and steps < P.MaxOuterSteps do
+    local up = ue.info(outer)
+    tinsert(parts, 1, up.path_name or up.name)
+    outer, steps = up.outer, steps + 1
+  end
+  return tconcat(parts, '.')
+end
+
+-- {ref, addr, index, serial?, name, class, outer?, path, flags, super?, size?}
+function U.describe(x)
+  local r = U.ref(x)
+  local i = ue.info(r)
+  local row = {ref = r, addr = i.address, index = i.index, name = i.name, class = i.class_name, flags = i.flags,
+               path = P.path(i)}
+  if i.serial ~= 0 then row.serial = i.serial end
+  if i.outer then row.outer = ue.info(i.outer).name end
+  local ok, up, size = pcall(ue.super, r)
+  if ok then
+    row.size = size
+    if up then row.super = ue.info(up).name end
+  end
+  return row
+end
+
+-- A struct's members (its own and inherited, most derived first), each with
+-- its owner; memo: a table kept for one call (decoding asks often).
+function P.members(t, memo)
+  local key = memo and tostring(t)
+  if memo and memo[key] then return memo[key] end
+  local out, depth = {}, 0
+  while t and depth < 64 do
+    local owner = ue.info(t).name
+    for _, p in ipairs(ue.props(t)) do
+      p.owner = owner
+      out[#out + 1] = p
+    end
+    t = ue.super(t)
+    depth = depth + 1
+  end
+  if memo then memo[key] = out end
+  return out
+end
+
+-- Every field of x's type chain: {name, type, offset, size, owner, ...} as ue.props gives them, with
+-- class_name (and struct_name) beside a class (struct) ref, so a row reads without another call.
+local function named(p)
+  if p.class and p.class_name == nil then p.class_name = ue.info(p.class).name end
+  if p.struct and p.struct_name == nil then p.struct_name = ue.info(p.struct).name end
+  if p.inner then named(p.inner) end
+  if p.value then named(p.value) end
+end
+function U.fields(x)
+  local out = P.members(U.type(x))
+  for i = 1, #out do named(out[i]) end
+  return out
+end
+
+local ObjectLike = {
+  ObjectProperty = true, ObjectPtrProperty = true,
+  WeakObjectProperty = true, LazyObjectProperty = true,
+}
+
+-- The object class a property holds (single or array inner) and whether it is an array.
+function P.held_class(p)
+  if ObjectLike[p.type] and p.class then return p.class, false end
+  if p.type == 'ArrayProperty' and p.inner and ObjectLike[p.inner.type] and p.inner.class then
+    return p.inner.class, true
+  end
+end
+
+function U.derives(x, name)
+  if not x or type(name) ~= 'string' then return false end
+  local t = U.type(x)
+  for _ = 1, 64 do
+    if not t then return false end
+    if ue.info(t).name == name then return true end
+    t = ue.super(t)
+  end
+  return false
+end
+
+local function field_names(list)
+  local out = {}
+  for i, p in ipairs(list) do out[i] = p.owner .. '.' .. p.name end
+  return tconcat(out, ', ')
+end
+
+-- Find a field by name (any case, matching filter) first, else the unique field
+-- matching {type, class, struct, array} declared by owner (or any owner).
+function U.field(x, opts)
+  if type(opts) == 'string' then opts = {name = opts} end
+  if type(opts) ~= 'table' then error('unreal.field: give a field name or {name, owner, type, class, struct, array}', 2) end
+  local name, owner, kind, cls_name, struct_name, want_array =
+    opts.name, opts.owner, opts.type, opts.class, opts.struct, opts.array
+  local function fits(p)
+    if cls_name then
+      local held, is_arr = P.held_class(p)
+      if not held then return false end
+      if want_array ~= nil and is_arr ~= want_array then return false end
+      if not U.derives(held, cls_name) then return false end
+    elseif want_array ~= nil and (p.type == 'ArrayProperty') ~= want_array then
+      return false
+    end
+    if kind and p.type ~= kind then return false end
+    if struct_name and (p.type ~= 'StructProperty' or p.struct_name ~= struct_name) then return false end
+    return true
+  end
+  local fields = U.fields(x)
+  if name then
+    local want = slower(name)
+    for i, p in ipairs(fields) do
+      if slower(p.name) == want and fits(p) then return p, 'name', {p} end
+      if (i & 15) == 0 then P.breathe() end
+    end
+  end
+  local found = {}
+  for i, p in ipairs(fields) do
+    if fits(p) and (not owner or p.owner == owner) then found[#found + 1] = p end
+    if (i & 15) == 0 then P.breathe() end
+  end
+  if #found == 1 then return found[1], 'type: ' .. found[1].owner .. '.' .. found[1].name, found end
+  local what = cls_name or struct_name or kind or name or 'matching'
+  if #found > 1 then return nil, sformat('ambiguous %s: %s', what, field_names(found)), found end
+  return nil, sformat('no %s field%s', what, owner and (' on ' .. owner) or ''), found
+end
+
+-- The functions of x's class chain: {fn, name, owner, flags}, then those of
+-- each native interface a class of the chain implements, once each:
+-- {fn, name, owner (the interface), flags, interface = true, offset (the
+-- interface part's in an instance)}. ue.call refuses those: through
+-- ProcessEvent on the object they would run another function. An interface
+-- list that does not read lists nothing more.
+function U.functions(x)
+  local t, out, depth, chain = U.type(x), {}, 0, {}
+  while t and depth < 64 do
+    chain[#chain + 1] = t
+    local owner = ue.info(t).name
+    for _, f in ipairs(ue.funcs(t)) do
+      f.owner = owner
+      out[#out + 1] = f
+    end
+    t = ue.super(t)
+    depth = depth + 1
+  end
+  local seen = {}
+  for _, c in ipairs(chain) do
+    local ok, list = pcall(ue.interfaces, c)
+    if not ok then break end
+    for _, entry in ipairs(list) do
+      local key = ue.info(entry.class).index
+      if not seen[key] then
+        seen[key] = true
+        local owner = ue.info(entry.class).name
+        for _, f in ipairs(ue.funcs(entry.class)) do
+          f.owner, f.interface, f.offset = owner, true, entry.offset
+          out[#out + 1] = f
+        end
+      end
+    end
+  end
+  return out
+end
+
+-- unreal.enum(x): ue.enum of x; an exact name takes the first object so
+-- named that is an enum (a struct or a property may share its name).
+function U.enum(x)
+  if type(x) == 'string' and not sfind(x, '^ue:') then
+    local hit = P.by_name(x, 'enum', function(r) return (pcall(ue.enum, r)) end)
+    if hit then return ue.enum(hit) end
+    local others = #U.find{name = x, exact = true, max = 16}
+    error(sformat('unreal.enum: no enum named %s (%d other objects by that name)', x, others), 2)
+  end
+  return ue.enum(U.ref(x))
+end
+
+-- The fields of a member list as one line, each declaring struct named,
+-- most derived first ("A: x, y; B: z, 3 more"), at most cap names
+-- each, so a big derived class never hides its bases' fields.
+P.MaxFieldsPerStruct = 12
+function P.field_list(list, cap)
+  cap = cap or P.MaxFieldsPerStruct
+  local parts, names, owner, extra = {}, {}, nil, 0
+  local function flush()
+    if not owner then return end
+    local text = #names > 0 and tconcat(names, ', ') or 'none'
+    if extra > 0 then text = sformat('%s, %d more', text, extra) end
+    parts[#parts + 1] = owner .. ': ' .. text
+  end
+  for _, p in ipairs(list) do
+    if p.owner ~= owner then flush() owner, names, extra = p.owner, {}, 0 end
+    if #names < cap then names[#names + 1] = p.name else extra = extra + 1 end
+  end
+  flush()
+  return #parts > 0 and tconcat(parts, '; ') or 'none'
+end
+
+-- A member of a struct by name (any case), or nil and its fields as one line (P.field_list).
+function P.member(t, name, memo)
+  local list = P.members(t, memo)
+  local want = slower(name)
+  for _, p in ipairs(list) do
+    if slower(p.name) == want then return p end
+  end
+  return nil, P.field_list(list)
+end
+
+-- Yields while this tick has no budget left, then waits for the game
+-- thread: library loops call it between steps, and it returns true when it
+-- yielded (the caller revalidates what it read before). It yields when less
+-- is left than the margin or than twice the dearest step seen on this tick
+-- (the time between two of its calls), so a step dearer than the margin
+-- (an unoptimized build, a slow frame, a big batch) still ends in time.
+-- Where rl.yield cannot yield (a script-made coroutine, a C call such as a
+-- table.sort comparator) it does nothing and the chunk runs on under its
+-- deadline, as before.
+P.Margin = 1500
+P.EnterMargin = 1000
+local last_tick, last_us, dearest = -1, 0, 0
+local function try_yield()
+  return (pcall(rl.yield))
+end
+-- Waits for a game-thread tick; raises at once (unavailable, the op's own
+-- message) when none ever ran, since then waiting is in vain.
+function P.wait_game()
+  while not rl.on_game_thread() do
+    local ok, why = pcall(ue.count)
+    if not ok and sfind(tostring(why), 'no engine tick has run yet', 1, true) then error(why, 0) end
+    rl.yield()
+  end
+end
+function P.breathe()
+  local tick, now = rl.tick(), rl.time_us()
+  if tick ~= last_tick then
+    last_tick, dearest = tick, 0
+  elseif now - last_us > dearest then
+    dearest = now - last_us
+  end
+  last_us = now
+  local left = rl.budget_us()
+  if (left < P.Margin or left < 2 * dearest) and try_yield() then
+    P.wait_game()
+    last_tick, last_us, dearest = rl.tick(), rl.time_us(), 0
+    return true
+  end
+  return false
+end
+-- A library entry point's first step: when less than margin (EnterMargin)
+-- is left of this tick's budget it yields once, so a call that starts late
+-- in a tick (right after a walk, say) runs on a fresh one instead of at
+-- its deadline; it also starts the step timing breathe uses. Values a
+-- chunk read before the call may be from an earlier frame then. It yields
+-- at most once a call, so a call always makes progress.
+function P.enter(margin)
+  if rl.budget_us() < (margin or P.EnterMargin) then
+    local game = rl.on_game_thread()
+    if try_yield() then
+      if game then P.wait_game() end
+      last_tick, last_us, dearest = rl.tick(), rl.time_us(), 0
+      return true
+    end
+  end
+  local tick = rl.tick()
+  if tick ~= last_tick then last_tick, dearest = tick, 0 end
+  last_us = rl.time_us()
+  return false
+end
+
+-- Whether text is in s, any case (plain, no patterns).
+function P.contains(s, text)
+  return sfind(slower(s), slower(text), 1, true) ~= nil
+end

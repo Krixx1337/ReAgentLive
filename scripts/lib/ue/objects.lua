@@ -1,0 +1,350 @@
+-- objects.lua: walks of the object table for the ue library (unreal.*).
+-- unreal.find{name, class, outer, exact, live, max, first, accept}: objects
+--   by name text and/or class (or a parent class), as rows {ref, name,
+--   class, outer}; first: stop at max rows (more is then nil); accept(ref,
+--   info): keep only the objects it returns true for, before max;
+-- unreal.each{class, fields, outer, live, max, where}: one row per object
+--   with the chosen fields' values;
+-- unreal.follow(x, {class, name, owner, getter, index, array}): follow an
+--   object/weak/array field on x (preferring pure getter when engine calls
+--   are on) and return ref, how (or nil, how);
+-- unreal.alive(x): true when the engine still counts x live (not destroyed
+--   flags and KismetSystemLibrary.IsValid when calls are on), false when
+--   gone or pending kill, nil when unknown; returns alive, why;
+-- unreal.world(): the current game world, GameEngine's GameViewport's World
+--   (a streamed level is a second live World), then {engine, viewport, how}.
+-- The walks run the table in batches of ue.objects and yield when the
+-- tick's budget runs low, so a whole-table walk spans ticks (and waits out
+-- a loading screen); a chunk calling them is no longer on one tick. An
+-- exact name found once is kept per session (a bounded name-to-ref cache);
+-- each hit is checked live, and a stale one is dropped and walked again.
+-- needs: ue
+if not ue then return end
+local U = unreal or {}
+unreal = U
+local P = U._ or {}
+U._ = P
+
+local ue, rl = ue, rl
+local type, ipairs, pcall, error, tostring, tonumber = type, ipairs, pcall, error, tostring, tonumber
+local mtype = math.type
+local slower, sfind, smatch = string.lower, string.find, string.match
+
+local Batch = 1024
+-- With a name test the batch is smaller: a name the cache lacks costs a
+-- pooled-name read, so each step between budget checks stays short.
+local NamedBatch = 256
+-- The name cache starts over past this many names: growing a hash table
+-- rehashes all of it in one step (1.8 ms at 64k names, unoptimized), which
+-- no budget check can split; at this size the dearest rehash stays small.
+local NameCacheMax = 4096
+local TemplateFlags = 0x10 | 0x20  -- RF_ClassDefaultObject, RF_ArchetypeObject
+local NoParents = 'the struct group is off, so a class matched by its own name only (no parent classes)'
+
+-- Whether a class (by its slot index) is named want or derives from it; cached per call.
+-- state.note says when the parents could not be read.
+local function class_matches(index, want, cache, state)
+  local known = cache[index]
+  if known ~= nil then return known end
+  local match, t, depth = false, ue.ref(index), 0
+  while t and depth < 64 do
+    if slower(ue.info(t).name) == want then
+      match = true
+      break
+    end
+    local ok, up = pcall(ue.super, t)
+    if not ok then
+      if sfind(tostring(up), 'layout check failed', 1, true) or sfind(tostring(up), 'checking the engine layout', 1, true) then
+        state.note = NoParents
+      end
+      break
+    end
+    t, depth = up, depth + 1
+  end
+  cache[index] = match
+  return match
+end
+
+P.class_matches = class_matches
+P.TemplateFlags = TemplateFlags
+
+-- Whether an outer up the object's chain is the outer ref or has text in its name.
+local function outer_matches(info, outer)
+  local up, steps = info.outer, 0
+  while up and steps < P.MaxOuterSteps do
+    if type(outer) == 'string' then
+      local o = ue.info(up)
+      if P.contains(o.name, outer) then return true end
+      up = o.outer
+    else
+      if up == outer then return true end
+      up = ue.info(up).outer
+    end
+    steps = steps + 1
+  end
+  return false
+end
+
+-- A name filter over (base text, raw pooled text, number): an object's full
+-- name is its base, or base_N for number N + 1. Most objects have number 0,
+-- so the base alone decides; the full name is built only for numbered ones
+-- whose text could reach into the suffix. exact: the whole name, case
+-- sensitive; a text with '/' (a package path) is compared with the raw text.
+local function name_test(text, exact)
+  if not text or text == '' then return nil end
+  if exact then
+    local stem, n = smatch(text, '^(.*)_(%d+)$')
+    n = n and tonumber(n)
+    local path = sfind(text, '/', 1, true) ~= nil
+    return function(b, raw, number)
+      if number == 0 then return b == text or (path and raw == text) end
+      return stem ~= nil and number == n + 1 and (b == stem or (path and raw == stem))
+    end
+  end
+  local want = slower(text)
+  local spans = sfind(want, '[_%d]') ~= nil
+  return function(b, raw, number)
+    local lower = slower(b)
+    if sfind(lower, want, 1, true) then return true end
+    return spans and number > 0 and sfind(lower .. '_' .. (number - 1), want, 1, true) ~= nil
+  end
+end
+
+-- unreal.find{...}: rows {ref, name, class, outer}; at most max (200), then
+-- a second value true when there were more, and a third, a note, when a
+-- filter could not be applied in full. exact: the whole name, case
+-- sensitive, and the walk stops at the first (first does the same for any
+-- filter). A step that read a name or a class the call had not seen checks
+-- the budget soon, so a slice of uncached names stays inside it. A hit
+-- whose slot holds another object than the batch saw (a yield let the
+-- game run) is left out.
+local function walk(args)
+  local name, exact, live, accept = args.name or args[1], args.exact, args.live, args.accept
+  local cls = args.class and slower(args.class)
+  local outer = args.outer
+  if outer ~= nil and type(outer) ~= 'string' then outer = U.ref(outer) end
+  local max = args.max or (exact and 1) or 200
+  local stop = exact or args.first
+  if not name and not cls and outer == nil then error('unreal.find: give name, class or outer', 3) end
+  if accept ~= nil and type(accept) ~= 'function' then error('unreal.find: accept is a function(ref, info)', 3) end
+  local test = name_test(name, exact)
+  local batch = test and NamedBatch or Batch
+  local rows, classes, bases, raws, state, cached = {}, {}, {}, {}, {}, 0
+  P.enter(P.Margin)
+  P.wait_game()
+  local from, count = 0, ue.count()
+  while from < count do
+    local idx, cl, nm, nb, fl, at = ue.objects(from, batch)
+    local paid = 0  -- name or class reads since the last budget check
+    for i = 1, #idx do
+      if paid >= 4 or (i & 7) == 0 then
+        P.breathe()
+        paid = 0
+      end
+      local ok = true
+      if test then
+        local n = nm[i]
+        local b = bases[n]
+        if b == nil then
+          if cached >= NameCacheMax then bases, raws, cached = {}, {}, 0 end
+          local raw = ue.name(n)
+          b = raw and smatch(raw, '[^/]*$') or false  -- an object's name is the text after the last '/'
+          bases[n], raws[n], cached, paid = b, raw or false, cached + 1, paid + 1
+        end
+        ok = b and test(b, raws[n], nb[i])
+      end
+      if ok and live then ok = (fl[i] & TemplateFlags) == 0 end
+      if ok and cls then
+        local c = cl[i]
+        if c >= 0 and classes[c] == nil then paid = paid + 1 end
+        ok = c >= 0 and class_matches(c, cls, classes, state)
+      end
+      if ok then
+        local r = ue.ref(idx[i])
+        local info = r and ue.info(r)
+        if info and info.address == at[i] then
+          if outer ~= nil then ok = outer_matches(info, outer) end
+          if ok and accept then ok = accept(r, info) end
+          if ok then
+            if #rows >= max then return rows, true, state.note end
+            local row = {ref = r, name = info.name, class = info.class_name}
+            if info.outer then row.outer = ue.info(info.outer).name end
+            rows[#rows + 1] = row
+            if stop and #rows >= max then
+              if exact then return rows, false, state.note end
+              return rows, nil, state.note
+            end
+          end
+        end
+      end
+    end
+    from = from + batch
+    P.breathe()
+  end
+  return rows, false, state.note
+end
+
+function U.find(args)
+  if type(args) == 'string' then args = {name = args} end
+  return walk(args or {})
+end
+
+-- The name-to-ref cache: what was asked (a kind and the name) to its ref,
+-- per session (the library's state lives in it), at most NameRefs entries,
+-- then it starts over. A hit is used only while the ref still names its
+-- object (ue.info raises stale_ref otherwise) and accept still takes it.
+local NameRefs = 256
+P.name_refs = P.name_refs or {n = 0, refs = {}}
+
+-- The first object named text (exact) that accept(ref, info) takes, or nil;
+-- kind names the lookup in the cache.
+function P.by_name(text, kind, accept)
+  local cache = P.name_refs
+  local key = kind .. '|' .. text
+  local hit = cache.refs[key]
+  if hit then
+    local ok, info = pcall(ue.info, hit)
+    if ok and (not accept or accept(hit, info)) then return hit end
+    cache.refs[key] = nil
+  end
+  local row = walk{name = text, exact = true, max = 1, accept = accept}[1]
+  if not row then return nil end
+  if cache.n >= NameRefs then cache.refs, cache.n = {}, 0 end
+  cache.refs[key], cache.n = row.ref, cache.n + 1
+  return row.ref
+end
+
+-- unreal.each{class, fields = {paths}, outer, live (default true), max
+-- (default 200), where = function(row) ... end}: rows {ref, name, <path> =
+-- value}; a path that fails gives {error = message} in its place. More and
+-- a note as find returns them.
+function U.each(args)
+  args = args or {}
+  if not args.class then error('unreal.each: give class', 2) end
+  local live = args.live
+  if live == nil then live = true end
+  local hits, more, note = U.find{class = args.class, outer = args.outer, live = live, max = args.max or 200}
+  local paths, where = args.fields or {}, args.where
+  local out, memo = {}, {}
+  for _, hit in ipairs(hits) do
+    P.breathe()
+    local ok, row = pcall(function()
+      local r = {ref = hit.ref, name = hit.name}
+      for _, path in ipairs(paths) do
+        local fine, value = pcall(P.get_one, hit.ref, path, memo, args)
+        if fine then r[path] = value else r[path] = {error = tostring(value)} end
+      end
+      return r
+    end)
+    if ok and (not where or where(row)) then out[#out + 1] = row end
+  end
+  return out, more, note
+end
+
+local function short_err(err)
+  local text = tostring(err):match('^[^\n]*') or ''
+  for _ = 1, 4 do
+    local rest = text:match('^.-%.lua:%d+: (.*)$') or text:match('^%[string "[^"]*"%]:%d+: (.*)$')
+    if not rest then break end
+    text = rest
+  end
+  if #text > 160 then text = text:sub(1, 157) .. '...' end
+  return text
+end
+
+local function calls_on()
+  local ok, layout = pcall(ue.layout)
+  return ok and layout.calls == true
+end
+
+local function ref_of(v)
+  return type(v) == 'table' and v.ref and U.ref(v.ref) or nil
+end
+
+-- Follow an object/weak/array field on x (by name, else unique type match on
+-- owner), preferring pure getter when engine calls are on.
+function U.follow(x, opts)
+  if type(opts) ~= 'table' then error('unreal.follow: give {class, name, owner, getter, index, array}', 2) end
+  local r, how
+  local p, why = U.field(x, {class = opts.class, name = opts.name, owner = opts.owner, array = opts.array})
+  if p then
+    local _, is_arr = P.held_class(p)
+    local path = is_arr and (p.name .. '[' .. (opts.index or 0) .. ']') or p.name
+    local ok, v = pcall(U.get, x, path)
+    r = ok and ref_of(v) or nil
+    how = why .. (r and '' or (ok and ' (null)' or (': ' .. short_err(v))))
+  else
+    how = why
+  end
+  local getter = opts.getter
+  if getter then
+    if not calls_on() then return r, how .. '; ' .. getter .. ': engine calls off' end
+    local ok, out = pcall(U.call_pure, x, getter)
+    local g = ok and ref_of(out.ReturnValue) or nil
+    if ok then
+      if p then how = how .. (g == r and '; ' .. getter .. ' agrees' or '; ' .. getter .. ' differs: its answer kept')
+      else how = getter end
+      return g, how
+    end
+    how = how .. '; ' .. getter .. ' failed: ' .. short_err(out)
+  end
+  return r, how
+end
+
+local DestroyedFlags = 0x8000 | 0x10000  -- RF_BeginDestroyed, RF_FinishDestroyed
+
+function U.alive(x)
+  local okr, ref = pcall(U.ref, x)
+  if not okr then return false, 'gone: ' .. short_err(ref) end
+  local ok, info = pcall(ue.info, ref)
+  if not ok then return false, 'gone: ' .. short_err(info) end
+  if (info.flags & DestroyedFlags) ~= 0 then return false, 'being destroyed (object flags)' end
+  if not calls_on() then return nil, 'KismetSystemLibrary.IsValid: engine calls off' end
+  local valid = P.is_valid
+  if valid and (not pcall(ue.info, valid[1]) or not pcall(ue.info, valid[2])) then valid = nil end
+  if not valid then
+    local okc, cls = pcall(U.ref, 'KismetSystemLibrary')
+    if okc then
+      for _, f in ipairs(U.functions(cls)) do
+        if f.name == 'IsValid' and f.owner == 'KismetSystemLibrary' then
+          valid = {cls, f.fn}
+          break
+        end
+      end
+    end
+    P.is_valid = valid or false
+  end
+  if not valid then return nil, 'no KismetSystemLibrary.IsValid' end
+  local okv, out = pcall(U.call_pure, valid[1], valid[2], {ref})
+  if not okv then return nil, 'KismetSystemLibrary.IsValid failed: ' .. short_err(out) end
+  if out.ReturnValue == false then return false, 'pending kill (KismetSystemLibrary.IsValid)' end
+  return true, 'KismetSystemLibrary.IsValid'
+end
+
+-- unreal.world(): the world the game engine's viewport shows. The engine
+-- object lives as long as the process, so its ref is kept for the session
+-- (checked live on each call).
+function U.world()
+  P.enter()
+  local engine = P.engine_ref
+  if engine and not pcall(ue.info, engine) then engine = nil end
+  if not engine then
+    for _, cls in ipairs{'GameEngine', 'Engine'} do
+      local row = walk{class = cls, live = true, max = 1, first = true}[1]
+      if row then
+        engine = row.ref
+        break
+      end
+    end
+    if not engine then error('unreal.world: no live GameEngine or Engine object', 2) end
+    P.engine_ref = engine
+  end
+  local how = {}
+  local viewport, world
+  viewport, how.viewport = U.follow(engine, {class = 'GameViewportClient', name = 'GameViewport', owner = 'Engine', array = false})
+  if viewport then world, how.world = U.follow(viewport, {class = 'World', name = 'World', owner = 'GameViewportClient', array = false}) end
+  if not world then
+    error('unreal.world: no current world (' .. (how.world or how.viewport) .. '); between levels the viewport has none', 2)
+  end
+  return world, {engine = engine, viewport = viewport, how = how}
+end

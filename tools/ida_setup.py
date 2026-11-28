@@ -2,7 +2,7 @@
 
     python -I tools/ida_setup.py [--install] [--loaders <dir>] [--python <exe>]
 
-The IDA side is the repo's reagentlive_ida package (src/reagentlive/frontends/ida) and a loader stub,
+The IDA side is the repo's reagentlive_ida package (ida) and a loader stub,
 reagentlive_loader.py, in IDA's user loaders folder (default: %APPDATA%\\Hex-Rays\\IDA Pro\\loaders).
 IDA imports the package from the repo through a path file, reagentlive_ida.pth, in its Python's
 site-packages (default Python: the one IDA's registry key Python3TargetDLL names), so it always runs
@@ -23,7 +23,7 @@ import subprocess
 import sys
 
 REPO_IDA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                        'src', 'reagentlive', 'frontends', 'ida')
+                        'ida')
 STUB = os.path.join(REPO_IDA, 'reagentlive_loader.py')
 STUB_NAME = 'reagentlive_loader.py'
 PTH_NAME = 'reagentlive_ida.pth'

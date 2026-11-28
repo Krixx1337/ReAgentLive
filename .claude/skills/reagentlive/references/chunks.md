@@ -1,0 +1,43 @@
+# Chunks, yields and deadlines
+
+## Inputs
+
+- Inputs go in `args` (`...` in the chunk), never spliced into the code:
+  addresses as `"0x..."` text, refs as results print them
+  (`ue:Actor@0x7ff6a1b2c3d0#123`).
+
+## Ticks and yields
+
+- A chunk runs on one tick, so what it reads is consistent, under the
+  call's `deadline_us`. It leaves the tick only at a yield point:
+  `rl.yield()`, a posted op (`mem.search`, `mem.copy`, `mem.region`,
+  `mem.regions`), or an `unreal.*` call. Every `unreal.*` entry point
+  (`get`, `call_pure`, `find`, `rows`, ...) first moves to a fresh tick
+  when under 1 ms of the budget is left, and the walks (`find`, `each`,
+  `rows`, the scans) yield on the budget as they go and wait out ticks off
+  the game thread. Values read before and after one may be from different
+  frames. Reads that must share a frame: `ue.*` and `mem.*` alone, or
+  compare `rl.tick()` before and after.
+- The library yields only inside its own calls, never in your code: a
+  loop of your own runs on until its deadline unless it yields.
+- A long loop of your own: `if rl.budget_us() < 1000 then rl.yield() end`
+  every few dozen steps. The scans (the Unreal reference) are such loops
+  already.
+- **A region walk is `mem.regions`, never `mem.region` in a loop:** each
+  `mem.region` costs its call a tick (hundreds of regions: hundreds of
+  ticks). `mem.regions{from, to, max}` gives up to `max` (4096) regions a
+  call; loop on its second value (`next`) until nil.
+- Bulk engine-call or text work spreads across ticks the same way (the
+  engine-calls reference has the cost).
+
+## Scripts before chunks
+
+- **A script before a chunk of your own:** `describe` with a word of the
+  job (`chain`, `vtable`, `actors`, `snapshot`, `class`) lists the
+  matching scripts, shipped and the project's, with their purpose. Each
+  header says its `args`, what it returns, an example and `needs:`; run it
+  with `file` and `args`.
+- A file of your own (`file`) for anything over about 20 lines, reused,
+  or likely to need fixing: edit it and rerun by path. A game-free one
+  that proves useful belongs in `reagentlive/scripts/`, a game's in the
+  project's script folder, each with the same header.

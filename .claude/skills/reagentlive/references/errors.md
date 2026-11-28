@@ -1,0 +1,34 @@
+# Status, errors and limits
+
+## `status`
+
+- `modules`: each module's state. `ue` `ready` reads objects; `ready;
+  layout groups off: ...` reads objects and names but not the groups it
+  lists (`return ue.layout().groups` says why each failed); `engine calls
+  off: <why>`: no `ue.call`/`call_pure`/`text`; `locating` or
+  `off: <why>`: core reads only (`mem.*`).
+- `last_engine_tick_age_ms` missing or large: no game-thread tick, so every
+  `ue` op is `unavailable`; core reads still answer.
+- Where a `draw` module gives that tick, `draw.find()` checks the
+  viewport's entry 4 and writes nothing; `draw.state()` then reads `mode`
+  `found`, with `entry_in_code` and `prologue`. Arming is the user's call
+  (SKILL.md, Rules).
+
+## Error kinds
+
+What each kind means: the internal design notes (not published) (Errors).
+
+| Kind | Do |
+|---|---|
+| `compile`, `runtime` | Fix the chunk; the message names the op and its signature, the traceback the line |
+| `stale_ref` | The object is gone or replaced: find it again |
+| `fault` | Unreadable memory: check the address; a backstop fault closed the session (the next call says so) |
+| `unavailable` | Not on the game thread, the module not ready, or a layout group off: wait, use core reads, or report the group's reason |
+| `limit` | The deadline, a memory cap, the result's caps or the timeout: narrow the chunk or yield first; raise the limit last |
+
+`deadline (N us)`: the chunk held one tick that long. Yield in your own
+loop (`if rl.budget_us() < 1000 then rl.yield() end`) or ask for less a
+call (`n`, `max`, fewer objects) before raising `deadline_us`: a chunk
+that does not yield then holds one frame of the game that long.
+| `agent` | Replaced, stalled or gone: rerun |
+| `helper` | The code helper crashed or timed out; it restarts on the next call: rerun, or narrow the call |

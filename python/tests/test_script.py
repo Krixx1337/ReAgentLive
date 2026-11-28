@@ -1,0 +1,186 @@
+"""The `script` typed read over the fake agent: the bytecode chunk, the decode here, the
+operand chunk and the rendered statements, without a live target."""
+import asyncio
+import json
+
+from conftest import error_of, result_of
+from fake_agent import Error
+from test_kismet import (Alive, Bytes, GetSpeed, Graph, Greater, Limit, Print, Result, Speed, Vehicle, Wide)
+from reagentlive.client import Client
+from reagentlive.kismet import cast, ex
+from reagentlive.log import CallLog
+from reagentlive.verbs import SCRIPT_CHUNK, SYMBOLS_CHUNK, Tools
+
+FN = {'ref': [12, 0, 0x7ff600001000], 'kind': 'ue', 'class': 'Function'}
+GRAPH = {'ref': [13, 0, Graph], 'kind': 'ue', 'class': 'Function'}
+GREATER = {'ref': [40, 0, Greater], 'kind': 'ue', 'class': 'Function'}
+KNOWN_PROPERTIES = {Speed: ('Speed', 'FloatProperty'), Wide: ('SpeedDouble', 'DoubleProperty'),
+                    Limit: ('Limit', 'DoubleProperty'), Result: ('Faster', 'BoolProperty'),
+                    Vehicle: ('Vehicle', 'ObjectProperty')}
+
+
+def compare_code():
+    b = Bytes()
+    (b.op(ex.Let).ptr(Speed).local(Speed)
+     .op(ex.Context).local(Vehicle).u32(14).ptr(Speed)
+     .op(ex.VirtualFunction).name(GetSpeed).op(ex.EndFunctionParms))
+    b.op(ex.Let).ptr(0).local(Wide).op(ex.Cast).op(cast.FloatToDouble).local(Speed)
+    b.op(ex.LetBool).local(Result).op(ex.CallMath).ptr(Greater).local(Wide).local(Limit).op(ex.EndFunctionParms)
+    b.op(ex.LetBool).local(Result).op(ex.NameConst).name(Alive)   # a name operand
+    b.op(ex.EndOfScript)
+    return bytes(b.b)
+
+
+async def symbols(request, conn):
+    """The operand chunk: names, objects and properties answered in the order asked, false where unknown."""
+    fn, objects, properties, names = request.args
+    known_objects = {Greater: {'name': 'Greater_DoubleDouble', 'owner': 'KismetMathLibrary', 'ref': GREATER}}
+    known_names = {GetSpeed: 'GetSpeedKPH', Alive: 'State.Alive'}
+    return {'objects': [known_objects.get(a, False) for a in objects],
+            'properties': [dict(zip(('name', 'type'), KNOWN_PROPERTIES[a])) if a in KNOWN_PROPERTIES else False
+                           for a in properties],
+            'names': [known_names.get(i, False) for i in names]}
+
+
+def run(fake, body):
+    async def go():
+        async with Client(fake.prefix, fake.pid, stall=5.0) as client:
+            return await body(Tools(client, CallLog(path='', client='test')))
+    return asyncio.run(go())
+
+
+def value(answer):
+    assert answer.ok, answer.text
+    return result_of(answer.text)   # a status (spanned N ticks) comes off
+
+
+def test_script_decodes_the_bytecode_and_names_its_operands_in_one_more_call(fake):
+    async def bytecode(request, conn):
+        return {'fn': FN, 'addr': 0x7ff600001000, 'name': 'IsFaster', 'owner': 'Mine_C', 'code': compare_code()}
+    fake.on(SCRIPT_CHUNK, bytecode)
+    fake.on(SYMBOLS_CHUNK, symbols)
+    answer = run(fake, lambda tools: tools.script('Mine_C', 'IsFaster'))
+    out = value(answer)
+    assert out['function'] == 'Mine_C:IsFaster' and out['ref'] == 'ue:Function@0x7ff600001000#12'
+    assert out['size'] == len(compare_code()) and 'stopped' not in out
+    assert [row['text'] for row in out['statements']] == [
+        'Speed = Vehicle.GetSpeedKPH()', 'SpeedDouble = double(Speed)', 'Faster = SpeedDouble > Limit',
+        "Faster = 'State.Alive'", 'end']
+    assert out['statements'][0] == {'offset': '+0x0', 'op': 'Let', 'text': 'Speed = Vehicle.GetSpeedKPH()'}
+    assert out['functions'] == [{'name': 'KismetMathLibrary:Greater_DoubleDouble', 'ref': 'ue:Function@0x20000100#40'}]
+
+    first, second = fake.requests
+    assert first.args == ['Mine_C', 'IsFaster', True]
+    assert second.args[0] == FN
+    assert second.args[1:] == [[Greater], sorted({Speed, Wide, Limit, Result, Vehicle}), [GetSpeed, Alive]]
+    assert answer.record['tool'] == 'script' and answer.record['ok'] is True
+
+
+def test_script_takes_a_ref_text_entry_to_and_match(fake):
+    async def bytecode(request, conn):
+        return {'fn': FN, 'addr': 0x7ff600001000, 'name': 'IsFaster', 'owner': 'Mine_C', 'code': compare_code()}
+    fake.on(SCRIPT_CHUNK, bytecode)
+    fake.on(SYMBOLS_CHUNK, symbols)
+    code = compare_code()
+    third = code.index(bytes([ex.LetBool]))
+
+    async def body(tools):
+        return (await tools.script('ue:Function@0x7ff600001000#12', match='(SPEED)'),
+                await tools.script('0x7ff600001000', entry=third),
+                await tools.script(FN, to=third))
+    matched, event, before = run(fake, body)
+    assert fake.requests[0].args == [FN, None, True]           # the ref text arrives as its ref value
+    assert fake.requests[2].args[0] == 0x7ff600001000          # hex text as the address
+    assert [row['text'] for row in value(matched)['statements']] == ['SpeedDouble = double(Speed)']
+    assert [row['offset'] for row in value(event)['statements']] == [f'+0x{third:x}', f'+0x{code.rindex(0x14):x}',
+                                                                     f'+0x{len(code) - 1:x}']
+    assert [row['op'] for row in value(before)['statements']] == ['Let', 'Let']
+    assert fake.requests[5].args[1] == []                      # no call before the comparison: no objects asked
+
+
+def test_an_uber_graph_lists_the_events_entering_it(fake):
+    graph = Bytes()
+    graph.op(ex.ComputedJump).local(Speed)
+    graph.op(ex.LetBool).local(Result).op(ex.True_)
+    graph.op(ex.Return).op(ex.Nothing).op(ex.EndOfScript)
+
+    def stub(offset):
+        b = Bytes()
+        b.op(ex.LocalFinalFunction).ptr(Graph).op(ex.IntConst).i32(offset).op(ex.EndFunctionParms)
+        b.op(ex.Return).op(ex.Nothing).op(ex.EndOfScript)
+        return bytes(b.b)
+
+    async def bytecode(request, conn):
+        assert request.args[2] is True
+        return {'fn': GRAPH, 'addr': Graph, 'name': 'ExecuteUbergraph_Mine', 'owner': 'Mine_C', 'code': bytes(graph.b),
+                'others': [{'name': 'Tick', 'code': stub(0x20)}, {'name': 'BeginPlay', 'code': stub(9)}]}
+    fake.on(SCRIPT_CHUNK, bytecode)
+    fake.on(SYMBOLS_CHUNK, symbols)
+    out = value(run(fake, lambda tools: tools.script(GRAPH)))
+    assert out['events'] == [{'offset': '+0x9', 'function': 'BeginPlay'}, {'offset': '+0x20', 'function': 'Tick'}]
+    assert [row['text'] for row in out['statements']] == ['goto Speed', 'Faster = true', 'return', 'end']
+
+
+def test_raw_native_unknown_opcodes_and_errors(fake):
+    calls = {'code': b'\x0b\x08\x53', 'name': 'Odd'}
+
+    async def bytecode(request, conn):
+        if request.args[0] == 'missing':
+            return Error('runtime', 'script: no function Nope on Mine_C')
+        return {'fn': FN, 'addr': 1, 'name': calls['name'], 'owner': 'Mine_C', 'code': calls['code']}
+    fake.on(SCRIPT_CHUNK, bytecode)
+    fake.on(SYMBOLS_CHUNK, symbols)
+
+    async def body(tools):
+        stopped = await tools.script(FN)
+        raw = await tools.script(FN, raw=True)
+        calls['code'] = b''
+        native = await tools.script(FN)
+        missing = await tools.script('missing', 'Nope')
+        return stopped, raw, native, missing
+    stopped, raw, native, missing = run(fake, body)
+    out = value(stopped)
+    assert out['stopped'] == 'unknown 0x08 at +0x1' and [row['text'] for row in out['statements']] == ['nop']
+    assert value(raw)['code'] == 'bin[3] 0b0853' and fake.requests[2].args[2] is False
+    assert value(native) == {'function': 'Mine_C:Odd', 'ref': 'ue:Function@0x7ff600001000#12', 'size': 0,
+                             'statements': [], 'stopped': 'no bytecode (a native function)'}
+    assert not missing.ok and error_of(missing.text)['kind'] == 'runtime'
+    assert error_of(missing.text)['message'].startswith('script: no function Nope')
+    # the raw read, the native function and the error never ask for symbols
+    assert [request.chunk == SYMBOLS_CHUNK for request in fake.requests] == [False, True, False, False, False]
+
+
+def test_a_failed_operand_call_is_the_answer(fake):
+    async def bytecode(request, conn):
+        return {'fn': FN, 'addr': 1, 'name': 'IsFaster', 'owner': 'Mine_C', 'code': compare_code()}
+
+    async def stale(request, conn):
+        return Error('stale_ref', 'ue: ref 12 (0x7ff600001000) is stale')
+    fake.on(SCRIPT_CHUNK, bytecode)
+    fake.on(SYMBOLS_CHUNK, stale)
+    answer = run(fake, lambda tools: tools.script(FN))
+    assert not answer.ok and error_of(answer.text)['kind'] == 'stale_ref'
+
+
+def test_unresolved_operands_keep_their_addresses(fake):
+    async def bytecode(request, conn):
+        b = Bytes()
+        b.op(ex.FinalFunction).ptr(Print).local(0x30000000).op(ex.EndFunctionParms)
+        return {'fn': FN, 'addr': 1, 'name': 'F', 'code': bytes(b.b)}
+
+    async def nothing(request, conn):
+        return {'objects': [False], 'properties': [False], 'names': {}}
+    fake.on(SCRIPT_CHUNK, bytecode)
+    fake.on(SYMBOLS_CHUNK, nothing)
+    out = value(run(fake, lambda tools: tools.script(FN)))
+    assert out['function'] == 'F' and 'functions' not in out
+    assert [row['text'] for row in out['statements']] == ['fn@0x20000600(prop@0x30000000)']
+
+
+def test_script_refuses_a_negative_entry_or_to_before_any_call(fake):
+    async def body(tools):
+        return await tools.script(FN, entry=-1), await tools.script(FN, to=-4)
+    entry, to = run(fake, body)
+    assert not entry.ok and 'entry must be at least 0' in entry.text
+    assert not to.ok and 'to must be at least 0' in to.text
+    assert fake.requests == []

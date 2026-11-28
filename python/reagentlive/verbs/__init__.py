@@ -1,0 +1,436 @@
+"""The verbs every frontend serves (MCP tools, CLI commands): a chunk call,
+`describe` and `status`, over one client, the result budget and the Python log.
+
+    tools = Tools(Client(prefix, pid), CallLog(client='mcp'))
+    answer = await tools.lua('lua_read', chunk='return mem.modules()[1]')
+    answer.text, answer.ok
+
+The typed reads (`find`, `get`, `each`, `read`) are thin wrappers over the shipped
+library's `unreal.*` functions (scripts/lib/ue/), which every call carries; `script`
+reads a Blueprint function's bytecode in one chunk, decodes it here (kismet.py) and
+names its operands in a second. The code verbs (`code`: disasm, xrefs and the rest)
+run in the code helper on image snapshots (reagentlive.code). A host's own verbs come from its `--project`
+folder (verbs/project.py), each a project Lua file run like lua_read.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from dataclasses import dataclass, replace
+
+from .. import export as export_module
+from .. import kismet, scripts
+from ..budget import DEFAULT_MAX_CHARS, DEFAULT_OPTIONS, Options, render
+from ..client.client import Client, Outcome, convert_args, failed
+from ..client.connection import CallFailed
+from ..client.status import StatusError, tick_count_ms
+from ..code import CodeTools
+from ..log import CallLog
+
+DESCRIBE_CHUNK = 'local filter, options = ...\nreturn rl.describe(filter, options)'
+MODULES_CHUNK = "return rl.describe('?').modules"   # no op name holds '?': the modules alone
+STATUS_TIMEOUT = 3.0
+# The typed reads: fixed chunks over the library; their args convert as lua_read's do.
+FIND_CHUNK = ('local options = ...\nlocal rows, more, note = unreal.find(options)\n'
+              'if more or note then return {rows = rows, more = more or nil, note = note} end\nreturn rows')
+GET_CHUNK = 'local object, paths, options = ...\nreturn unreal.get(object, paths, options)'
+EACH_CHUNK = ('local options = ...\nlocal rows, more, note = unreal.each(options)\n'
+              'if more or note then return {rows = rows, more = more or nil, note = note} end\nreturn rows')
+READ_CHUNK = """local target, offset, n = ...
+if math.type(target) == 'integer' then return rl.bin(mem.read(target + offset, n)) end
+return rl.bin(ue.read(unreal.ref(target), offset, n))"""
+# script: the function and its bytecode (with the class's other scripts for an uber graph, whose events
+# enter it), then the decoded operands' names in one call. Properties are named by pairing each struct's
+# property chain (ChildProperties, then each FField's Next) with ue.props, which lists the same chain in
+# order: the function, its class chain, the called functions and the types the named properties hold.
+SCRIPT_CHUNK = """local target, name, events = ...
+local fn
+if name then
+  local want, hit, loose = string.lower(name)
+  for _, f in ipairs(unreal.functions(target)) do
+    local full = f.owner .. ':' .. f.name
+    if f.name == name or full == name then hit = f break end
+    if not loose and (string.lower(f.name) == want or string.lower(full) == want) then loose = f end
+  end
+  hit = hit or loose
+  if not hit then error('script: no function ' .. name .. ' on ' .. unreal.describe(target).name, 0) end
+  fn = hit.fn
+else
+  fn = unreal.ref(target)
+end
+local info = ue.info(fn)
+local owner = info.outer and ue.info(info.outer)
+local out = {fn = fn, addr = info.address, name = info.name, owner = owner and owner.name or nil,
+             code = rl.bin(ue.script(fn))}
+if events and owner and string.sub(info.name, 1, 16) == 'ExecuteUbergraph' then
+  local others = {}
+  for _, f in ipairs(ue.funcs(info.outer)) do
+    if f.name ~= info.name then
+      local ok, code = pcall(ue.script, f.fn)
+      if ok and #code > 0 then others[#others + 1] = {name = f.name, code = rl.bin(code)} end
+      unreal._.breathe()
+    end
+  end
+  out.others = others
+end
+return out"""
+SYMBOLS_CHUNK = """local fn, objects, properties, names = ...
+local P, refl = unreal._, ue.layout().reflection
+local out = {names = {}, objects = {}, properties = {}}
+for i, index in ipairs(names) do out.names[i] = ue.name(index) or false end
+local seen, queue = {}, {}
+local function want(r)
+  local key = r and tostring(r)
+  if key and not seen[key] and #queue < 256 then seen[key] = true queue[#queue + 1] = r end
+end
+local function chain(r)
+  for _ = 1, 64 do
+    if not r then return end
+    local ok, up = pcall(ue.super, r)
+    if not ok then return end
+    want(r)
+    r = up
+  end
+end
+fn = ue.ref(fn)
+chain(fn)
+local info = ue.info(fn)
+if info.outer then chain(info.outer) end
+for i, a in ipairs(objects) do
+  local r = ue.object(a)
+  out.objects[i] = false
+  if r then
+    local o = ue.info(r)
+    out.objects[i] = {name = o.name, owner = o.outer and ue.info(o.outer).name or nil, ref = r}
+    chain(r)
+  end
+  P.breathe()
+end
+local pending, left = {}, 0
+for _, a in ipairs(properties) do
+  if not pending[a] then pending[a], left = true, left + 1 end
+end
+local found = {}
+local function ptr_at(a) return mem.readable(a, 8) and mem.ptr(a) or nil end
+local function holds(d)
+  if not d then return end
+  chain(d.struct)
+  chain(d.class)
+  holds(d.inner)
+  holds(d.value)
+end
+local walked = 1
+while left > 0 and walked <= #queue do
+  local t = queue[walked]
+  walked = walked + 1
+  local ok, props = pcall(ue.props, t)
+  if ok then
+    local p, i = ptr_at(ue.info(t).address + refl.child_properties), 1
+    while p and props[i] do
+      if pending[p] then
+        found[p], pending[p], left = {name = props[i].name, type = props[i].type}, nil, left - 1
+        holds(props[i])
+      end
+      p, i = ptr_at(p + refl.field_next), i + 1
+      if i % 64 == 0 then P.breathe() end
+    end
+  end
+  P.breathe()
+end
+for i, a in ipairs(properties) do out.properties[i] = found[a] or false end
+return out"""
+CALLS = frozenset({kismet.ex.FinalFunction, kismet.ex.LocalFinalFunction, kismet.ex.CallMath,
+                   kismet.ex.CallMulticastDelegate})
+RATE_SAMPLE = 0.25
+
+
+@dataclass
+class Answer:
+    text: str
+    ok: bool
+    record: dict | None = None
+
+
+class Tools:
+    def __init__(self, client: Client, log: CallLog | None = None, *, max_chars: int = DEFAULT_MAX_CHARS,
+                 options: Options = DEFAULT_OPTIONS):
+        self.client, self.log = client, log or CallLog(path='')
+        self.max_chars, self.options = max_chars, options
+        self.code = CodeTools(client, self.log, max_chars=max_chars, options=options)
+
+    def _answer(self, tool: str, outcome: Outcome, *, session: str | None, kept: bool, max_chars: int | None,
+                options: Options | None = None, **extra) -> Answer:
+        rendered = render(outcome.envelope, max_chars=self.max_chars if max_chars is None else max_chars,
+                          session=session if kept else None, options=self.options if options is None else options,
+                          notices=outcome.notices)
+        record = self.log.record(tool, outcome, rendered, session=session, target=self._target(), **extra)
+        return Answer(rendered.text, rendered.ok, record)
+
+    def _target(self):
+        return self.client.view.pid if self.client.view is not None else self.client.pid
+
+    async def lua(self, tool: str, *, chunk: str | None = None, file=None, args=None, session: str | None = None,
+                  close: bool = False, mutating: bool = False, timeout: float | None = None,
+                  max_chars: int | None = None, deadline_us: int = 0, max_rows: int = 0, max_bytes: int = 0) -> Answer:
+        outcome = await self.client.run(chunk=chunk, file=file, args=convert_args(list(args or [])),
+                                        session=session, close=close,
+                                        mutating=mutating, timeout=timeout, deadline_us=deadline_us,
+                                        max_rows=max_rows, max_bytes=max_bytes)
+        return self._answer(tool, outcome, session=session or None, kept=bool(session) and not close,
+                            max_chars=max_chars)
+
+    async def host_verb(self, verb, paths: list[str], arguments: dict, *, session: str | None = None,
+                        timeout: float | None = None, max_chars: int | None = None,
+                        deadline_us: int | None = None) -> Answer:
+        """A project's verb (verbs/project.py HostVerb): its files with its mapped args, logged under its name,
+        under the verb's deadline unless the call gives one."""
+        args = verb.args(arguments) if verb.args else []
+        outcome = await self.client.run(file=list(paths), args=convert_args(list(args)), session=session,
+                                        mutating=verb.mutating, timeout=timeout,
+                                        deadline_us=deadline_us or verb.deadline_us)
+        return self._answer(verb.name, outcome, session=session or None, kept=bool(session), max_chars=max_chars)
+
+    async def typed(self, tool: str, chunk: str, args: list, *, session: str | None = None,
+                    timeout: float | None = None, max_chars: int | None = None) -> Answer:
+        """One typed read: a fixed chunk over the library."""
+        outcome = await self.client.run(chunk=chunk, args=convert_args(args), session=session, timeout=timeout)
+        return self._answer(tool, outcome, session=session or None, kept=bool(session), max_chars=max_chars)
+
+    async def find(self, *, name: str | None = None, cls: str | None = None, outer=None, exact: bool = False,
+                   live: bool = False, max: int | None = None, **call) -> Answer:
+        """Objects by name text and/or class (or a parent class): rows {ref, name, class, outer}."""
+        options = {key: value for key, value in (('name', name), ('class', cls), ('outer', outer),
+                                                 ('exact', exact or None), ('live', live or None), ('max', max))
+                   if value is not None}
+        return await self.typed('find', FIND_CHUNK, [options], **call)
+
+    async def get(self, object, paths=None, *, elements: int | None = None, nonzero: bool = False,
+                  **call) -> Answer:
+        """An object's fields, one path's value ('A.B', 'Items[2].Count'), or a table of paths' values."""
+        options = {key: value for key, value in (('elements', elements), ('nonzero', nonzero or None))
+                   if value is not None}
+        return await self.typed('get', GET_CHUNK, [object, paths, options], **call)
+
+    async def each(self, *, cls: str, fields: list | None = None, outer=None, live: bool = True,
+                   max: int | None = None, **call) -> Answer:
+        """One row per live instance of a class (or a subclass) with the chosen fields' values."""
+        options = {key: value for key, value in (('class', cls), ('fields', fields), ('outer', outer),
+                                                 ('live', live), ('max', max)) if value is not None}
+        return await self.typed('each', EACH_CHUNK, [options], **call)
+
+    async def read(self, target, n: int = 64, *, offset: int = 0, **call) -> Answer:
+        """Raw bytes at an address, or of an object (a ref, its text or a name) at offset, its ref checked."""
+        return await self.typed('read', READ_CHUNK, [target, offset, n], **call)
+
+    async def script(self, object, function: str | None = None, *, raw: bool = False, entry: int | None = None,
+                     to: int | None = None, match: str | None = None, session: str | None = None,
+                     timeout: float | None = None, max_chars: int | None = None) -> Answer:
+        """A Blueprint function's bytecode as statements: {function, ref, size, statements [{offset, op, text}],
+        stopped?, events?, functions?}. object is the function (a ref, its text, an address or a name), or an
+        object or class with `function` its name (Owner:Name picks one). raw: the bytes, undecoded. entry: one
+        event from that offset to its return, pop or goto; to: statements before it (with entry: to there).
+        match: statements whose text or op contains it, any case."""
+        def answer(outcome):
+            return self._answer('script', outcome, session=session or None, kept=bool(session), max_chars=max_chars)
+
+        for name, given in (('entry', entry), ('to', to)):
+            if given is not None and given < 0:
+                return answer(Outcome(failed(0, 'runtime', f'script: {name} must be at least 0, got {given}'), 0, None))
+        first =await self.client.run(chunk=SCRIPT_CHUNK, args=convert_args([object, function]) + [not raw],
+                                      session=session, timeout=timeout)
+        found = first.envelope.get('value')
+        if not first.ok or not isinstance(found, dict):
+            return answer(first)
+        code = bytes(found.get('code') or b'')
+        owner = found.get('owner')
+        head = {'function': f'{owner}:{found.get("name")}' if owner else found.get('name'), 'ref': found.get('fn'),
+                'size': len(code)}
+        if raw:
+            return answer(_joined(first, first, {**head, 'code': code}))
+        if not code:
+            return answer(_joined(first, first, {**head, 'statements': [],
+                                                 'stopped': 'no bytecode (a native function)'}))
+        decoded = kismet.decode(code, entry or 0, entry is not None and to is None)
+        statements = [s for s in decoded.statements if to is None or s.offset < to]
+        operands = kismet.Operands()
+        for statement in statements:
+            kismet.collect(statement, operands)
+        objects, properties = sorted(operands.objects), sorted(operands.properties)
+        names = sorted(index for index in operands.names if index > 0)
+        second = await self.client.run(chunk=SYMBOLS_CHUNK, args=[found.get('fn'), objects, properties, names],
+                                       session=session, timeout=timeout)
+        resolved = second.envelope.get('value')
+        if not second.ok or not isinstance(resolved, dict):
+            return answer(second)
+        symbols, refs = _symbols(resolved, objects, properties, names)
+        value = dict(head)
+        want = match.lower() if match else None
+        rows, calls = [], {}
+        for statement in statements:
+            op, text = kismet.op_name(statement.op), kismet.render(statement, symbols)
+            if want and want not in text.lower() and want not in op.lower():
+                continue
+            rows.append({'offset': kismet.target(statement.offset), 'op': op, 'text': text})
+            _calls(statement, symbols, refs, calls)
+        value['statements'] = rows
+        if decoded.stopped:
+            value['stopped'] = decoded.stopped
+        if calls:
+            value['functions'] = list(calls.values())
+        if found.get('others') is not None:
+            events = []
+            for other in found['others']:
+                offsets = []
+                for statement in kismet.decode(bytes(other.get('code') or b'')).statements:
+                    kismet.entries(statement, found.get('addr'), offsets)
+                events += [(offset, other.get('name')) for offset in offsets]
+            value['events'] = [{'offset': kismet.target(offset), 'function': name}
+                               for offset, name in sorted(events, key=lambda event: event[0])]
+        return answer(_joined(first, second, value))
+
+    async def code_verb(self, verb: str, args: dict | None = None, *, live=None, timeout: float | None = None,
+                        max_chars: int | None = None):
+        """One code verb (the earlier version's name: disasm, xrefs, touches, disp-scan, sig-check, sig-bytes, labels-sign,
+        labels-port, labels-check) with the earlier version's args, on the helper; `live` ranges are read from the target."""
+        return await self.code.call(verb, args, live=live, timeout=timeout, max_chars=max_chars)
+
+    async def export_labels(self, file: str, *, module=None, kinds=('exec', 'vtable'),
+                            timeout: float | None = None, max_chars: int | None = None) -> Answer:
+        """Export reflected labels (`exec`, `vtable`) for one module into a labels JSONL file."""
+        started = time.monotonic()
+        try:
+            value = await export_module.export_labels(
+                self.client, file, module=module, kinds=kinds,
+                timeout=export_module.DEFAULT_LABELS_TIMEOUT if timeout is None else timeout)
+            envelope = {'ok': True, 'value': value}
+        except CallFailed as error:
+            envelope = failed(0, error.kind, error.message)
+        outcome = Outcome(envelope, 0, self.client.connection.generation if self.client.connection else None,
+                          duration_ms=round((time.monotonic() - started) * 1000, 1))
+        plain = replace(self.options, address_keys=frozenset(), address_suffixes=())
+        return self._answer('export_labels', outcome, session=None, kept=False, max_chars=max_chars, options=plain)
+
+    async def export_layout(self, file: str, types, *, closure: int | None = None,
+                            timeout: float | None = None, max_chars: int | None = None) -> Answer:
+        """Export Unreal classes, structs, own fields and enums into a layout JSONL file."""
+        started = time.monotonic()
+        try:
+            value = await export_module.export_layout(
+                self.client, file, types, closure=closure,
+                timeout=export_module.DEFAULT_LAYOUT_TIMEOUT if timeout is None else timeout)
+            envelope = {'ok': True, 'value': value}
+        except CallFailed as error:
+            envelope = failed(0, error.kind, error.message)
+        outcome = Outcome(envelope, 0, self.client.connection.generation if self.client.connection else None,
+                          duration_ms=round((time.monotonic() - started) * 1000, 1))
+        plain = replace(self.options, address_keys=frozenset(), address_suffixes=())
+        return self._answer('export_layout', outcome, session=None, kept=False, max_chars=max_chars, options=plain)
+
+    async def close(self):
+        """Ends the code helper, if one started."""
+        await self.code.close()
+
+    async def describe(self, filter: str | None = None, *, examples: bool = False, session: str | None = None,
+                       timeout: float | None = None, max_chars: int | None = None) -> Answer:
+        """Ops (and modules) matching `filter`, the library functions whose name holds it (from their files'
+        headers) and the scripts whose path or purpose holds it (`reagentlive.scripts`); with a session, that
+        session's globals too."""
+        options = {'examples': bool(examples), 'globals': bool(session)}
+        outcome = await self.client.run(chunk=DESCRIBE_CHUNK, args=[filter or '', options], session=session,
+                                        keep_last=True, timeout=timeout)
+        value = outcome.envelope.get('value') if outcome.ok else None
+        if isinstance(value, dict):
+            functions = scripts.library(filter or '')
+            if functions:
+                value['library'] = functions
+            found = scripts.index(filter or '')
+            if found:
+                value['scripts'] = found
+        return self._answer('describe', outcome, session=session or None, kept=False, max_chars=max_chars)
+
+    async def status(self) -> Answer:
+        """The agent's state from its status section, the modules from a short call, and this client's sessions."""
+        try:
+            view = self.client._status()
+            header = view.header()
+        except (CallFailed, StatusError) as error:
+            text = error.message if isinstance(error, CallFailed) else str(error)
+            outcome = Outcome(failed(0, 'agent', text), 0, None)
+            return self._answer('status', outcome, session=None, kept=False, max_chars=0)
+        first, started = view.tick(), time.monotonic()
+        report = {'pid': view.pid, 'section': view.name}
+        if header is None:
+            report['agent'] = 'none live (starting, or a takeover is writing the section)'
+        else:
+            report.update(build=header.build, generation=header.generation, agent_id=header.agent_id,
+                          protocol_major=header.protocol_major, registry_hash=f'0x{header.registry_hash:016x}',
+                          endpoint=header.endpoint)
+            if header.forced:
+                report['forced'] = 'started without the old agent stopping: a module may report a conflict'
+        modules = None
+        if header is not None:
+            outcome = await self.client.run(chunk=MODULES_CHUNK, timeout=STATUS_TIMEOUT)
+            modules = outcome.envelope.get('value') if outcome.ok else {
+                'error': (outcome.envelope.get('error') or {}).get('message')}
+        wait = RATE_SAMPLE - (time.monotonic() - started)
+        if wait > 0:
+            await asyncio.sleep(wait)
+        ticks, now_ms = view.ticks(), tick_count_ms()
+        report.update(
+            tick=ticks.tick, last_tick=ticks.kind,
+            last_tick_age_ms=now_ms - ticks.last_tick_ms if ticks.last_tick_ms else None,
+            last_engine_tick_age_ms=now_ms - ticks.last_engine_tick_ms if ticks.last_engine_tick_ms else None,
+            ticks_per_second=round((ticks.tick - first) / max(time.monotonic() - started, 1e-3), 1))
+        if ticks.stop_request:
+            report['stop_request'] = ticks.stop_request
+        if modules is not None:
+            report['modules'] = modules
+        connection = self.client.connection
+        report['connected'] = bool(connection and connection.alive)
+        report['sessions'] = sorted(self.client.sessions)
+        report = {key: value for key, value in report.items() if value is not None}
+        text = json.dumps(report, sort_keys=True, ensure_ascii=False, separators=(',', ':'), default=repr)
+        return Answer(text, True)
+
+
+def _symbols(resolved: dict, objects: list, properties: list, names: list):
+    """The second chunk's answers (arrays in the order asked, false where unresolved) as kismet
+    Symbols, and the objects' refs by address."""
+    symbols, refs = kismet.Symbols(), {}
+    for address, row in zip(objects, resolved.get('objects') or []):
+        if isinstance(row, dict):
+            symbols.objects[address] = kismet.Object(str(row.get('name', '')), str(row.get('owner') or ''))
+            refs[address] = row.get('ref')
+    for address, row in zip(properties, resolved.get('properties') or []):
+        if isinstance(row, dict) and row.get('name'):
+            symbols.properties[address] = kismet.Property(str(row['name']), str(row.get('type') or ''))
+    for index, text in zip(names, resolved.get('names') or []):
+        if isinstance(text, str):
+            symbols.names[index] = text
+    return symbols, refs
+
+
+def _calls(e: kismet.Expr, symbols: kismet.Symbols, refs: dict, out: dict):
+    """The functions a statement calls, in order of first use: {name (Owner:Name), ref}."""
+    if e.op in CALLS and e.pointer in refs and e.pointer not in out:
+        found = symbols.objects[e.pointer]
+        out[e.pointer] = {'name': f'{found.owner}:{found.name}' if found.owner else found.name, 'ref': refs[e.pointer]}
+    for child in e.children:
+        _calls(child, symbols, refs, out)
+
+
+def _joined(first: Outcome, last: Outcome, value) -> Outcome:
+    """One outcome for a verb of two chunk calls: the last envelope carrying `value`, the ticks,
+    bytes and time of both."""
+    envelope = {**last.envelope, 'value': value}
+    joined = Outcome(envelope, last.request_id, last.generation, bytes=last.bytes, duration_ms=last.duration_ms,
+                     sources=last.sources, chunk=last.chunk, notices=list(last.notices))
+    if first is not last:
+        if first.envelope.get('first_tick') is not None:
+            envelope['first_tick'] = first.envelope['first_tick']
+        envelope['truncated'] = bool(first.envelope.get('truncated') or last.envelope.get('truncated'))
+        joined.bytes += first.bytes
+        joined.duration_ms += first.duration_ms
+        joined.notices = list(first.notices) + [n for n in last.notices if n not in first.notices]
+    return joined

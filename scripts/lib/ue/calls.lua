@@ -1,0 +1,273 @@
+-- calls.lua: engine calls for the ue library (unreal.*), the earlier version's typed input
+-- packing (pack_input.h) over ue.params.
+-- unreal.call_pure(x, fn [, args]): calls a const or pure native function
+--   (lua_read);
+-- unreal.call(x, fn [, args]): calls any function, Blueprint ones too
+--   (lua_write: it changes the game; say what it does before running it);
+-- unreal.name_index(text): a name's {index, number} in the pool, or nil.
+-- x: the object (a ref, its text, an address or an exact name); a class
+-- only for a static function, which runs on its default object. fn: a function ref, or its name ('Name' or
+-- 'Owner:Name') on x's class chain. args: by name ({A = 2, B = 3}) or in
+-- parameter order ({2, 3}); a missing input is zero. Inputs pack from Lua
+-- values: booleans, integers (range-checked), numbers, enums (a number or
+-- a name), names (text), objects (refs of the property's class; false or nil
+-- for none), classes (deriving from the property's MetaClass), and structs
+-- (tables of members, or a name for a lone-name struct such as a tag);
+-- strings, texts, arrays, sets, maps, delegates and interfaces are refused.
+-- Returns the outputs {Name = value} (the return value and the non-const
+-- reference parameters), decoded as unreal.get decodes them, and _left: the
+-- by-value inputs a Blueprint function left holding memory the agent cannot
+-- free (one leaked value each), when any.
+-- needs: ue
+if not ue then return end
+local U = unreal or {}
+unreal = U
+local P = U._ or {}
+U._ = P
+
+local ue, mem = ue, mem
+local type, ipairs, pairs, error, pcall, tostring, tonumber = type, ipairs, pairs, error, pcall, tostring, tonumber
+local mtype = math.type
+local tconcat = table.concat
+local sformat, spack, ssub, srep, sbyte, schar, slower, smatch =
+  string.format, string.pack, string.sub, string.rep, string.byte, string.char, string.lower, string.match
+
+local Parm, OutParm, ConstParm, ReturnParm = 0x80, 0x100, 0x2, 0x400
+local CastClass, FunctionStatic = 0x20, 0x2000
+local MaxStructDepth = 4
+local NameCacheMax = 256
+local Ints = {
+  Int8Property = {'<i1', -0x80, 0x7F}, Int16Property = {'<i2', -0x8000, 0x7FFF},
+  IntProperty = {'<i4', -0x80000000, 0x7FFFFFFF}, Int64Property = {'<i8'},
+  UInt16Property = {'<I2', 0, 0xFFFF}, UInt32Property = {'<I4', 0, 0xFFFFFFFF}, UInt64Property = {'<i8'},
+}
+local Pointers = {ObjectProperty = true, ClassProperty = true, ObjectPtrProperty = true, ClassPtrProperty = true}
+local ClassKinds = {ClassProperty = true, ClassPtrProperty = true}
+
+-- Whether the class (a ref) is base or derives from it.
+local function derives(cls, base)
+  local want, depth = ue.info(base).address, 0
+  while cls and depth < 64 do
+    if ue.info(cls).address == want then return true end
+    cls, depth = ue.super(cls), depth + 1
+  end
+  return false
+end
+
+local function carried(flags)
+  return (flags & ReturnParm) ~= 0 or ((flags & OutParm) ~= 0 and (flags & ConstParm) == 0)
+end
+
+-- A name's pool index and number ('Base' or 'Base_N'); cached for the session.
+local names, cached = {}, 0
+function U.name_index(text)
+  if type(text) ~= 'string' or text == '' then return nil end
+  local hit = names[text]
+  if hit ~= nil then return hit or nil end
+  local base, n = smatch(text, '^(.*)_(%d+)$')
+  local found
+  local cursor = 0
+  while cursor and not found do
+    local idx, txt
+    idx, txt, cursor = ue.names(cursor, 4096)
+    for i = 1, #txt do
+      if txt[i] == text then found = {index = idx[i], number = 0} break end
+      if base and txt[i] == base and #n < 10 and (#n == 1 or ssub(n, 1, 1) ~= '0') then
+        found = found or {index = idx[i], number = tonumber(n) + 1}
+      end
+    end
+    P.breathe()
+  end
+  if cached >= NameCacheMax then names, cached = {}, 0 end
+  names[text], cached = found or false, cached + 1
+  return found
+end
+
+-- The function to call: a ref, or a name on x's class chain ('Owner:Name' picks one).
+local function function_of(x, fn)
+  if type(fn) ~= 'string' then return U.ref(fn) end
+  local owner, name = smatch(fn, '^([^:]+):(.+)$')
+  name = name or fn
+  local lower = slower(name)
+  local any
+  for _, f in ipairs(U.functions(x)) do
+    if not owner or f.owner == owner then
+      if f.name == name then return f.fn end
+      if not any and slower(f.name) == lower then any = f.fn end
+    end
+  end
+  if any then return any end
+  error(sformat('unreal.call: no function %s on the class chain of %s', fn, ue.info(U.ref(x)).name), 3)
+end
+
+-- A class (any kind: its cast flags say so) runs only a static function, on
+-- its default object: an instance function would read the template's fields,
+-- not a live object's.
+local function default_object(info, f, params)
+  if (params.flags & FunctionStatic) == 0 then
+    error(sformat('unreal.call: %s is a class and %s is no static function: give an instance (unreal.find{class = %q})',
+                  info.name, ue.info(f).name, info.name), 4)
+  end
+  local cdo = mem.ptr(info.address + ue.layout().reflection.default_object)
+  local d = cdo and ue.object(cdo)
+  if not d then error(sformat('unreal.call: class %s has no default object', info.name), 4) end
+  return d
+end
+
+local pack_value
+
+-- A struct's bytes from a table of members (or a list in member order).
+local function pack_struct(prop, value, name, depth)
+  if depth >= MaxStructDepth then error(sformat('unreal.call: %s nests structs too deep to pack', name), 0) end
+  local members = P.members(prop.struct)
+  if #members == 1 and members[1].type == 'NameProperty' and type(value) == 'string' then
+    return pack_value(members[1], value, name, depth + 1)
+  end
+  if type(value) ~= 'table' then
+    error(sformat('unreal.call: %s is a %s struct: give a table of its members', name, ue.info(prop.struct).name), 0)
+  end
+  local bytes = srep('\0', prop.elem_size)
+  local used = 0
+  for i, m in ipairs(members) do
+    local v = value[m.name]
+    if v == nil then v = value[i] end
+    if v ~= nil then
+      used = used + 1
+      local piece = pack_value(m, v, name .. '.' .. m.name, depth + 1)
+      if m.type == 'BoolProperty' then
+        local old = sbyte(bytes, m.offset + 1)
+        piece = schar((old & ~m.mask) | sbyte(piece))
+      end
+      bytes = ssub(bytes, 1, m.offset) .. piece .. ssub(bytes, m.offset + #piece + 1)
+    end
+  end
+  for key in pairs(value) do
+    if type(key) == 'string' then
+      local known = false
+      for _, m in ipairs(members) do known = known or m.name == key end
+      if not known then error(sformat('unreal.call: %s has no member %s', name, key), 0) end
+    end
+  end
+  return bytes
+end
+
+-- One value's bytes for a property (elem_size bytes; a bool: its byte with the mask set or clear).
+function pack_value(prop, value, name, depth)
+  local t = prop.type
+  if t == 'BoolProperty' then
+    if type(value) ~= 'boolean' then error(sformat('unreal.call: %s takes true or false', name), 0) end
+    local mask = prop.mask and prop.mask ~= 0 and prop.mask or 0xFF
+    return schar(value and mask or 0)
+  end
+  local int = Ints[t]
+  if int then
+    if mtype(value) ~= 'integer' then error(sformat('unreal.call: %s takes an integer', name), 0) end
+    if int[2] and (value < int[2] or value > int[3]) then error(sformat('unreal.call: %s is out of range for %s', name, t), 0) end
+    return spack(int[1], value)
+  end
+  if t == 'FloatProperty' or t == 'DoubleProperty' then
+    if type(value) ~= 'number' then error(sformat('unreal.call: %s takes a number', name), 0) end
+    return spack(t == 'FloatProperty' and '<f' or '<d', value)
+  end
+  if t == 'ByteProperty' or t == 'EnumProperty' then
+    local v = value
+    if type(value) == 'string' then
+      if not prop.enum then error(sformat('unreal.call: %s is a plain byte: give a number', name), 0) end
+      v = nil
+      for _, e in ipairs(ue.enum(prop.enum)) do
+        if e.name == value or smatch(e.name, '[^:]*$') == value then v = e.value break end
+      end
+      if v == nil then error(sformat('unreal.call: %s has no value named %s', name, value), 0) end
+    end
+    if mtype(v) ~= 'integer' then error(sformat('unreal.call: %s takes an integer or an enum name', name), 0) end
+    local size = prop.inner and prop.inner.elem_size or prop.elem_size
+    local fmt = ({[1] = '<I1', [2] = '<I2', [4] = '<I4', [8] = '<i8'})[size]
+    if not fmt then error(sformat('unreal.call: %s is a %d-byte enum, which cannot be packed', name, size), 0) end
+    if size < 8 and v < 0 then v = v + (1 << (8 * size)) end
+    if size < 8 and (v < 0 or v >= (1 << (8 * size))) then error(sformat('unreal.call: %s is out of range', name), 0) end
+    return spack(fmt, v)
+  end
+  if t == 'NameProperty' then
+    local found = type(value) == 'table' and value.index and value or U.name_index(value)
+    if not found then error(sformat('unreal.call: %s: the name pool has no name %s', name, tostring(value)), 0) end
+    return spack('<i4i4', found.index, found.number or 0)
+  end
+  if Pointers[t] then
+    if value == nil or value == false then return srep('\0', prop.elem_size) end
+    local r = U.ref(value)
+    local info = ue.info(r)
+    if ClassKinds[t] then
+      if (info.class_cast & CastClass) == 0 then
+        error(sformat('unreal.call: %s takes a class; %s is an instance of %s', name, info.name, info.class_name), 0)
+      end
+      if not prop.meta_class or not derives(r, prop.meta_class) then
+        error(sformat('unreal.call: %s takes a class deriving from %s; %s does not', name,
+                      prop.meta_class and ue.info(prop.meta_class).name or '(unreadable)', info.name), 0)
+      end
+    elseif not prop.class or not derives(info.class, prop.class) then
+      error(sformat('unreal.call: %s takes an object of class %s; %s is of class %s', name,
+                    prop.class and ue.info(prop.class).name or '(unreadable)', info.name, info.class_name), 0)
+    end
+    return spack('<i8', info.address) .. srep('\0', prop.elem_size - 8)
+  end
+  if t == 'StructProperty' and prop.struct then return pack_struct(prop, value, name, depth) end
+  if t == 'InterfaceProperty' and (value == nil or value == false) then return srep('\0', prop.elem_size) end
+  error(sformat('unreal.call: cannot pack %s (%s): only scalars, enums, names, objects and plain structs', name, t), 0)
+end
+
+-- The block for fn's inputs from args, and the parameters.
+local function block_of(fn, args)
+  local params = ue.params(fn)
+  local block = srep('\0', params.parms_size)
+  local inputs = {}
+  for _, p in ipairs(params.params) do
+    if (p.flags & ReturnParm) == 0 then inputs[#inputs + 1] = p end
+  end
+  args = args or {}
+  if type(args) ~= 'table' then args = {args} end
+  for key in pairs(args) do
+    if type(key) == 'string' then
+      local known = false
+      for _, p in ipairs(inputs) do known = known or p.name == key end
+      if not known then
+        local names = {}
+        for i, p in ipairs(inputs) do names[i] = sformat('%s (%s)', p.name, p.type) end
+        error(sformat('unreal.call: %s takes no parameter %s; its inputs in order: %s (give them by position, {a, b}, '
+                      .. 'where a name differs)', ue.info(fn).name, key, #names > 0 and tconcat(names, ', ') or 'none'), 3)
+      end
+    elseif mtype(key) ~= 'integer' or key < 1 or key > #inputs then
+      error(sformat('unreal.call: %s takes %d inputs', ue.info(fn).name, #inputs), 3)
+    end
+  end
+  for i, p in ipairs(inputs) do
+    local v = args[p.name]
+    if v == nil then v = args[i] end
+    if v ~= nil then
+      if p.dim ~= 1 then error(sformat('unreal.call: %s is a static array, which cannot be packed', p.name), 3) end
+      local ok, piece = pcall(pack_value, p, v, p.name, 0)
+      if not ok then error(piece, 3) end
+      block = ssub(block, 1, p.offset) .. piece .. ssub(block, p.offset + #piece + 1)
+    end
+  end
+  return block, params
+end
+
+local function call_with(op, x, fn, args)
+  P.enter()
+  local target = U.ref(x)
+  local info = ue.info(target)
+  local f = function_of(target, fn)
+  local block, params = block_of(f, args)
+  if (info.class_cast & CastClass) ~= 0 then target = default_object(info, f, params) end
+  local out, left = op(target, f, block)
+  local result, ctx = {_left = left}, P.context()
+  for _, p in ipairs(params.params) do
+    if carried(p.flags) then
+      result[p.name] = P.decode(p, ssub(out, p.offset + 1, p.offset + p.size), ctx, 0, 0)
+    end
+  end
+  return result
+end
+
+function U.call_pure(x, fn, args) return call_with(ue.call_pure, x, fn, args) end
+function U.call(x, fn, args) return call_with(ue.call, x, fn, args) end

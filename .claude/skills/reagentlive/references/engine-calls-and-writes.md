@@ -1,0 +1,46 @@
+# Engine calls and writes
+
+The safety rules (announce each change, `lua_write` only, the backstop,
+`_left`, refusals, calls per tick) are in SKILL.md, Rules; this file holds
+the detail. Design: the internal design notes (not published).
+
+## Calls
+
+- `unreal.call_pure(x, fn, args)`: a const or pure native function, in
+  `lua_read`; `unreal.call(x, fn, args)`: any function, Blueprint ones
+  too, `lua_write` only. `x` an object; a class only for a static
+  function (it runs on the default object); `args` by name or in order
+  (`{a, b}`: by position when a parameter's name is obfuscated or
+  unknown; an unknown name's refusal lists the inputs in order with
+  their types); the outputs come back decoded.
+- Inputs pack from scalars, enums, names, objects of the parameter's
+  class, classes deriving from its MetaClass and plain structs; strings,
+  texts, arrays and maps are refused, and so is any output that owns
+  memory.
+- A result's `_left` names by-value inputs a Blueprint function left
+  holding memory: each is one leaked value.
+- A refusal names the check: off the class chain, a native interface
+  function, a delegate, a Blueprint function in `call_pure`, the block
+  size, an object of another class, an input the engine would trip on.
+- `status` saying `engine calls off: <why>` (the reason alone is
+  `ue.layout().calls`): no `ue.call`, `call_pure` or `ue.text`, so no
+  getter and no FText. Reads stay on, `ue.funcs`, `ue.params` and
+  `unreal.functions` too, unless a layout group failed its own check
+  (`ue.layout().groups`): that turns off only that group's ops. Read fields
+  instead, and say which values need a call. Code that was no-access is
+  checked again at most once a second, so calls can come on later: check
+  `status` again before you give up on them.
+- A script that reads values both ways checks `ue.layout().calls` once,
+  skips its getters when it is not `true`, and reports the reason once,
+  not per row.
+
+## Cost
+
+Each engine call, a text conversion too, costs about 0.3 to 0.5 ms on the
+game thread, so about six fit a tick: spread bulk text or call work across
+ticks (`rl.yield()` on `rl.budget_us()`, the chunks reference).
+
+## Writes
+
+A value write is `mem.write` in `lua_write`; `describe` with `mem.write`
+gives its arguments.

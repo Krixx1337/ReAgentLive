@@ -1,0 +1,354 @@
+"""The code verbs on the helper: what each call sends and how its answer is read.
+
+    code = CodeTools(client)              # its own Helper and the shared SnapshotCache
+    answer = await code.call('disasm', {'addr': '0x7ff6...', 'count': 8})
+    answer.text, answer.ok
+
+Per call:
+
+1. the target's modules (`mem.modules()`, the process's image first);
+2. a snapshot of each module the call touches: the one holding each address
+   argument (`addr`, `expect`, `view.cursor`), each module named (`module`, a
+   `sig-check` file's lines), and the main module where the verb defaults to it
+   (`disp-scan`, `sig-check`, the labels verbs). Streamed once per build into
+   the cache, then reused (`client/snapshot.py`);
+3. live ranges, fetched through the DLL (`mem.copy`) as whole pages with the
+   unreadable ones left out: the call's `live` ranges (code that changes at run
+   time), and for `xrefs` the scanned module's writable sections (a snapshot's
+   data is as old as the snapshot), up to `LIVE_CAP`;
+4. the helper's answer, rendered through the result budget like any result, with no address keys:
+   the helper writes its addresses as "0x..." text itself.
+   A snapshot the helper refuses (`unavailable`, reason `snapshot`: evicted
+   under it, or not this load's) is discarded, streamed again, and the call
+   asked once more.
+
+Per-verb timeouts (`TIMEOUTS`) bound the helper's answer, not the streaming;
+`labels-sign` is unbounded, as the earlier version's frozen loop ran to its end.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from dataclasses import dataclass, replace
+
+from ..budget import DEFAULT_MAX_CHARS, DEFAULT_OPTIONS, Options, render
+from ..client.client import Client, Outcome, failed
+from ..client.connection import CallFailed
+from ..client.snapshot import CopyFailed, SnapshotCache, copy_range
+from ..log import CallLog
+from .helper import Helper
+
+PAGE = 0x1000
+LIVE_CAP = 64 << 20       # live bytes one call sends at most; past it the rest reads from the snapshot
+MODULES_CHUNK = 'return mem.modules()'
+SECTIONS_CHUNK = 'local m = ...\nreturn mem.sections(m)'
+TIMEOUTS = {'disasm': 60.0, 'sig-bytes': 60.0, 'touches': 120.0, 'disp-scan': 120.0, 'xrefs': 300.0,
+            'sig-check': 300.0, 'labels-check': 600.0, 'labels-port': 600.0, 'labels-sign': None}
+VERBS = tuple(TIMEOUTS)
+MAIN_DEFAULT = {'disp-scan', 'sig-check', 'labels-sign', 'labels-port', 'labels-check'}
+PATH_KEYS = (('file',), ('save', 'file'), ('save', 'labels'))
+XREFS_LIMIT = 64          # xrefs rows per page by default (view.limit; 0: all)
+# How each verb narrows a result too big for max_chars (the digest's way on: these tools keep no session).
+HINT = 'narrow the arguments'
+HINTS = {'disasm': 'give a smaller count, or page with view {cursor: next_cursor}',
+         'xrefs': 'page the rows with view {limit, cursor: next_cursor}, or name module',
+         'disp-scan': 'page with view {limit, cursor: next_cursor}, or give fewer offsets or bases',
+         'labels-check': 'give view {limit}, or status (the kinds of rows to keep)',
+         'touches': 'give fewer offsets, a smaller range, an access or bases'}
+
+
+@dataclass
+class Answer:
+    text: str
+    ok: bool
+    record: dict | None = None
+
+
+def _number(value) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value, 0)
+        except ValueError:
+            return None
+    return None
+
+
+def _named(name: str, modules: list[dict]) -> dict | None:
+    if name == 'base':
+        return modules[0] if modules else None
+    return next((m for m in modules if m['name'].lower() == name.lower()), None)
+
+
+def _holding(address: int, modules: list[dict]) -> dict | None:
+    return next((m for m in modules if m['base'] <= address < m['base'] + m['size']), None)
+
+
+def touched(verb: str, args: dict, modules: list[dict]) -> list[dict]:
+    """The modules a call reads, the main one first when it is among them."""
+    out: list[dict] = []
+
+    def add(module):
+        if module is not None and module not in out:
+            out.append(module)
+
+    def address(value):
+        if isinstance(value, dict):
+            if isinstance(value.get('module'), str):
+                add(_named(value['module'], modules))
+                return
+            if 'base' in value:
+                base = _number(value.get('base'))
+                if base is not None:
+                    add(_holding(base + (_number(value.get('offset')) or 0), modules))
+            return
+        at = _number(value)
+        if at is not None:
+            add(_holding(at, modules))
+    for key in ('addr', 'expect'):
+        address(args.get(key))
+    view = args.get('view')
+    if isinstance(view, dict):
+        address(view.get('cursor'))
+    if isinstance(args.get('module'), str):
+        add(_named(args['module'], modules))
+    elif verb in MAIN_DEFAULT and modules:
+        if verb == 'sig-check' and isinstance(args.get('file'), str):
+            for name in _file_modules(args['file']):
+                add(_named(name, modules) if name else modules[0])
+        else:
+            add(modules[0])
+    return sorted(out, key=lambda m: modules.index(m))
+
+
+def _file_modules(path: str) -> list[str]:
+    """The modules a signatures file's lines name ('' for a line naming none: the main module)."""
+    names = []
+    try:
+        with open(path, encoding='utf-8') as handle:
+            for line in handle:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                name = row.get('module', '') if isinstance(row, dict) else ''
+                if isinstance(name, str) and name not in names:
+                    names.append(name)
+    except OSError:
+        pass   # the helper says why it cannot read the file
+    return names
+
+
+def _view(view) -> tuple[int, int]:
+    """xrefs' view {cursor, limit}: the first row (a next_cursor) and the rows at most (0: all)."""
+    view = view or {}
+    if not isinstance(view, dict) or set(view) - {'cursor', 'limit'}:
+        raise CallFailed('runtime', 'xrefs: view takes {cursor, limit}')
+    cursor, limit = _number(view.get('cursor', 0)), _number(view.get('limit', XREFS_LIMIT))
+    if cursor is None or limit is None or cursor < 0 or limit < 0:
+        raise CallFailed('runtime', 'xrefs: view.cursor and view.limit are numbers, 0 or more')
+    return cursor, limit
+
+
+def _page(value, cursor: int, limit: int):
+    """xrefs' rows from cursor, at most limit, with next_cursor when more follow; kinds still counts all."""
+    if not isinstance(value, dict) or not isinstance(value.get('rows'), list):
+        return value
+    rows = value['rows']
+    end = len(rows) if limit == 0 else min(len(rows), cursor + limit)
+    out = dict(value, rows=rows[cursor:end], total_rows=len(rows))
+    if end < len(rows):
+        out['next_cursor'] = end
+    return out
+
+
+def _absolute(args: dict) -> dict:
+    """Paths relative to this client's folder, as the helper (another process) must read them."""
+    args = json.loads(json.dumps(args))
+    for keys in PATH_KEYS:
+        holder = args
+        for key in keys[:-1]:
+            holder = holder.get(key) if isinstance(holder, dict) else None
+        if isinstance(holder, dict) and isinstance(holder.get(keys[-1]), str) and holder[keys[-1]]:
+            holder[keys[-1]] = os.path.abspath(holder[keys[-1]])
+    return args
+
+
+def pages(ranges) -> list[tuple[int, int]]:
+    """(address, length) ranges as whole pages, merged where they touch: [(start, end)]."""
+    spans = sorted((address & ~(PAGE - 1), (address + length + PAGE - 1) & ~(PAGE - 1))
+                   for address, length in ranges if length > 0)
+    out: list[list[int]] = []
+    for start, end in spans:
+        if out and start <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], end)
+        else:
+            out.append([start, end])
+    return [(start, end) for start, end in out]
+
+
+def parse_live(live) -> list[tuple[int, int]]:
+    """The `live` argument: [[address, length], ...] or [{address, length}, ...], addresses as numbers or hex."""
+    out = []
+    for item in live or []:
+        if isinstance(item, dict):
+            address, length = item.get('address'), item.get('length')
+        elif isinstance(item, (list, tuple)) and len(item) == 2:
+            address, length = item
+        else:
+            raise CallFailed('runtime', f'live: each range is [address, length] or {{address, length}}, not {item!r}')
+        address, length = _number(address), _number(length)
+        if address is None or length is None or length <= 0 or address <= 0:
+            raise CallFailed('runtime', f'live: {item!r} is not an address and a length above 0')
+        out.append((address, length))
+    return out
+
+
+def explain_stop(value: dict, snapshots: list, live, notices: list[str]):
+    """A disasm the helper stopped at a page its snapshot could not read (its stop says so, packed code
+    unpacks as it runs): a notice names the live read that sees the page once the target makes it readable."""
+    stop = value.get('stop')
+    if not isinstance(stop, str) or not stop.startswith('unreadable'):
+        return
+    end = value.get('end') if isinstance(value.get('end'), dict) else {}
+    address = _number(end.get('address')) if end.get('address') is not None else _number(value.get('address'))
+    if address is None or any(start <= address < start + length for start, length in parse_live(live)):
+        return
+    page = address & ~(PAGE - 1)
+    if any(snap.base + rva <= address < snap.base + rva + length
+           for snap in snapshots for rva, length in snap.unreadable):
+        notices.append(f'disasm stopped at {address:#x}: the snapshot has no bytes for that page; live '
+                       f'[["{page:#x}", {PAGE:#x}]] reads it from the target now, which works once the page '
+                       f'is readable there (lua_read mem.region({page:#x}) shows its protection)')
+    elif not any(snap.base <= address < snap.base + snap.size for snap in snapshots):
+        notices.append(f'disasm stopped at {address:#x}: address is outside loaded modules; live '
+                       f'[["{page:#x}", {PAGE:#x}]] reads it from the target when readable '
+                       f'(lua_read mem.region({page:#x}) shows its protection)')
+
+
+class CodeTools:
+    """The code verbs for one client: a helper process and the snapshot cache."""
+
+    def __init__(self, client: Client, log: CallLog | None = None, *, helper: Helper | None = None,
+                 cache: SnapshotCache | None = None, max_chars: int = DEFAULT_MAX_CHARS,
+                 options: Options = DEFAULT_OPTIONS):
+        self.client, self.log = client, log or CallLog(path='')
+        self.helper = helper or Helper()
+        self.cache = cache or SnapshotCache()
+        # The helper writes its addresses as "0x..." text and its numbers as integers, so the key-name rule
+        # (for chunk values, whose addresses arrive as integers) would only turn counts into addresses:
+        # xrefs' kinds.pointer, a count of pointer hits, under a key that names an address.
+        self.max_chars, self.options = max_chars, replace(options, address_keys=frozenset(), address_suffixes=())
+
+    async def _value(self, chunk: str, args=None):
+        outcome = await self.client.run(chunk=chunk, args=args or [], timeout=30)
+        if not outcome.ok:
+            error = outcome.envelope.get('error') or {}
+            raise CallFailed(error.get('kind', 'agent'), error.get('message', ''))
+        return outcome.envelope.get('value')
+
+    async def _live(self, verb: str, args: dict, modules: list[dict], wanted: list[dict], live,
+                    notices: list[str]) -> tuple[list[dict], list[tuple[int, int]]]:
+        ranges = parse_live(live)
+        if verb in ('disasm', 'sig-bytes'):
+            at = _number(args.get('addr'))
+            if at is not None and at > 0 and _holding(at, modules) is None and not any(
+                    start <= at < start + length for start, length in ranges):
+                span = max(_number(args.get('len')) or 0, PAGE)
+                ranges.append((at, span))
+                notices.append(f'{at:#x} is outside loaded modules; reading live bytes from the target')
+        if verb == 'xrefs' and wanted:
+            scanned = _named(args['module'], wanted) if isinstance(args.get('module'), str) else None
+            scanned = scanned or wanted[0]
+            sections = (await self._value(SECTIONS_CHUNK, [scanned['base']])).get('sections') or []
+            ranges += [(s['addr'], s['size']) for s in sections if s.get('writable') and s.get('size')]
+        out, sent = [], 0
+        for start, end in pages(ranges):
+            if sent >= LIVE_CAP:
+                notices.append(f'live: past {LIVE_CAP >> 20} MiB; {start:#x}..{end:#x} reads from the snapshot')
+                continue
+            end = min(end, start + LIVE_CAP - sent)
+            data, holes = await copy_range(self.client, start, end - start)
+            at = start
+            for hole, length in holes + [(end, 0)]:
+                if hole > at:
+                    out.append({'address': at, 'bytes': data[at - start:hole - start]})
+                at = max(at, hole + length)
+            sent += end - start
+        return out, ranges
+
+    async def _request(self, verb: str, args: dict, live, notices: list[str], timeout: float | None,
+                       again: bool = True) -> dict:
+        modules = await self._value(MODULES_CHUNK)
+        modules = [{'name': m['name'], 'base': m['base'], 'size': m['size']} for m in modules]
+        wanted = touched(verb, args, modules)
+        snapshots = {}
+        for module in wanted:
+            snap = await self.cache.get(self.client, module['base'])
+            snapshots[module['base']] = snap
+            if not snap.reused:
+                notices.append(f'snapshot of {snap.module} ({snap.size / (1 << 20):.1f} MiB) copied in '
+                               f'{snap.seconds:.2f} s, kept for later calls')
+        entries = []
+        for module in modules:
+            entry = dict(module)
+            snap = snapshots.get(module['base'])
+            if snap is not None:
+                entry.update(image=snap.path, key=snap.key)
+            entries.append(entry)
+        ranges, live_used = await self._live(verb, args, modules, wanted, live, notices)
+        answer = await self.helper.call(verb, args, entries, ranges, timeout=timeout)
+        error = answer.get('error') or {}
+        if not answer.get('ok') and error.get('kind') == 'unavailable' and error.get('reason') == 'snapshot' \
+                and snapshots and again:
+            for snap in snapshots.values():
+                self.cache.discard(snap)
+            notices.append(f'the helper refused a snapshot ({error.get("message", "")}); copied again')
+            return await self._request(verb, args, live, notices, timeout, False)
+        if verb == 'disasm' and answer.get('ok') and isinstance(answer.get('value'), dict):
+            explain_stop(answer['value'], list(snapshots.values()), live_used, notices)
+        return answer
+
+    async def call(self, verb: str, args: dict | None = None, *, live=None, timeout: float | None = None,
+                   max_chars: int | None = None) -> Answer:
+        started = time.monotonic()
+        notices: list[str] = []
+        try:
+            if verb not in TIMEOUTS:
+                raise CallFailed('runtime', f'no code verb {verb!r}: {", ".join(VERBS)}')
+            args = dict(args or {})
+            page = _view(args.pop('view', None)) if verb == 'xrefs' else None
+            answer = await self._request(verb, _absolute(args), live, notices,
+                                         TIMEOUTS[verb] if timeout is None else timeout)
+            if page is not None and answer.get('ok'):
+                answer['value'] = _page(answer.get('value'), *page)
+            envelope = {'ok': bool(answer.get('ok'))}
+            if answer.get('ok'):
+                envelope['value'] = answer.get('value')
+            else:
+                error = answer.get('error') or {}
+                envelope['error'] = {'kind': error.get('kind', 'helper'),
+                                     'message': error.get('message', '') + (f' ({error["reason"]})'
+                                                                            if error.get('reason') else '')}
+        except CallFailed as error:
+            envelope = failed(0, error.kind, error.message)
+        except CopyFailed as error:
+            envelope = failed(0, error.kind, f'snapshot: {error.message}')
+        outcome = Outcome(envelope, 0, self.client.connection.generation if self.client.connection else None,
+                          duration_ms=round((time.monotonic() - started) * 1000, 1), notices=notices)
+        rendered = render(envelope, max_chars=self.max_chars if max_chars is None else max_chars, options=self.options,
+                          notices=notices, more=HINTS.get(verb, HINT))
+        text = rendered.text
+        target = self.client.view.pid if self.client.view is not None else self.client.pid
+        record = self.log.record(verb.replace('-', '_'), outcome, rendered, target=target)
+        return Answer(text, rendered.ok, record)
+
+    async def close(self):
+        await self.helper.close()
+
+
+__all__ = ['Answer', 'CodeTools', 'LIVE_CAP', 'TIMEOUTS', 'VERBS', 'pages', 'parse_live', 'touched']

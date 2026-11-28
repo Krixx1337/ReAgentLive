@@ -1,0 +1,573 @@
+"""Export reflected labels and layouts from a live Unreal target into the JSONL files
+`reagentlive_ida` and the code helper (`labels-*`) read.
+
+- `export_labels(client, path, *, module=None, kinds=('exec', 'vtable'), timeout=300.0)`:
+  derives native UFunction exec thunks (`Class::execName`) and class default object vtables
+  (`vtbl_Class`) for one loaded module, merges them with preserved rows in `path` (user names,
+  confirmed globals, other non-regenerated kinds with all extra keys such as signatures, and
+  every other build's lines verbatim), and replaces `path` atomically.
+- `export_layout(client, path, names, *, closure=None, timeout=180.0)`:
+  exports classes, structs, their own reflected fields (sorted by offset) and enums in the
+  JSONL format `reagentlive_ida.layout_types.layouts` reads, optionally following super chains
+  and referenced types up to `closure` steps (capped at `MAX_LAYOUT_TYPES`), and replaces
+  `path` atomically.
+"""
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from collections import deque
+
+from .client.connection import CallFailed
+
+LABEL_KINDS = frozenset({'exec', 'vtable'})
+LABEL_RANK = {'user': 0, 'global': 1, 'exec': 2, 'interface': 3}
+LABEL_BASE_KEYS = frozenset({'module', 'module_size', 'timestamp', 'rva', 'name', 'kind'})
+MAX_LAYOUT_TYPES = 1024
+LAYOUT_BATCH = 32
+EXPORT_MAX_BYTES = 16 << 20
+DEFAULT_LABELS_TIMEOUT = 300.0
+DEFAULT_LAYOUT_TIMEOUT = 180.0
+
+MODULE_KEY_CHUNK = """local m = ...
+local mods = mem.modules()
+local hit
+if m == nil or m == '' then
+  hit = mods[1]
+else
+  for _, x in ipairs(mods) do
+    if x.base == m or string.lower(x.name) == string.lower(tostring(m)) then hit = x break end
+  end
+end
+if not hit then error('no loaded module ' .. tostring(m or '(main)'), 0) end
+local pe = mem.u32(hit.base + 0x3c)
+return {module = hit.name, base = hit.base, size = mem.u32(hit.base + pe + 0x50), timestamp = mem.u32(hit.base + pe + 8)}"""
+
+EXEC_LABELS_CHUNK = """local base, size = ...
+local rows = unreal.exec_entries{max = 100000}
+local out, n = {}, 0
+for i = 1, #rows do
+  local r = rows[i]
+  local a = r.exec
+  if a and a >= base and a - base < size and r.owner and r.owner ~= '' and r.name and r.name ~= '' then
+    n = n + 1
+    out[n] = {a - base, r.owner .. '::exec' .. r.name}
+  end
+  if (i & 255) == 0 then unreal._.breathe() end
+end
+return out"""
+
+VTABLE_LABELS_CHUNK = """local base, size = ...
+local P = unreal._
+local Batch, DefaultFlag = 1024, 0x10
+local cache, cached = {}, 0
+local function name_of(index)
+  local t = cache[index]
+  if t == nil then
+    if cached >= 4096 then cache, cached = {}, 0 end
+    t = ue.name(index) or false
+    cache[index], cached = t, cached + 1
+  end
+  return t or nil
+end
+local function is_bp(s) return string.sub(s, -2) == '_C' end
+local by_rva, order = {}, {}
+P.enter(P.Margin)
+P.wait_game()
+local first, count = 0, ue.count()
+while first < count do
+  local idx, _, nm, _, fl, at = ue.objects(first, Batch)
+  local moved = false
+  for i = 1, #idx do
+    if (fl[i] & DefaultFlag) ~= 0 then
+      local a = at[i]
+      if moved then
+        local r = ue.ref(idx[i])
+        if not r or ue.info(r).address ~= a then a = nil end
+      end
+      if a then
+        local n = name_of(nm[i])
+        if n and string.sub(n, 1, 9) == 'Default__' and #n > 9 and mem.readable(a, 8) then
+          local vt = mem.ptr(a)
+          if vt and vt >= base and vt - base < size then
+            local rva = vt - base
+            local cls = string.sub(n, 10)
+            local prev = by_rva[rva]
+            if not prev then
+              by_rva[rva] = cls
+              order[#order + 1] = rva
+            elseif is_bp(prev) and not is_bp(cls) then
+              by_rva[rva] = cls
+            end
+          end
+        end
+      end
+    end
+    if (i & 63) == 0 and P.breathe() then moved = true end
+  end
+  first = first + Batch
+  P.breathe()
+end
+local out = {}
+for i = 1, #order do
+  local rva = order[i]
+  out[i] = {rva, 'vtbl_' .. by_rva[rva]}
+end
+return out"""
+
+LAYOUT_TYPES_CHUNK = """local names, check_enum = ...
+local P = unreal._
+local function pack_part(p)
+  if not p then return nil end
+  local out = {type = p.type, size = p.elem_size or p.size or 0}
+  if p.struct then out.struct = ue.info(p.struct).name end
+  if p.enum then out.enum = ue.info(p.enum).name end
+  local cls = p.meta_class or p.class
+  if cls then out.class = ue.info(cls).name end
+  return out
+end
+local out = {}
+P.enter(P.Margin)
+P.wait_game()
+for i = 1, #names do
+  local name = names[i]
+  local ok, ref = pcall(unreal.struct, name)
+  if ok and ref then
+    local info = ue.info(ref)
+    local super_ref, size = ue.super(ref)
+    local is_class = string.sub(info.class_name or '', -5) == 'Class'
+    local props = ue.props(ref)
+    local fields = {}
+    for j = 1, #props do
+      local p = props[j]
+      local f = {name = p.name, type = p.type, offset = p.offset, size = p.size}
+      if p.mask ~= nil then f.mask = p.mask end
+      if p.struct then f.struct = ue.info(p.struct).name end
+      if p.enum then f.enum = ue.info(p.enum).name end
+      local cls = p.meta_class or p.class
+      if cls then f.class = ue.info(cls).name end
+      if p.inner then f.inner = pack_part(p.inner) end
+      if p.value then f.value = pack_part(p.value) end
+      if p.stride then
+        f.stride = p.stride
+        if p.value_offset ~= nil then f.value_offset = p.value_offset end
+      end
+      fields[j] = f
+      if (j & 31) == 0 then P.breathe() end
+    end
+    out[i] = {
+      found = 'type',
+      kind = is_class and 'class' or 'struct',
+      name = name,
+      size = (size and size > 0) and size or 0,
+      super = super_ref and ue.info(super_ref).name or nil,
+      fields = fields,
+    }
+  elseif check_enum then
+    local eok, entries = pcall(unreal.enum, name)
+    if eok and entries then
+      out[i] = {found = 'enum', name = name, entries = entries}
+    else
+      out[i] = {found = false, name = name}
+    end
+  else
+    out[i] = {found = false, name = name}
+  end
+  P.breathe()
+end
+return out"""
+
+LAYOUT_ENUMS_CHUNK = """local names = ...
+local P = unreal._
+local out = {}
+P.enter(P.Margin)
+P.wait_game()
+for i = 1, #names do
+  local name = names[i]
+  local ok, entries = pcall(unreal.enum, name)
+  if ok and entries then
+    out[i] = {found = true, name = name, entries = entries}
+  else
+    out[i] = {found = false, name = name}
+  end
+  P.breathe()
+end
+return out"""
+
+
+def _write_atomic(path: str, text: str):
+    abspath = os.path.abspath(path)
+    directory = os.path.dirname(abspath)
+    os.makedirs(directory, exist_ok=True)
+    handle, temp = tempfile.mkstemp(prefix='.part-', dir=directory)
+    try:
+        with os.fdopen(handle, 'wb') as out:
+            out.write(text.encode('utf-8'))
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temp, abspath)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+def _check_outcome(outcome):
+    if not outcome.ok:
+        error = outcome.envelope.get('error') or {}
+        raise CallFailed(error.get('kind', 'agent'), error.get('message', ''))
+    return outcome.envelope.get('value')
+
+
+def _parse_kinds(kinds) -> set[str]:
+    if kinds is None:
+        return set(LABEL_KINDS)
+    if isinstance(kinds, str):
+        items = [part.strip() for part in kinds.split(',') if part.strip()]
+    elif isinstance(kinds, (list, tuple, set, frozenset)):
+        items = [str(part).strip() for part in kinds if str(part).strip()]
+    else:
+        raise CallFailed('runtime', f'export_labels: kinds must be a list of {", ".join(sorted(LABEL_KINDS))}')
+    if not items:
+        raise CallFailed('runtime', f'export_labels: kinds cannot be empty (choose from {", ".join(sorted(LABEL_KINDS))})')
+    bad = [k for k in items if k not in LABEL_KINDS]
+    if bad:
+        raise CallFailed('runtime', f'export_labels: unknown kind(s) {", ".join(bad)} (takes {", ".join(sorted(LABEL_KINDS))})')
+    return set(items)
+
+
+def _parse_rva(value, module_size: int) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        rva = value
+    elif isinstance(value, str):
+        try:
+            rva = int(value, 0)
+        except ValueError:
+            return None
+    else:
+        return None
+    return rva if 0 <= rva < module_size else None
+
+
+def _keep_labels(lines: list[str], module: str, module_size: int, timestamp: int, regenerated: set[str]):
+    """Splits existing labels file lines into kept rows for this build (kinds not being regenerated,
+    extra fields preserved) and verbatim lines for other builds. Malformed lines are dropped."""
+    kept: list[dict] = []
+    other_builds: list[str] = []
+    mod_lower = module.lower()
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        row_mod = row.get('module')
+        if (isinstance(row_mod, str) and row_mod.lower() == mod_lower
+                and row.get('module_size') == module_size and row.get('timestamp') == timestamp):
+            rva = _parse_rva(row.get('rva'), module_size)
+            name, kind = row.get('name'), row.get('kind')
+            if rva is not None and isinstance(name, str) and name and isinstance(kind, str) and kind:
+                if kind not in regenerated:
+                    extra = {k: v for k, v in row.items() if k not in LABEL_BASE_KEYS}
+                    kept.append({'rva': rva, 'name': name, 'kind': kind, 'extra': extra})
+            continue
+        if 'rva' in row and 'name' in row and 'timestamp' in row:
+            other_builds.append(raw.rstrip('\r\n'))
+    return kept, other_builds
+
+
+def merge_labels(rows: list[dict]) -> list[dict]:
+    """One row per RVA, sorted by RVA: user < global < exec < interface < vtable/other."""
+    ordered = sorted(rows, key=lambda row: (row['rva'], LABEL_RANK.get(row['kind'], 4)))
+    out: list[dict] = []
+    last_rva = None
+    for row in ordered:
+        if row['rva'] == last_rva:
+            continue
+        last_rva = row['rva']
+        out.append(row)
+    return out
+
+
+async def export_labels(client, path: str, *, module=None, kinds=('exec', 'vtable'),
+                        timeout: float = DEFAULT_LABELS_TIMEOUT) -> dict:
+    """Exports reflected labels (`exec`, `vtable`) for `module` (default: main module) into `path`,
+    preserving user names, globals, non-regenerated kinds, extra keys (signatures) and other builds."""
+    if not isinstance(path, str) or not path.strip():
+        raise CallFailed('runtime', 'export_labels: file path is required')
+    wanted = _parse_kinds(kinds)
+    abspath = os.path.abspath(path)
+
+    key = _check_outcome(await client.run(chunk=MODULE_KEY_CHUNK, args=[module], timeout=min(timeout, 30.0)))
+    mod_name, base, mod_size, timestamp = key['module'], int(key['base']), int(key['size']), int(key['timestamp'])
+
+    try:
+        with open(abspath, encoding='utf-8') as handle:
+            existing_lines = handle.read().splitlines()
+    except FileNotFoundError:
+        existing_lines = []
+    except OSError as error:
+        raise CallFailed('runtime', f'export_labels: cannot read {abspath}: {error}') from error
+
+    kept, other_builds = _keep_labels(existing_lines, mod_name, mod_size, timestamp, wanted)
+    globals_count = sum(1 for row in kept if row['kind'] == 'global')
+    user_count = sum(1 for row in kept if row['kind'] == 'user')
+    rows = list(kept)
+
+    exec_count = 0
+    if 'exec' in wanted:
+        exec_pairs = _check_outcome(await client.run(
+            chunk=EXEC_LABELS_CHUNK, args=[base, mod_size], timeout=timeout, max_bytes=EXPORT_MAX_BYTES)) or []
+        for rva, name in exec_pairs:
+            if isinstance(rva, int) and 0 <= rva < mod_size and isinstance(name, str) and name:
+                rows.append({'rva': rva, 'name': name, 'kind': 'exec', 'extra': {}})
+                exec_count += 1
+
+    vtable_count = 0
+    if 'vtable' in wanted:
+        vt_pairs = _check_outcome(await client.run(
+            chunk=VTABLE_LABELS_CHUNK, args=[base, mod_size], timeout=timeout, max_bytes=EXPORT_MAX_BYTES)) or []
+        for rva, name in vt_pairs:
+            if isinstance(rva, int) and 0 <= rva < mod_size and isinstance(name, str) and name:
+                rows.append({'rva': rva, 'name': name, 'kind': 'vtable', 'extra': {}})
+                vtable_count += 1
+
+    merged = merge_labels(rows)
+    out_lines = list(other_builds)
+    for row in merged:
+        record = {'kind': row['kind'], 'module': mod_name, 'module_size': mod_size,
+                  'name': row['name'], 'rva': hex(row['rva']), 'timestamp': timestamp}
+        if row.get('extra'):
+            record.update(row['extra'])
+        out_lines.append(json.dumps(record, sort_keys=True, ensure_ascii=False, separators=(',', ':')))
+
+    try:
+        _write_atomic(abspath, ('\n'.join(out_lines) + '\n') if out_lines else '')
+    except OSError as error:
+        raise CallFailed('runtime', f'export_labels: cannot write {abspath}: {error}') from error
+
+    return {
+        'path': abspath,
+        'module': mod_name,
+        'module_size': mod_size,
+        'timestamp': timestamp,
+        'total': len(merged),
+        'globals': globals_count,
+        'user': user_count,
+        'exec': exec_count,
+        'vtables': vtable_count,
+        'other_builds': len(other_builds),
+    }
+
+
+def _is_enum_prop(prop_type: str) -> bool:
+    return prop_type in ('EnumProperty', 'ByteProperty')
+
+
+def _layout_part(part: dict) -> dict:
+    out = {'type': part['type'], 'size': int(part.get('size', 0))}
+    if part.get('struct'):
+        out['struct'] = part['struct']
+    if _is_enum_prop(part['type']):
+        if part.get('enum'):
+            out['enum'] = part['enum']
+    elif part.get('class'):
+        out['class'] = part['class']
+    return out
+
+
+def _layout_field_line(owner: str, prop: dict, refer) -> dict:
+    prop_type = prop['type']
+    size = int(prop.get('size', 0))
+    line = {'kind': 'field', 'owner': owner, 'field': prop['name'], 'offset': hex(int(prop['offset'])),
+            'size': size, 'type': prop_type}
+    is_array, is_set, is_map = prop_type == 'ArrayProperty', prop_type == 'SetProperty', prop_type == 'MapProperty'
+    if prop_type == 'BoolProperty' and prop.get('mask') is not None:
+        line['bool_mask'] = int(prop['mask'])
+    if is_array or is_set or is_map:
+        inner = prop.get('inner')
+        if isinstance(inner, dict) and inner.get('type'):
+            line['key' if is_map else 'element'] = _layout_part(inner)
+            _refer_part(inner, refer)
+        value = prop.get('value')
+        if is_map and isinstance(value, dict) and value.get('type'):
+            line['value'] = _layout_part(value)
+            _refer_part(value, refer)
+        stride = prop.get('stride')
+        if (is_set or is_map) and stride:
+            line['stride'] = int(stride)
+            if is_map and prop.get('value_offset') is not None:
+                line['value_offset'] = hex(int(prop['value_offset']))
+    else:
+        if prop.get('struct'):
+            line['struct'] = prop['struct']
+            refer(prop['struct'], False, 0)
+        if _is_enum_prop(prop_type):
+            if prop.get('enum'):
+                line['enum'] = prop['enum']
+                refer(prop['enum'], True, 1 if prop_type == 'ByteProperty' else size)
+        elif prop.get('class'):
+            line['class'] = prop['class']
+            refer(prop['class'], False, 0)
+    return line
+
+
+def _refer_part(part: dict, refer):
+    if part.get('struct'):
+        refer(part['struct'], False, 0)
+    prop_type = part.get('type', '')
+    if _is_enum_prop(prop_type):
+        if part.get('enum'):
+            refer(part['enum'], True, 1 if prop_type == 'ByteProperty' else int(part.get('size', 0)))
+    elif part.get('class'):
+        refer(part['class'], False, 0)
+
+
+async def export_layout(client, path: str, names, *, closure: int | None = None,
+                        timeout: float = DEFAULT_LAYOUT_TIMEOUT) -> dict:
+    """Exports Unreal classes, structs, their own fields (sorted by offset) and enums into `path`
+    as JSONL accepted by `reagentlive_ida.layout_types.layouts`."""
+    if not isinstance(path, str) or not path.strip():
+        raise CallFailed('runtime', 'export_layout: file path is required')
+    if isinstance(names, str):
+        names = [names]
+    if not isinstance(names, (list, tuple)) or not names or not all(isinstance(n, str) and n.strip() for n in names):
+        raise CallFailed('runtime', 'export_layout: types must be a non-empty list of type or enum names')
+    if closure is not None and (isinstance(closure, bool) or not isinstance(closure, int) or closure < 0):
+        raise CallFailed('runtime', f'export_layout: closure must be an integer >= 0, got {closure!r}')
+
+    abspath = os.path.abspath(path)
+    follow = closure is not None
+    max_depth = closure or 0
+
+    queue: deque[tuple[str, int, bool]] = deque()
+    queued_types: set[str] = set()
+    enums: dict[str, dict] = {}
+    missing: list[str] = []
+    capped = False
+
+    def want_type(name: str, depth: int, is_root: bool = False):
+        nonlocal capped
+        if name in queued_types:
+            return
+        if len(queued_types) >= MAX_LAYOUT_TYPES:
+            capped = True
+            return
+        queued_types.add(name)
+        queue.append((name, depth, is_root))
+
+    def want_enum(name: str, size: int | None, entries=None):
+        entry = enums.get(name)
+        if entry is None:
+            enums[name] = {'size': size or None, 'entries': entries}
+        else:
+            if not entry['size'] and size:
+                entry['size'] = size
+            if entry['entries'] is None and entries is not None:
+                entry['entries'] = entries
+
+    for raw in names:
+        want_type(raw.strip(), 0, is_root=True)
+
+    lines: list[str] = []
+    classes_count = structs_count = fields_count = enums_count = 0
+
+    while queue:
+        # Process roots (check_enum=True) separately from follow-ups so root enums are detected.
+        first_root = queue[0][2]
+        batch: list[tuple[str, int, bool]] = []
+        while queue and len(batch) < LAYOUT_BATCH and queue[0][2] == first_root:
+            batch.append(queue.popleft())
+
+        batch_names = [item[0] for item in batch]
+        results = _check_outcome(await client.run(
+            chunk=LAYOUT_TYPES_CHUNK, args=[batch_names, first_root], timeout=timeout,
+            max_bytes=EXPORT_MAX_BYTES)) or []
+
+        for (type_name, depth, is_root), item in zip(batch, results):
+            if not isinstance(item, dict) or not item.get('found'):
+                if is_root:
+                    missing.append(type_name)
+                continue
+            if item['found'] == 'enum':
+                want_enum(type_name, None, item.get('entries') or [])
+                continue
+
+            kind = 'class' if item.get('kind') == 'class' else 'struct'
+            head = {'kind': kind, 'name': type_name, 'size': hex(int(item.get('size', 0)))}
+            super_name = item.get('super')
+            if isinstance(super_name, str) and super_name:
+                head['super'] = super_name
+                if follow:
+                    want_type(super_name, depth)
+            if kind == 'class':
+                classes_count += 1
+            else:
+                structs_count += 1
+            lines.append(json.dumps(head, ensure_ascii=False, separators=(',', ':')))
+
+            def refer(ref_name: str, is_enum: bool, size: int):
+                if not follow:
+                    return
+                if is_enum:
+                    want_enum(ref_name, size or None)
+                elif depth < max_depth:
+                    want_type(ref_name, depth + 1)
+
+            own_fields = sorted(item.get('fields') or [], key=lambda f: int(f.get('offset', 0)))
+            for prop in own_fields:
+                field_line = _layout_field_line(type_name, prop, refer)
+                lines.append(json.dumps(field_line, ensure_ascii=False, separators=(',', ':')))
+                fields_count += 1
+
+    # Fetch any enums referenced by fields whose entries were not resolved yet.
+    pending_enums = [name for name, info in enums.items() if info['entries'] is None]
+    for start in range(0, len(pending_enums), LAYOUT_BATCH):
+        batch_names = pending_enums[start:start + LAYOUT_BATCH]
+        results = _check_outcome(await client.run(
+            chunk=LAYOUT_ENUMS_CHUNK, args=[batch_names], timeout=timeout, max_bytes=EXPORT_MAX_BYTES)) or []
+        for name, item in zip(batch_names, results):
+            if isinstance(item, dict) and item.get('found'):
+                enums[name]['entries'] = item.get('entries') or []
+
+    for name, info in enums.items():
+        if info['entries'] is None:
+            continue
+        values = [[str(entry['name']), int(entry['value'])] for entry in info['entries']]
+        record = {'kind': 'enum', 'name': name}
+        if info['size']:
+            record['size'] = int(info['size'])
+        record['values'] = values
+        lines.append(json.dumps(record, ensure_ascii=False, separators=(',', ':')))
+        enums_count += 1
+
+    try:
+        _write_atomic(abspath, ('\n'.join(lines) + '\n') if lines else '')
+    except OSError as error:
+        raise CallFailed('runtime', f'export_layout: cannot write {abspath}: {error}') from error
+
+    return {
+        'path': abspath,
+        'classes': classes_count,
+        'structs': structs_count,
+        'fields': fields_count,
+        'enums': enums_count,
+        'missing': missing,
+        'capped': capped,
+    }
+
+
+__all__ = [
+    'DEFAULT_LABELS_TIMEOUT', 'DEFAULT_LAYOUT_TIMEOUT', 'EXEC_LABELS_CHUNK', 'LABEL_KINDS',
+    'LAYOUT_ENUMS_CHUNK', 'LAYOUT_TYPES_CHUNK', 'MAX_LAYOUT_TYPES', 'MODULE_KEY_CHUNK',
+    'VTABLE_LABELS_CHUNK', 'export_labels', 'export_layout', 'merge_labels',
+]
