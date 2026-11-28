@@ -5,7 +5,7 @@
 --   such as 'Health' or 'RootComponent.RelativeLocation'), match (optional:
 --   {path = value} every row must equal), max (rows, default 50)
 -- returns: {rows = {{ref, name, <path> = value}}, more, note}
--- example: lua_read{file = 'reagentlive/scripts/ue/actors.lua', args = {'Pawn', {'Health', 'Controller'}, nil, 20}}
+-- example: lua_read{file = 'reagentlive/lua/ue/actors.lua', args = {'Pawn', {'Health', 'Controller'}, nil, 20}}
 -- needs: ue
 local class, fields, match, max = ...
 if type(class) ~= 'string' then error('actors: class is a class name', 0) end

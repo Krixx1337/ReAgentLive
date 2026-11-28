@@ -1,6 +1,6 @@
 """ReAgentLive's IDA side: a loader for saves and the names round trip.
 
-`python -I tools/ida_setup.py --install` puts this package on IDA's Python path and the loader
+`python -I ida/ida_setup.py --install` puts this package on IDA's Python path and the loader
 stub (reagentlive_loader.py) in IDA's user loaders folder; IDA's headless library reads the same
 folder. Then `import reagentlive_ida as rl` in IDA, and:
 

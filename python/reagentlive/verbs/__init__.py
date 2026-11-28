@@ -6,7 +6,7 @@
     answer.text, answer.ok
 
 The typed reads (`find`, `get`, `each`, `read`) are thin wrappers over the shipped
-library's `unreal.*` functions (scripts/lib/ue/), which every call carries; `script`
+library's `unreal.*` functions (lua/lib/ue/), which every call carries; `script`
 reads a Blueprint function's bytecode in one chunk, decodes it here (kismet.py) and
 names its operands in a second. The code verbs (`code`: disasm, xrefs and the rest)
 run in the code helper on image snapshots (reagentlive.code). A host's own verbs come from its `--project`

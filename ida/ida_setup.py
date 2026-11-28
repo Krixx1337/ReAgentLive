@@ -1,6 +1,6 @@
 """Is ReAgentLive's IDA side set up, and set it up. Read-only without --install.
 
-    python -I tools/ida_setup.py [--install] [--loaders <dir>] [--python <exe>]
+    python -I ida/ida_setup.py [--install] [--loaders <dir>] [--python <exe>]
 
 The IDA side is the repo's reagentlive_ida package (ida) and a loader stub,
 reagentlive_loader.py, in IDA's user loaders folder (default: %APPDATA%\\Hex-Rays\\IDA Pro\\loaders).
@@ -22,8 +22,7 @@ import shutil
 import subprocess
 import sys
 
-REPO_IDA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                        'ida')
+REPO_IDA = os.path.dirname(os.path.abspath(__file__))
 STUB = os.path.join(REPO_IDA, 'reagentlive_loader.py')
 STUB_NAME = 'reagentlive_loader.py'
 PTH_NAME = 'reagentlive_ida.pth'

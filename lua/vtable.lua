@@ -3,7 +3,7 @@
 -- args: x (an object, or the table itself), n (entries at most, default 64)
 -- returns: {class, bases, table_addr, entries = {{slot, addr, module, rva}},
 --   stop, parts = {{offsets, table_addr, name}}}
--- example: lua_read{file = 'reagentlive/scripts/vtable.lua', args = {'0x1d2c3b4a5960', 16}}
+-- example: lua_read{file = 'reagentlive/lua/vtable.lua', args = {'0x1d2c3b4a5960', 16}}
 -- needs: (none)
 local x, n = ...
 if type(x) == 'string' then x = tonumber(x:gsub('^0[xX]', ''), 16) end

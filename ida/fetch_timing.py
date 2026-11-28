@@ -1,10 +1,10 @@
 """Timing for the fast-lane IDA loop: an address to decompiled text, and databases opened per run.
 
-Inside IDA (an open save database, the IDA side set up: tools/ida_setup.py), load it as a module:
+Inside IDA (an open save database, the IDA side set up: ida/ida_setup.py), load it as a module:
 
     import importlib.util
     import reagentlive_ida as rl
-    spec = importlib.util.spec_from_file_location('fetch_timing', r'<repo>/tools/fetch_timing.py')
+    spec = importlib.util.spec_from_file_location('fetch_timing', r'<repo>/ida/fetch_timing.py')
     timing = importlib.util.module_from_spec(spec); spec.loader.exec_module(timing)
     timing.time_fetch(rl, ['0x<addr>'], '<dir>')                 # live: 1 function
     timing.time_fetch(rl, ['0x<a>', '0x<b>', ...], '<dir>')      # live: a chain, hop by hop
@@ -15,7 +15,7 @@ console's save (live only), add_saved into the open database, decompile_to of th
 
 Outside IDA, databases opened by an IDA MCP session (its session log, JSON lines):
 
-    python tools/fetch_timing.py opens <session.jsonl> [--since 2026-01-01T00:00]
+    python ida/fetch_timing.py opens <session.jsonl> [--since 2026-01-01T00:00]
 """
 import json
 import sys

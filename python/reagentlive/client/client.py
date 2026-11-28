@@ -180,8 +180,8 @@ def read_sources(paths) -> list[Source]:
     return out
 
 
-# The shipped Lua library (scripts/lib/): its game-free parts, then each module's folder.
-LIBRARY_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'scripts',
+# The shipped Lua library (lua/lib/): its game-free parts, then each module's folder.
+LIBRARY_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'lua',
                                              'lib'))
 
 

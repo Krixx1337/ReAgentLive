@@ -6,7 +6,7 @@
 --   'ptr', 'cstr' or 'wstr'; none reads nothing)
 -- returns: {addr, value, module (where the end lies, with its rva)}, or
 --   {broken = {at, addr, why}} for the hop that could not be read
--- example: lua_read{file = 'reagentlive/scripts/pointer_chain.lua', args = {'0x7ff6a1b2c3d0', {0x30, 0x2a8}, 'f32'}}
+-- example: lua_read{file = 'reagentlive/lua/pointer_chain.lua', args = {'0x7ff6a1b2c3d0', {0x30, 0x2a8}, 'f32'}}
 -- needs: (none)
 local base, offsets, kind = ...
 if type(base) == 'string' then base = tonumber(base:gsub('^0[xX]', ''), 16) end

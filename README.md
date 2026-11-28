@@ -28,8 +28,8 @@ any UE5 game) and `reagentlive-code.exe` (the code helper).
 | Path | What |
 |---|---|
 | `python/` | client, MCP server, CLI, tests (`cd python && pytest tests`) |
-| `scripts/` | the Lua library and scripts the DLL runs |
-| `ida/`, `tools/` | the IDA loader and its setup script |
+| `lua/` | the Lua library and scripts the DLL runs |
+| `ida/` | the IDA loader, setup script and timing tool |
 | `docs/` | the [wire protocol](docs/protocol.md); usage lives in the skill below (more docs later) |
 | `.claude/skills/reagentlive/` | skill for AI agents |
 

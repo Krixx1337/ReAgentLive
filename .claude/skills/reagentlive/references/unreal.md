@@ -27,7 +27,7 @@
   `unreal.type`, `unreal.fields`, `unreal.functions`, `unreal.find`,
   `unreal.each`, `unreal.get`, `unreal.entries`, `unreal.decode`:
   `describe('unreal')` lists them with their signatures, from the file
-  headers in `scripts/lib/ue/`, which say what each returns.
+  headers in `lua/lib/ue/`, which say what each returns.
 - Primitives for what the library lacks: `ue.objects` (integer arrays of
   a table range), `ue.info`, `ue.read(ref, offset, n)`, `ue.props`,
   `ue.super`, `ue.funcs`, `ue.params`, `ue.enum`, `ue.script`,
@@ -66,5 +66,5 @@ Scans span ticks and finish across a loading screen: `unreal.census`
 `unreal.refs` (functions whose bytecode uses a name), `unreal.owner` (the
 object holding an address), `unreal.route` (reference chains to an
 object), `unreal.exec_entries` (native functions' entries).
-`scripts/lib/ue/scans.lua` says what each returns; their timings:
+`lua/lib/ue/scans.lua` says what each returns; their timings:
 the internal design notes (not published).

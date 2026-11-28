@@ -1,6 +1,6 @@
 """A test fixture for the `ue` tests: the captured image (the internal design notes).
 
-`capture_fixture` runs `scripts/ue/capture.lua` on a live agent whose `ue` module is ready (an engine
+`capture_fixture` runs `lua/ue/capture.lua` on a live agent whose `ue` module is ready (an engine
 tick), copies the ranges it names into one capture file (`copy_ranges`) and the main image into a
 snapshot beside it (`copy_image`):
 
@@ -18,7 +18,7 @@ import os
 from ..paths import home
 from .snapshot import CopyFailed, _value, copy_image, copy_ranges
 
-SCRIPT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'scripts', 'ue',
+SCRIPT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'lua', 'ue',
                                        'capture.lua'))
 MAIN_MODULE = 'local m = mem.modules()[1]\nreturn {name = m.name, base = m.base, size = m.size}'
 

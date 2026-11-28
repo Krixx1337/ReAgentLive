@@ -13,7 +13,7 @@
 - Return what you need, shaped: a table of the few fields asked, not whole
   objects. `shape.fields`, `shape.nonzero`, `shape.elements`,
   `shape.limit` and `shape.where` cut a value inside the chunk
-  (`scripts/lib/shape.lua`).
+  (`lua/lib/shape.lua`).
 - Addresses go under keys named `a`, `addr`, `address`, `ptr`, `pointer`,
   `base`, `vtable` or `vt`, or ending in `_addr`, `_address`, `_ptr`,
   `_pointer` or `_vtable`: they print as hex; elsewhere they are decimals.

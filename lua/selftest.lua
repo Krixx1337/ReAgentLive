@@ -6,7 +6,7 @@
 -- args: none
 -- returns: {<group> = {ok = true, ...} or {ok = false, error}} for groups core,
 --   library, and with ue: ue_reads, ue_scans, ue_calls, ue_text
--- example: lua_read{file = 'reagentlive/scripts/selftest.lua'}
+-- example: lua_read{file = 'reagentlive/lua/selftest.lua'}
 -- needs: (none; the ue groups need ue)
 local out = {}
 

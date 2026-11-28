@@ -13,7 +13,7 @@
 -- ranges with mem.copy and saves them (python -m reagentlive capture).
 -- args: sample (objects to sample across the table, default 2000)
 -- returns: {layout = ue.layout(), count, ranges = {{a, n, what}, ...}}
--- example: lua_read{file = 'scripts/ue/capture.lua', args = {2000}}
+-- example: lua_read{file = 'lua/ue/capture.lua', args = {2000}}
 -- needs: ue (ready: on an engine tick)
 local sample = ... or 2000
 local layout = ue.layout()

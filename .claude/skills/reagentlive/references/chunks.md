@@ -39,5 +39,5 @@
   with `file` and `args`.
 - A file of your own (`file`) for anything over about 20 lines, reused,
   or likely to need fixing: edit it and rerun by path. A game-free one
-  that proves useful belongs in `reagentlive/scripts/`, a game's in the
+  that proves useful belongs in `reagentlive/lua/`, a game's in the
   project's script folder, each with the same header.

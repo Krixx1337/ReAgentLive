@@ -155,6 +155,6 @@ def test_hex_args_convert_and_an_apostrophe_keeps_the_text():
 
 def test_a_long_file_path_keeps_its_file_name_in_lua_messages():
     from reagentlive.client.client import SOURCE_NAME_SHOWN, source_name
-    name = source_name('C:/Users/someone/AppData/Local/Temp/pytest-of-someone/pytest-34/case0/scripts/boom.lua')
+    name = source_name('C:/Users/someone/AppData/Local/Temp/pytest-of-someone/pytest-34/case0/lua/boom.lua')
     assert name.startswith('.../') and name.endswith('/boom.lua') and len(name) <= SOURCE_NAME_SHOWN
     assert source_name('boom.lua') == 'boom.lua'

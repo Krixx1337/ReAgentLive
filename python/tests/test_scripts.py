@@ -31,8 +31,8 @@ def test_every_shipped_script_has_a_whole_header():
 def test_index_lists_starters_not_the_library_and_filters(tmp_path, monkeypatch):
     rows = scripts.index()
     files = [row['file'] for row in rows]
-    assert any(f.endswith('scripts/pointer_chain.lua') for f in files)
-    assert any(f.endswith('scripts/ue/actors.lua') for f in files)
+    assert any(f.endswith('lua/pointer_chain.lua') for f in files)
+    assert any(f.endswith('lua/ue/actors.lua') for f in files)
     assert not any('/lib/' in f for f in files)
     chain = [row for row in rows if row['file'].endswith('pointer_chain.lua')][0]
     assert chain['purpose'].startswith('follows a pointer chain') and chain['needs'] == '(none)'
