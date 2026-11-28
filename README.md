@@ -3,32 +3,40 @@
 **Let your AI agent look inside a running game.**
 
 ReAgentLive runs Lua inside a Windows x64 game or application. Its Python
-client exposes MCP tools, a CLI and IDA integration. Matched releases ship
-prebuilt binaries — `reagentlive-core.dll` (generic Windows x64),
-`reagentlive-unreal.dll` (Unreal Engine) and `reagentlive-code.exe` (shared
-code helper); no C++ tools or game SDK are needed to use them.
+client exposes MCP tools, a CLI and IDA integration. Prebuilt binaries —
+`bin/reagentlive-core.dll` (generic Windows x64), `bin/reagentlive-unreal.dll`
+(Unreal Engine) and `bin/reagentlive-code.exe` (shared code helper) — live in
+`bin/` during preview; no C++ tools or game SDK are needed to use them.
 
 Use it with single-player or offline software you own. It provides no
 anti-cheat bypass.
 
-## Start here
+## Start here (preview)
 
-Download and extract a matched release bundle from
-[Releases](https://github.com/Krixx1337/ReAgentLive/releases).
-Give your AI agent [the setup procedure](docs/agents/setup.md), or run:
+While in preview (before release ZIPs are published), clone this repository and
+use the prebuilt binaries in `bin/`. Give your AI agent
+[the setup procedure](docs/agents/setup.md), or run:
 
 ~~~powershell
-New-Item -ItemType Directory -Force C:\reversing\my-target | Out-Null
-powershell -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Project C:\reversing\my-target -Profile core -Client claude-code
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install ".[mcp]"
 ~~~
 
-The bundle must contain `release.json`, `wheels/` and `bin/`.
-Pass `-Profile core` (default) for a generic Windows x64 target or
-`-Profile unreal` for an Unreal Engine target. Setup creates a dedicated Python
-environment, verifies release files and wires the workspace. Then load the
-selected DLL using your chosen loader.
-The [setup procedure](docs/agents/setup.md) covers manual MCP registration,
-checking the connection and optional IDA support.
+Load `bin/reagentlive-core.dll` (prefix `reagentlive`, generic Windows x64) or
+`bin/reagentlive-unreal.dll` (prefix `reagentlive-ue`, Unreal Engine) into your
+offline target using your chosen DLL loader, set `REAGENTLIVE_CODE` to
+`bin/reagentlive-code.exe`, and check the connection:
+
+~~~powershell
+.\.venv\Scripts\python.exe -m reagentlive status --prefix reagentlive
+# or for Unreal:
+.\.venv\Scripts\python.exe -m reagentlive status --prefix reagentlive-ue
+~~~
+
+The [setup procedure](docs/agents/setup.md) covers MCP registration, approval
+mode, optional IDA support, and the scripted `setup.ps1` flow for matched
+release ZIP bundles once published on
+[Releases](https://github.com/Krixx1337/ReAgentLive/releases).
 
 ## What you can extend
 
@@ -44,7 +52,7 @@ There is no public native embedding SDK or C++ module interface.
 | `ida/` | IDA integration and its setup tools |
 | `docs/` | [User guides](docs/README.md) and agent procedures |
 | `.claude/skills/reagentlive/` | Investigation skill for AI agents |
-| `bin/` | Preview agent/helper binaries; matched release bundles include a manifest |
+| `bin/` | Prebuilt preview binaries (`reagentlive-core.dll`, `reagentlive-unreal.dll`, `reagentlive-code.exe`) and `SHA256SUMS.txt` |
 
 ## Working on the public source
 
@@ -55,8 +63,7 @@ python -m pip install ".[mcp,test]"
 python -m pytest
 ~~~
 
-The source checkout is for development. Use a matched release bundle for
-the scripted installation. Python, Lua, IDA and documentation contributions
-are welcome; native capability requests belong in issues.
+Python, Lua, IDA and documentation contributions are welcome; native capability
+requests belong in issues.
 
 [Update an installation](docs/agents/update.md).
