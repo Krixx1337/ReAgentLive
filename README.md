@@ -50,6 +50,7 @@ There is no public native embedding SDK or C++ module interface.
 | `python/` | Python client, CLI, MCP and setup implementation |
 | `lua/` | Canonical Lua libraries and scripts, also included in the wheel |
 | `ida/` | IDA integration and its setup tools |
+| `scripts/` | Release-bundle PowerShell setup wrapper (`setup.ps1`) |
 | `docs/` | [User guides](docs/README.md) and agent procedures |
 | `.claude/skills/reagentlive/` | Investigation skill for AI agents |
 | `bin/` | Prebuilt preview binaries (`reagentlive-core.dll`, `reagentlive-unreal.dll`, `reagentlive-code.exe`) and `SHA256SUMS.txt` |

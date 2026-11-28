@@ -1,13 +1,26 @@
 # Update a ReAgentLive installation
 
 Instructions an AI agent follows to update an existing ReAgentLive workspace
-while preserving its notes and scripts.
+while preserving its notes and scripts. Run every step yourself; ask the user
+only where a step says to.
 
 ## 1. Preview checkout (using `bin/`)
 
-Stop any target or helper still locking files in `bin/`, pull the latest
-checkout, verify `bin/SHA256SUMS.txt`, and reinstall into the workspace's
-Python environment:
+First check local status and preview what is coming without changing anything:
+
+```powershell
+git -C C:\reagentlive status --short
+git -C C:\reagentlive fetch --prune
+git -C C:\reagentlive log --oneline HEAD..@{u}
+```
+
+If there are local changes, stop and ask the user. If the log is empty, report
+that it is already up to date and stop. Otherwise record the current commit
+(`git -C C:\reagentlive rev-parse --short HEAD`) for rollback, summarize the
+incoming commits for the user, and on their yes:
+
+1. Ask the user to close any target or helper still locking files in `bin/`.
+2. Pull, verify `bin/SHA256SUMS.txt`, and reinstall into the workspace venv:
 
 ```powershell
 git -C C:\reagentlive pull --ff-only
@@ -16,10 +29,14 @@ C:\reversing\my-target\.reagentlive\venv\Scripts\python.exe -m pip install --upg
 
 Do not mix an updated DLL from `bin/` with an old Python package or helper.
 User Lua, `verbs.py`, notes and unrelated MCP entries stay in place.
+To roll back on failure, run `git -C C:\reagentlive checkout <old-commit>` and
+reinstall into the venv.
+
 Restart the target before loading the updated DLL (`bin/reagentlive-core.dll`
 or `bin/reagentlive-unreal.dll`), and restart/reload the MCP client. If IDA
-support is used, rerun `python -I C:\reagentlive\ida\ida_setup.py --install`
-and restart IDA. Then verify with `python -I -m reagentlive status --prefix <prefix>`.
+support is used, check `python -I C:\reagentlive\ida\ida_setup.py` (rerun with
+`--install` if `stale`, and restart IDA or run `rl.reload()` in IDA's Python
+console). Then verify with `python -I -m reagentlive status --prefix <prefix>`.
 
 ## 2. Release ZIP bundle (when available)
 
@@ -45,18 +62,29 @@ An install or runtime-check failure leaves the previous selection intact.
 The script does not unload or replace a DLL inside a running process.
 Restart the target before loading the new DLL; restart/reload the MCP
 client to use the new environment. If IDA support is used, rerun the new
-bundle's `ida/ida_setup.py --install` and restart IDA before using it.
+bundle's `ida/ida_setup.py --install` and restart IDA (or run `rl.reload()`).
 
 Run `-Action Check` from the new bundle. Once the user has loaded the new
 DLL, repeat with `-Live`, optionally `-Pid <target-process-id>`.
 Keep old release directories until no active process or configuration
 uses them. Automatic deletion is deliberately outside the update command.
 
-To select an older compatible bundle again, run Update with its directory;
+To roll back to an older compatible bundle, run `Update` with its directory;
 the workspace data remains separate from installed release files.
 
 ## Report
 
-Report the old and new revisions/versions, completed checks and remaining
-target, MCP or IDA restart steps. Do not describe an update on disk as a live
-replacement inside the target.
+Do not describe an update on disk as a live replacement inside the target:
+
+```text
+┌─ ReAgentLive update complete ─────────────────────────┐
+│  ✓ Version   <old> → <new>                            │
+│  ✓ Workspace <project>                                │
+│  ✓ Changes   <brief summary>                          │
+│  ✓ Check     <installed check; live status if run>    │
+│  ✓ IDA       <current / reinstalled / skipped>        │
+│                                                       │
+│  ⚡ Still to do: <restart target & reload DLL,        │
+│     reload MCP client, restart IDA, or "nothing">     │
+└───────────────────────────────────────────────────────┘
+```
