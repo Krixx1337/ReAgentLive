@@ -9,7 +9,9 @@ A header is the file's leading `--` comment: `<name>.lua: <purpose>`, then `args
 import os
 import re
 
-SHIPPED = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'lua'))
+from ._resources import lua_root
+
+SHIPPED = str(lua_root())
 FOLDERS_ENV = 'REAGENTLIVE_SCRIPTS'
 MAX_HEADER_LINES = 40
 _ADDED: list[str] = []

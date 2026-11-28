@@ -1,10 +1,10 @@
 """One call from an address to decompiled text (fetch), one to start (workspace), one to finish.
 
-Talks to the live target through ReAgentLive v2's Python client (`reagentlive.client.Client`
-and `reagentlive.code.CodeTools`) directly in-process, or through a Python/CLI command override
-(`python=` or `REAGENTLIVE_PYTHON`, for an IDA Python environment that lacks `msgpack`).
+`configure(project)` selects the installed workspace's Python client and code helper. Without a
+workspace, calls use an explicit Python command or run directly through the client in IDA's Python.
 """
 import asyncio
+import importlib.util
 import json
 import os
 import shutil
@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from .database import recorded_console
 from .decompile import _target, decompile_to
@@ -24,11 +25,11 @@ _PREFIX_ENV = 'REAGENTLIVE_PREFIX'
 _PID_ENV = 'REAGENTLIVE_PID'
 _PYTHON_ENV = 'REAGENTLIVE_PYTHON'
 _DEFAULT_PREFIX = 'reagentlive'
-_REPO_PYTHON = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__))))))),
-    'python',
-)
+_SOURCE_PYTHON = Path(__file__).resolve().parents[2] / 'python'
+
+# Keep the explicit workspace when reagentlive_ida.reload() reloads this module.
+if '_PROJECT' not in globals():
+    _PROJECT = None
 
 
 class FetchError(RuntimeError):
@@ -38,6 +39,38 @@ class FetchError(RuntimeError):
     def __init__(self, message, refusal=None):
         super().__init__(message)
         self.refusal = refusal
+
+
+def _workspace_runtime(project):
+    path = project / 'reagentlive.json'
+    try:
+        record = json.loads(path.read_bytes())
+        python = Path(record['python'])
+        release = Path(record['runtime_dir'])
+        prefix = record['prefix']
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        raise FetchError(f'Cannot read the installed workspace runtime from {path}: {error}') from error
+
+    venvs = (project / '.reagentlive' / 'venvs').resolve()
+    if not python.is_absolute() or venvs not in python.resolve().parents or not python.is_file():
+        raise FetchError(f'{path} must name an installed workspace interpreter under {venvs}')
+    helper = release / 'bin' / 'reagentlive-code.exe'
+    if not release.is_absolute() or release.resolve() not in helper.resolve().parents or not helper.is_file():
+        raise FetchError(f'{path} must name a release containing bin/reagentlive-code.exe')
+    if not isinstance(prefix, str) or not prefix.strip():
+        raise FetchError(f'{path} must name an agent prefix')
+    return python, prefix, helper
+
+
+def configure(project):
+    """Use an installed workspace for fetch and finish in this IDA session. None clears the binding."""
+    global _PROJECT
+    if project is None:
+        _PROJECT = None
+        return
+    project = Path(project).resolve()
+    _workspace_runtime(project)
+    _PROJECT = project
 
 
 def _address_text(address):
@@ -149,9 +182,9 @@ def _recorded_or_none():
 
 
 def _import_v2():
-    """Imports `(Client, CodeTools)` from the repo's `python/` directory when not already on `sys.path`."""
-    if os.path.isdir(_REPO_PYTHON) and _REPO_PYTHON not in sys.path:
-        sys.path.insert(0, _REPO_PYTHON)
+    """Import the Python client, falling back to the sibling source checkout for development."""
+    if importlib.util.find_spec('reagentlive') is None and (_SOURCE_PYTHON / 'reagentlive' / '__init__.py').is_file():
+        sys.path.insert(0, str(_SOURCE_PYTHON))
     try:
         from reagentlive.client import Client
         from reagentlive.code import CodeTools
@@ -192,17 +225,11 @@ def _run_direct(calls, *, prefix, pid, timeout):
     return _run_async(go())
 
 
-def _run_subprocess(command, calls, *, prefix, pid, timeout):
-    """Runs `calls` ([{verb, args}]) through a Python executable (`[python, '-m', 'reagentlive']`)
+def _run_subprocess(command, calls, *, prefix, pid, timeout, helper=None):
+    """Runs `calls` ([{verb, args}]) through an isolated Python executable
     or custom command list (`command`), one v2 CLI invocation per call."""
-    if isinstance(command, (list, tuple)):
-        base = list(command)
-        env = None
-    else:
-        base = [str(command), '-m', 'reagentlive']
-        env = dict(os.environ)
-        existing = env.get('PYTHONPATH', '')
-        env['PYTHONPATH'] = f'{_REPO_PYTHON}{os.pathsep}{existing}' if existing else _REPO_PYTHON
+    base = list(command) if isinstance(command, (list, tuple)) else [str(command), '-I', '-m', 'reagentlive']
+    env = {**os.environ, 'REAGENTLIVE_CODE': str(helper)} if helper is not None else None
 
     results = []
     for call in calls:
@@ -228,12 +255,18 @@ def _run_subprocess(command, calls, *, prefix, pid, timeout):
 
 
 def run_calls(calls, *, prefix=None, pid=None, python=None, timeout=120, recorded=None):
-    """Runs `calls` ([{verb, args}]) through v2: directly in-process via `Client` + `CodeTools`,
-    or via subprocess when `python=` / `REAGENTLIVE_PYTHON` / `recorded['python']` is given."""
+    """Run calls with the configured workspace or the caller's standalone client."""
+    helper = None
+    if _PROJECT is None:
+        command = python or os.environ.get(_PYTHON_ENV) or (recorded or {}).get('python')
+    else:
+        if python is not None:
+            raise FetchError('Clear the workspace with configure(None) before overriding python=')
+        command, workspace_prefix, helper = _workspace_runtime(_PROJECT)
+        prefix = prefix or workspace_prefix
     resolved_prefix, resolved_pid = resolve_target(prefix, pid, recorded)
-    command = python or os.environ.get(_PYTHON_ENV) or (recorded or {}).get('python')
     if command:
-        return _run_subprocess(command, calls, prefix=resolved_prefix, pid=resolved_pid, timeout=timeout)
+        return _run_subprocess(command, calls, prefix=resolved_prefix, pid=resolved_pid, timeout=timeout, helper=helper)
     return _run_direct(calls, prefix=resolved_prefix, pid=resolved_pid, timeout=timeout)
 
 

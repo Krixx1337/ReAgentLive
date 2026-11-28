@@ -16,7 +16,7 @@
 
 ## Error kinds
 
-What each kind means: the internal design notes (not published) (Errors).
+Read the returned error message before retrying; a refusal describes the failed check.
 
 | Kind | Do |
 |---|---|

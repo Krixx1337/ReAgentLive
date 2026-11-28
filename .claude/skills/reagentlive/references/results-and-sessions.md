@@ -17,7 +17,7 @@
 - Addresses go under keys named `a`, `addr`, `address`, `ptr`, `pointer`,
   `base`, `vtable` or `vt`, or ending in `_addr`, `_address`, `_ptr`,
   `_pointer` or `_vtable`: they print as hex; elsewhere they are decimals.
-  The result budget and the digest: the internal design notes (not published).
+
 - To hand a ref to another tool, return it, or put `tostring(ref)` in a
   string: both print `ue:Class@0x...#index`, which every tool takes.
 

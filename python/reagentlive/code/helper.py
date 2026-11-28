@@ -1,6 +1,6 @@
 """The code helper's supervisor: `reagentlive-code.exe` as a child process of this client.
 
-    helper = Helper()                    # finds the build's helper (REAGENTLIVE_CODE overrides)
+    helper = Helper()                    # uses REAGENTLIVE_CODE or finds the checkout's helper
     answer = await helper.call('disasm', {'addr': '0x7ff6...'}, modules, live, timeout=60)
     answer['ok'], answer.get('value'), answer.get('error')
 
@@ -32,6 +32,7 @@ import subprocess
 
 import msgpack
 
+from .._resources import source_checkout
 from ..client.connection import CallFailed
 from ..paths import under
 
@@ -39,25 +40,30 @@ PROTOCOL = 1
 HELLO_TIMEOUT = 10.0
 EXE = 'reagentlive-code.exe'
 _LENGTH = struct.Struct('<I')
-_REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..'))
 
 
 def find_helper() -> str:
-    """The helper to run: `REAGENTLIVE_CODE`, else the newest built in this checkout's build trees (its own
-    `out/build/*/`, or a host tree's beside it that builds ReAgentLive in its `reagentlive/` folder)."""
+    """Use `REAGENTLIVE_CODE`, a private checkout's development build, or the public checkout's `bin/`."""
     named = os.environ.get('REAGENTLIVE_CODE')
     if named:
         if not os.path.isfile(named):
             raise CallFailed('helper', f'REAGENTLIVE_CODE names {named}, which is not a file')
         return named
-    patterns = [os.path.join(_REPO, 'out', 'build', '*', 'src', 'reagentlive', 'helper', EXE),
-                os.path.join(os.path.dirname(_REPO), 'out', 'build', '*', 'src', 'reagentlive', 'helper', EXE),
-                os.path.join(os.path.dirname(_REPO), 'out', 'build', '*', 'reagentlive', 'src', 'reagentlive', 'helper',
-                             EXE)]
-    found = [path for pattern in patterns for path in glob.glob(pattern)]
-    if not found:
-        raise CallFailed('helper', f'no {EXE} built (a release download, or the target reagentlive-code); set REAGENTLIVE_CODE')
-    return max(found, key=os.path.getmtime)
+    checkout = source_checkout()
+    if checkout is not None:
+        private = checkout.parent
+        native = 'src/reagentlive/helper'
+        if checkout.name == 'public' and (private / native / 'CMakeLists.txt').is_file():
+            standalone = private.glob(f'out/build/*/{native}/{EXE}')
+            in_host = private.parent.glob(f'out/build/*/{private.name}/{native}/{EXE}')
+            built = (path for path in (*standalone, *in_host) if path.is_file())
+            newest = max(built, key=lambda path: path.stat().st_mtime, default=None)
+            if newest is not None:
+                return str(newest)
+        bundled = checkout / 'bin' / EXE
+        if bundled.is_file():
+            return str(bundled)
+    raise CallFailed('helper', f'set REAGENTLIVE_CODE to the path to {EXE} from your release or development build')
 
 
 def hashed_copy(source: str, folder: str | None = None) -> str:

@@ -4,6 +4,7 @@ Inside IDA (an open save database, the IDA side set up: ida/ida_setup.py), load 
 
     import importlib.util
     import reagentlive_ida as rl
+    rl.configure(r'<workspace>')
     spec = importlib.util.spec_from_file_location('fetch_timing', r'<repo>/ida/fetch_timing.py')
     timing = importlib.util.module_from_spec(spec); spec.loader.exec_module(timing)
     timing.time_fetch(rl, ['0x<addr>'], '<dir>')                 # live: 1 function
@@ -47,12 +48,12 @@ def time_saves(rl, paths, out_dir):
     return {'rows': rows, 'total': round(total, 3)}
 
 
-def time_fetch(rl, addrs, out_dir, depth=1, console=None):
+def time_fetch(rl, addrs, out_dir, depth=1):
     """IDA, live: one fetch per address in order (a chain is walked one hop at a time), timed."""
     rows, total = [], 0.0
     for address in addrs:
         started = time.perf_counter()
-        out = rl.fetch(address, depth=depth, decompile_dir=out_dir, console=console)
+        out = rl.fetch(address, depth=depth, decompile_dir=out_dir)
         seconds = time.perf_counter() - started
         rows.append({'address': str(address), 'functions': len(out['functions']), 'seconds': round(seconds, 3),
                      'parts': out['seconds'], 'this_typed': out['this_typed']})

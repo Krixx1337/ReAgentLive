@@ -1,0 +1,412 @@
+"""The IDA loader's fetch/finish over ReAgentLive v2: target resolution, v2 result parsing,
+direct in-process v2 client calls, and subprocess CLI fallback, with the IDA steps stubbed."""
+import contextlib
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import fetch_timing
+import ida_setup
+import reagentlive_ida as rl
+
+# A v2 CLI stand-in: accepts `<verb> --prefix ... --log '' --max-chars 0 ... key=value`,
+# logs argv, writes a synthetic save file for `disasm`, and prints one v2 JSON document.
+FAKE_CLI = r'''
+import json, os, sys
+argv = sys.argv[1:]
+verb = argv[0]
+with open(os.environ['FAKE_LOG'], 'a') as log:
+    log.write(json.dumps(argv) + '\n')
+pairs = {}
+for token in argv[1:]:
+    if '=' in token and not token.startswith('--'):
+        k, _, v = token.partition('=')
+        pairs[k] = v
+if verb == 'labels-sign':
+    rows = [{'name': 'Mine', 'kind': 'user', 'rva': '0x10', 'status': 'signed'},
+            {'name': 'Short', 'kind': 'user', 'rva': '0x20', 'status': 'unsigned', 'reason': 'no unique bytes'}]
+    print(json.dumps({'path': pairs['file'], 'signed': 1, 'unsigned': 1, 'skipped': 0,
+                      'failed_before': 0, 'rows': rows}))
+    sys.exit(0)
+if os.environ.get('REFUSE') and pairs.get('addr') == '0x140002000':
+    print(json.dumps({'error': {'kind': 'runtime', 'message': 'nothing to save'}}))
+    sys.exit(1)
+start = int(pairs['addr'], 16)
+has_callees = 'save.callees' in pairs
+starts = [start] + ([start + 0x100] if has_callees else [])
+with open(pairs['save.file'], 'w') as out:
+    for at in starts:
+        out.write(json.dumps({'row': 'function', 'module': 'Game.exe', 'module_size': 4096, 'timestamp': 7,
+                              'base': '0x140000000', 'start': hex(at), 'end': hex(at + 1)}) + '\n')
+    for at in starts:
+        out.write(json.dumps({'row': 'code', 'address': hex(at), 'rva': hex(at - 0x140000000), 'bytes': 'c3'}) + '\n')
+result = {'address': hex(start), 'saved': pairs['save.file'], 'saved_rows': len(starts)}
+if has_callees:
+    result['functions'] = [{'start': hex(at), 'end': hex(at + 1), 'rows': 1, 'depth': i} for i, at in enumerate(starts)]
+    result['skipped'] = [{'address': hex(start + 0x200), 'why': 'depth'}]
+print(json.dumps({'notices': ['snapshot reused'], **result}))
+'''
+
+
+class Calls(unittest.TestCase):
+    def test_one_save_per_address_with_the_depth_and_optional_labels(self):
+        calls, paths = rl.fetch_calls([0x140001000, '140002000'], 'dir', depth=2, labels='names.jsonl')
+        self.assertEqual(len(paths), 2)
+        self.assertEqual(calls[0], {'verb': 'disasm', 'args': {
+            'addr': '0x140001000', 'whole': True,
+            'save': {'file': paths[0], 'callees': 2, 'labels': 'names.jsonl'}}})
+        self.assertEqual(calls[1]['args']['addr'], '0x140002000')
+        alone, _ = rl.fetch_calls('0x140001000', 'dir', callees=False)
+        self.assertNotIn('callees', alone[0]['args']['save'])
+        zero, _ = rl.fetch_calls('0x140001000', 'dir', depth=0)
+        self.assertNotIn('callees', zero[0]['args']['save'])
+        with self.assertRaises(ValueError):
+            rl.fetch_calls(['nowhere'], 'dir')
+
+    def test_v2_result_unwraps_and_raises_refusal_with_error_attached(self):
+        self.assertEqual(rl.v2_result('{"notices":["hi"],"saved":"a"}', 'disasm'), {'saved': 'a'})
+        self.assertEqual(rl.v2_result('{"status":"ok","result":{"saved":"b"}}', 'disasm'), {'saved': 'b'})
+        self.assertEqual(rl.v2_result('noise\n{"saved":"c"}\n', 'disasm'), {'saved': 'c'})
+        with self.assertRaises(rl.FetchError) as caught:
+            rl.v2_result('{"error":{"kind":"runtime","message":"no"}}', 'disasm')
+        self.assertEqual(caught.exception.refusal, {'kind': 'runtime', 'message': 'no'})
+        with self.assertRaises(rl.FetchError):
+            rl.v2_result('', 'disasm')
+
+    def test_resolve_target_precedence(self):
+        saved_prefix = os.environ.pop('REAGENTLIVE_PREFIX', None)
+        saved_pid = os.environ.pop('REAGENTLIVE_PID', None)
+        try:
+            self.assertEqual(rl.resolve_target(), ('reagentlive', None))
+            recorded = {'prefix': 'rec-pref', 'pid': 123}
+            self.assertEqual(rl.resolve_target(recorded=recorded), ('rec-pref', 123))
+            os.environ['REAGENTLIVE_PREFIX'] = 'env-pref'
+            os.environ['REAGENTLIVE_PID'] = '456'
+            self.assertEqual(rl.resolve_target(recorded=recorded), ('env-pref', 456))
+            self.assertEqual(rl.resolve_target(prefix='arg-pref', pid=789, recorded=recorded), ('arg-pref', 789))
+            with self.assertRaises(ValueError):
+                rl.resolve_target(pid='not-a-pid')
+        finally:
+            os.environ.pop('REAGENTLIVE_PREFIX', None)
+            os.environ.pop('REAGENTLIVE_PID', None)
+            if saved_prefix is not None:
+                os.environ['REAGENTLIVE_PREFIX'] = saved_prefix
+            if saved_pid is not None:
+                os.environ['REAGENTLIVE_PID'] = saved_pid
+
+
+class Fetch(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        script = os.path.join(self.dir, 'v2_cli.py')
+        with open(script, 'w') as handle:
+            handle.write(FAKE_CLI)
+        self.command = [sys.executable, '-I', script]
+        self.log = os.path.join(self.dir, 'log')
+        os.environ['FAKE_LOG'] = self.log
+        os.environ.pop('REFUSE', None)
+        self.added, self.decompiled = [], []
+        self.saved = (rl.session.add_saved, rl.session.decompile_to)
+
+        def add_saved(path):
+            with open(path) as handle:
+                plan = rl.parse(handle.read().splitlines())
+            self.added.append([start for start, _ in plan['functions']])
+            return {'added': [f'{start:#x}-{start + 1:#x}' for start, _ in plan['functions']], 'joined': [], 'cut': [],
+                    'stubs_replaced': [], 'types': 1, 'types_failed': [], 'this_typed': 1, 'this_skipped': []}
+
+        def decompile_to(targets, out_dir, grep=None):
+            self.decompiled.append((targets, out_dir, grep))
+            return [{'address': hex(t), 'path': os.path.join(out_dir, f'fn_{t:x}.c')} for t in targets]
+
+        rl.session.add_saved, rl.session.decompile_to = add_saved, decompile_to
+
+    def tearDown(self):
+        rl.session.add_saved, rl.session.decompile_to = self.saved
+        os.environ.pop('REFUSE', None)
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_addresses_to_a_loaded_and_decompiled_summary_via_subprocess(self):
+        out = rl.fetch([0x140001000, '0x140002000'], depth=2, decompile_dir='out', grep='this',
+                       prefix='custom', pid=42, python=self.command)
+        with open(self.log) as handle:
+            lines = [json.loads(line) for line in handle.read().splitlines()]
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0][:8], ['disasm', '--prefix', 'custom', '--log', '', '--max-chars', '0', '--pid'])
+        self.assertIn('42', lines[0])
+        self.assertIn('whole=true', lines[0])
+        self.assertIn('save.callees=2', lines[0])
+        self.assertEqual(self.added, [[0x140001000, 0x140001100], [0x140002000, 0x140002100]])
+        self.assertEqual(out['functions'], ['0x140001000', '0x140001100', '0x140002000', '0x140002100'])
+        self.assertEqual(len(out['skipped']), 2)
+        self.assertEqual(out['types'], 2)
+        self.assertEqual(out['this_typed'], 2)
+        self.assertEqual(len(out['added']), 4)
+        self.assertEqual(self.decompiled, [([0x140001000, 0x140001100, 0x140002000, 0x140002100], 'out', 'this')])
+        self.assertEqual(set(out['seconds']), {'client', 'load', 'decompile'})
+
+    def test_direct_in_process_v2_client_shares_one_session(self):
+        events = []
+
+        class FakeClient:
+            def __init__(self, prefix, pid):
+                events.append(('client', prefix, pid))
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                events.append(('client_exit',))
+
+        class FakeCodeTools:
+            def __init__(self, client):
+                events.append(('code_init',))
+
+            async def call(self, verb, args, *, timeout=None, max_chars=None):
+                events.append(('call', verb, args['addr'], max_chars))
+                start = int(args['addr'], 16)
+                with open(args['save']['file'], 'w') as out:
+                    out.write(json.dumps({'row': 'function', 'module': 'Game.exe', 'module_size': 4096, 'timestamp': 7,
+                                          'base': '0x140000000', 'start': hex(start), 'end': hex(start + 1)}) + '\n')
+                    out.write(json.dumps({'row': 'code', 'address': hex(start),
+                                          'rva': hex(start - 0x140000000), 'bytes': 'c3'}) + '\n')
+                return types.SimpleNamespace(text=json.dumps({'address': hex(start), 'saved': args['save']['file']}))
+
+            async def close(self):
+                events.append(('code_close',))
+
+        saved_env = os.environ.pop('REAGENTLIVE_PYTHON', None)
+        try:
+            with mock.patch.object(rl.session, '_import_v2', return_value=(FakeClient, FakeCodeTools)), \
+                    mock.patch.object(rl.session, '_recorded_or_none', return_value={'prefix': 'rec-p'}):
+                out = rl.fetch([0x140001000, 0x140002000], depth=0)
+            self.assertEqual(out['functions'], ['0x140001000', '0x140002000'])
+            self.assertEqual(events, [
+                ('client', 'rec-p', None), ('code_init',),
+                ('call', 'disasm', '0x140001000', 0), ('call', 'disasm', '0x140002000', 0),
+                ('code_close',), ('client_exit',),
+            ])
+        finally:
+            if saved_env is not None:
+                os.environ['REAGENTLIVE_PYTHON'] = saved_env
+
+    def test_without_callees_one_function_each_and_no_decompile(self):
+        out = rl.fetch(0x140001000, callees=False, python=self.command)
+        self.assertEqual(out['functions'], ['0x140001000'])
+        self.assertNotIn('decompiled', out)
+        self.assertEqual(self.decompiled, [])
+
+    def test_depth_bounds(self):
+        out = rl.fetch(0x140001000, depth=0, python=self.command)
+        self.assertEqual(out['functions'], ['0x140001000'])
+        with self.assertRaises(ValueError):
+            rl.fetch(0x140001000, depth=-1, python=self.command)
+        with self.assertRaises(ValueError):
+            rl.fetch(0x140001000, depth=4, python=self.command)
+
+    def test_a_refusal_raises_before_anything_loads(self):
+        os.environ['REFUSE'] = '1'
+        with self.assertRaises(rl.FetchError) as caught:
+            rl.fetch([0x140001000, 0x140002000], python=self.command)
+        self.assertEqual(caught.exception.refusal, {'kind': 'runtime', 'message': 'nothing to save'})
+        self.assertEqual(self.added, [])
+
+    def test_bad_python_executable_raises_fetch_error(self):
+        with self.assertRaises(rl.FetchError):
+            rl.fetch(0x140001000, python=os.path.join(self.dir, 'no-such-python.exe'))
+
+
+class WorkspaceRuntime(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(rl.configure, None)
+        self.root = Path(directory.name)
+        self.project = self.root / 'workspace'
+        self.record = self.project / 'reagentlive.json'
+
+    def release(self, version):
+        python = self.project / '.reagentlive' / 'venvs' / version / 'Scripts' / 'python.exe'
+        runtime = self.root / f'release-{version}'
+        helper = runtime / 'bin' / 'reagentlive-code.exe'
+        for file in (python, helper):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.touch()
+        self.record.write_text(json.dumps({'python': str(python), 'runtime_dir': str(runtime), 'prefix': f'ue-{version}'}),
+                               encoding='utf-8')
+        return python, helper
+
+    def test_bound_cli_is_isolated_and_follows_workspace_updates(self):
+        python, helper = self.release('first')
+        rl.configure(self.project)
+        calls, _ = rl.fetch_calls(0x140001000, 'test')
+        answer = types.SimpleNamespace(stdout='{"saved":"file"}', stderr='')
+        with mock.patch.dict(os.environ, {'REAGENTLIVE_PYTHON': 'old-python', 'REAGENTLIVE_PREFIX': 'old-prefix',
+                                          'REAGENTLIVE_CODE': 'old-helper', 'PYTHONPATH': 'old-source'}), \
+                mock.patch.object(rl.session.subprocess, 'run', return_value=answer) as run:
+            self.assertEqual(rl.run_calls(calls, pid=42, recorded={'python': 'recorded'}), [{'saved': 'file'}])
+            args = run.call_args.args[0]
+            self.assertEqual(args[:7], [str(python), '-I', '-m', 'reagentlive', 'disasm', '--prefix', 'ue-first'])
+            self.assertEqual(args[args.index('--pid') + 1], '42')
+            self.assertEqual(run.call_args.kwargs['env']['REAGENTLIVE_CODE'], str(helper))
+
+            python, helper = self.release('second')
+            rl.run_calls(calls)
+            self.assertEqual(run.call_args.args[0][:7],
+                             [str(python), '-I', '-m', 'reagentlive', 'disasm', '--prefix', 'ue-second'])
+            self.assertEqual(run.call_args.kwargs['env']['REAGENTLIVE_CODE'], str(helper))
+            with self.assertRaisesRegex(rl.FetchError, 'configure\\(None\\)'):
+                rl.run_calls(calls, python='override')
+            rl.configure(None)
+            rl.run_calls(calls, prefix='other')
+            self.assertEqual(run.call_args.args[0][:7],
+                             ['old-python', '-I', '-m', 'reagentlive', 'disasm', '--prefix', 'other'])
+            self.assertIsNone(run.call_args.kwargs['env'])
+
+    def test_bound_runtime_disappearance_fails_instead_of_falling_back(self):
+        _, helper = self.release('first')
+        rl.configure(self.project)
+        helper.unlink()
+        with mock.patch.object(rl.session.subprocess, 'run') as run:
+            with self.assertRaisesRegex(rl.FetchError, 'bin/reagentlive-code.exe'):
+                rl.run_calls([])
+            run.assert_not_called()
+
+
+class NameTest(unittest.TestCase):
+    """name: the function named as yours, then `this` typed, with the IDA steps stubbed."""
+
+    def test_names_then_types_this_or_says_why_not(self):
+        named, calls = {}, []
+        fake = types.SimpleNamespace(SN_NOCHECK=1, SN_NOWARN=2,
+                                     set_name=lambda ea, text, flags: named.setdefault(ea, text) == text)
+        typed = {'typed': 1, 'skipped': [], 'left': [], 'bodies': []}
+        with mock.patch.dict(sys.modules, {'ida_name': fake}), \
+                mock.patch.object(rl.session, '_target', lambda target: (0x140001200, None)), \
+                mock.patch.object(rl.session, '_type_this', lambda pairs: calls.append(pairs) or typed):
+            self.assertEqual(rl.name('0x140001234', 'Thing::Tick'),
+                             {'address': '0x140001200', 'name': 'Thing::Tick', 'typed': True})
+            self.assertEqual(calls, [[(0x140001200, 'Thing::Tick')]])
+            typed.update(typed=0)
+            self.assertIn('no local struct type', rl.name(0x140001200, 'Thing::Tick')['why'])
+            typed.update(left=[(0x140001200, 'Thing::Tick')])
+            self.assertEqual(rl.name(0x140001200, 'Thing::Tick')['why'], 'Thing::Tick: no decompiler')
+            with self.assertRaises(ValueError):
+                rl.name(0x140001200, 'Other::Name')
+        with mock.patch.object(rl.session, '_target', lambda target: (None, "no name 'x'")):
+            with self.assertRaises(ValueError):
+                rl.name('x', 'Thing::Tick')
+
+
+class StartAndFinish(unittest.TestCase):
+    """workspace and finish over recorded metadata and v2 labels-sign, with the IDA steps stubbed."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        script = os.path.join(self.dir, 'v2_cli.py')
+        with open(script, 'w') as handle:
+            handle.write(FAKE_CLI)
+        os.environ['FAKE_LOG'] = os.path.join(self.dir, 'log')
+        self.recorded = {'prefix': 'test-pref', 'python': [sys.executable, '-I', script],
+                         'labels': 'derived.labels.jsonl', 'names': 'names.jsonl'}
+        self.calls = []
+        self.saved = (rl.session.recorded_console, rl.session.import_labels, rl.session.export_names)
+        rl.session.recorded_console = lambda: self.recorded
+
+        def import_labels(files):
+            self.calls.append(('import', files))
+            return {'named': 3, 'commented': 0, 'outside': 9, 'already': 0, 'rows': 12, 'cancelled': False}
+
+        def export_names(path):
+            self.calls.append(('export', path))
+            return 2
+
+        rl.session.import_labels, rl.session.export_names = import_labels, export_names
+
+    def tearDown(self):
+        rl.session.recorded_console, rl.session.import_labels, rl.session.export_names = self.saved
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_workspace_imports_the_recorded_labels_files(self):
+        out = rl.workspace()
+        self.assertEqual(self.calls, [('import', ['derived.labels.jsonl', 'names.jsonl'])])
+        self.assertEqual(out['named'], 3)
+        self.assertEqual(out['prefix'], 'test-pref')
+        self.assertEqual(out['files'], ['derived.labels.jsonl', 'names.jsonl'])
+        self.assertEqual(rl.workspace_files({'labels': 'a', 'names': 'a'}), ['a'])
+        self.recorded = None
+        with self.assertRaises(ValueError):
+            rl.workspace()
+        rl.workspace('mine.jsonl')
+        self.assertEqual(self.calls[-1], ('import', ['mine.jsonl']))
+
+    def test_finish_exports_then_signs_the_names_file(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = rl.finish()
+        self.assertEqual(self.calls, [('export', 'names.jsonl')])
+        self.assertEqual(out['exported'], 2)
+        self.assertEqual((out['signed'], out['unsigned'], out['path']), (1, 1, 'names.jsonl'))
+        self.assertEqual(out['unsigned_rows'], ['Short: no unique bytes'])
+
+
+class Timing(unittest.TestCase):
+    def test_opens_counts_the_databases_an_ida_session_opened(self):
+        events = [
+            {'ts': '2026-01-01T00:00', 'event': 'tool_call', 'tool': 'open_database', 'call_id': 'a', 'input': {'path': 'one.json'}},
+            {'ts': '2026-01-01T00:01', 'event': 'tool_result', 'tool': 'open_database', 'call_id': 'a', 'duration_ms': 1500},
+            {'ts': '2026-01-02T00:00', 'event': 'tool_call', 'tool': 'open_database', 'call_id': 'b', 'input': {'path': 'two.json'}},
+            {'ts': '2026-01-02T00:01', 'event': 'tool_result', 'tool': 'open_database', 'call_id': 'b', 'duration_ms': 500},
+            {'ts': '2026-01-02T00:02', 'event': 'tool_result', 'tool': 'execute_python', 'call_id': 'c'},
+        ]
+        lines = [json.dumps(event) for event in events] + ['not json']
+        self.assertEqual(fetch_timing.opens(lines), {'opened': 2, 'seconds': 2.0, 'paths': ['one.json', 'two.json']})
+        self.assertEqual(fetch_timing.opens(lines, since='2026-01-02')['opened'], 1)
+
+
+class SetupTest(unittest.TestCase):
+    """ida/ida_setup.py: the stub and the package, current, stale or missing; install into a folder."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.package = os.path.dirname(os.path.abspath(rl.__file__))
+
+    def tearDown(self):
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def write(self, name, text):
+        with open(os.path.join(self.folder, name), 'w') as handle:
+            handle.write(text)
+
+    def test_states(self):
+        check = ida_setup.check
+        self.assertEqual(check(self.folder, self.package)['state'], 'missing')
+        self.write('other.py', '# another loader' + chr(10))
+        shutil.copyfile(ida_setup.STUB, os.path.join(self.folder, 'reagentlive_loader.py'))
+        self.assertEqual(check(self.folder, None)['state'], 'missing')
+        report = check(self.folder, self.package)
+        self.assertEqual((report['state'], report['why']), ('current', []))
+        self.assertEqual(len(report['installed']), 1)
+        self.assertEqual(check(self.folder, self.folder)['state'], 'stale')
+        self.write('reagentlive_ida.py', '"""ReAgentLive' + chr(39) + 's IDA side, one file' + chr(10))
+        self.assertEqual(check(self.folder, self.package)['state'], 'stale')
+        os.remove(os.path.join(self.folder, 'reagentlive_loader.py'))
+        self.assertEqual(check(self.folder, self.package)['state'], 'missing')
+
+    def test_install_writes_the_stub_and_removes_the_old_loader(self):
+        self.write('reagentlive_ida.py', '"""ReAgentLive' + chr(39) + 's IDA side, one file' + chr(10))
+        site = os.path.join(self.folder, 'site-packages')
+        os.makedirs(site)
+        loaders = os.path.join(self.folder)
+        with mock.patch.object(ida_setup, 'site_packages', return_value=site):
+            done = ida_setup.install(loaders, 'python')
+        self.assertEqual(done['removed'], [os.path.join(loaders, 'reagentlive_ida.py')])
+        with open(done['path_file']) as handle:
+            self.assertEqual(handle.read().strip(), ida_setup.REPO_IDA)
+        self.assertEqual(ida_setup.check(loaders, self.package)['state'], 'current')

@@ -32,6 +32,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 
+from .._resources import lua_root
 from ..printers import parse_ref
 from . import status as status_module
 from .connection import RUNS_IN_FLIGHT, CallFailed, Connection
@@ -181,8 +182,7 @@ def read_sources(paths) -> list[Source]:
 
 
 # The shipped Lua library (lua/lib/): its game-free parts, then each module's folder.
-LIBRARY_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'lua',
-                                             'lib'))
+LIBRARY_ROOT = str(lua_root() / 'lib')
 
 
 def library_sources(root: str = LIBRARY_ROOT) -> list[Source]:

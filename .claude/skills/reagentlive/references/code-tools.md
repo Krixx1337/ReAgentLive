@@ -1,9 +1,7 @@
 # Code tools on snapshots
 
-- `disasm`, `xrefs`, `touches`, `disp_scan`, `sig_check`, `sig_bytes`,
-  `labels_sign`, `labels_port` and `labels_check` take the earlier version's arguments and
-  answer the earlier version's keys (the internal design notes (not published)); the labels tools need
-  `file`. How the helper runs them: the internal design notes (not published).
+- Read each tool schema for its arguments and result keys. The labels tools
+  need `file`.
 - They read a snapshot of each module they touch, copied once per build
   and then reused (the first call's `notices` say `snapshot of ... copied`).
   Code the game changed at run time (a hook, a protector's pages) is not

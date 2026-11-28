@@ -29,11 +29,13 @@ folder. Then `import reagentlive_ida as rl` in IDA, and:
 - `decompile_to(targets, out_dir, grep=None)`: one `.c` file per function
   (addresses or names), a short summary each, the lines matching `grep`.
   `decompile_all()`: every function's pseudocode, one string.
+- `configure(project)`: select the installed workspace for `fetch` and `finish`. Pass its directory,
+  or `None` to clear it.
 - `fetch(addrs, callees=True, depth=1, decompile_dir=None, grep=None, timeout=120, *, prefix=None, pid=None, python=None, labels=None)`:
   v2's `disasm` save of each address (and its callees, `depth` levels;
   0: none), added to the open database, decompiled into `decompile_dir`:
-  one call from an address to pseudocode. Uses the v2 Python client
-  directly (or `python=` / `REAGENTLIVE_PYTHON` via `python -m reagentlive`).
+  one call from an address to pseudocode. Uses the configured workspace, or the standalone
+  Python client (`python=` / `REAGENTLIVE_PYTHON` to select its interpreter).
 - `workspace(files=None)`: start: import_labels from `files` (or any labels
   files recorded on the database). `finish(names_file=None)`: export_names
   into `names_file`, then v2 `labels-sign` on it.
@@ -46,7 +48,7 @@ folder. Then `import reagentlive_ida as rl` in IDA, and:
 
 Modules: save (a save as a plan, plain Python), database (what a database keeps), loader,
 labels, decompile, layout_types, session (fetch, workspace, finish). The planning is plain
-Python, tested without IDA (tests/python/test_ida_*.py).
+Python, tested without IDA (python/tests/test_ida_*.py).
 """
 from .decompile import decompile_all, decompile_to, file_names, matcher, summary
 from .database import recorded_console
@@ -56,7 +58,7 @@ from .layout_types import (apply_this, c_name, declarations, exec_method, import
                            thunk_body)
 from .loader import FORMAT, SaveError, accept_file, add_saved, load_file, saved_types
 from .save import additions, join, methods, parse, sanitize, stubs
-from .session import (FetchError, fetch, fetch_calls, finish, name, resolve_target, run_calls,
+from .session import (FetchError, configure, fetch, fetch_calls, finish, name, resolve_target, run_calls,
                       sign_summary, v2_result, workspace, workspace_files)
 
 # Dependencies first: reload() reloads them in this order.

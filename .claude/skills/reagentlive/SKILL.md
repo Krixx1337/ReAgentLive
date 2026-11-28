@@ -12,7 +12,7 @@ the typed reads `find`, `get`, `each`, `read` and `script` (a function's
 bytecode, decoded), the code tools on snapshots, and `export_labels` /
 `export_layout` for IDA. A host started with `--project` adds its own verbs as
 tools (their descriptions say what each does); prefer one over a chunk when it
-answers. Design and decisions: the internal design notes (not published). The project's host notes
+answers. The project's host notes
 win over this skill.
 
 ## Rules
@@ -58,6 +58,7 @@ win over this skill.
 
 | When you... | Read |
 |---|---|
+| install, check or update a prebuilt release | [setup](../../../docs/agents/setup.md), [update](../../../docs/agents/update.md) |
 | write a chunk: `args`, ticks, yields, the deadline, a long loop, a script file | [references/chunks.md](references/chunks.md) |
 | shape a result, hand a ref on, get a digest or `truncated`, or keep state in a session | [references/results-and-sessions.md](references/results-and-sessions.md) |
 | read Unreal objects, fields, FText, functions, or run a scan (`census`, `name_find`, `refs`, `owner`, `route`, `exec_entries`) | [references/unreal.md](references/unreal.md) |

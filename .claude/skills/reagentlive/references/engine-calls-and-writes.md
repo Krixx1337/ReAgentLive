@@ -2,7 +2,7 @@
 
 The safety rules (announce each change, `lua_write` only, the backstop,
 `_left`, refusals, calls per tick) are in SKILL.md, Rules; this file holds
-the detail. Design: the internal design notes (not published).
+the detail.
 
 ## Calls
 

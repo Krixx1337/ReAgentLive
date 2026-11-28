@@ -66,5 +66,4 @@ Scans span ticks and finish across a loading screen: `unreal.census`
 `unreal.refs` (functions whose bytecode uses a name), `unreal.owner` (the
 object holding an address), `unreal.route` (reference chains to an
 object), `unreal.exec_entries` (native functions' entries).
-`lua/lib/ue/scans.lua` says what each returns; their timings:
-the internal design notes (not published).
+`lua/lib/ue/scans.lua` says what each returns.

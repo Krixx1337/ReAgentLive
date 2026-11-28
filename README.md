@@ -2,39 +2,57 @@
 
 **Let your AI agent look inside a running game.**
 
-ReAgentLive is a small DLL you load into a running Windows x64 game. This repo is
-everything on the outside: the Python client, the MCP server, the CLI, the Lua
-scripts the DLL runs, the IDA loader, the docs and the agent skill.
+ReAgentLive runs Lua inside a Windows x64 game. Its Python client exposes
+MCP tools, a CLI and IDA integration. The native agent and code helper are
+provided as prebuilt binaries; no C++ tools or game SDK are needed to use them.
 
-The DLL itself is **not built from this repo**. The prebuilt files are in
-[`bin/`](bin/) (with `SHA256SUMS.txt`): `reagentlive-unreal.dll` (the agent, for
-any UE5 game) and `reagentlive-code.exe` (the code helper).
+Use it with single-player or offline software you own. It provides no
+anti-cheat bypass.
 
-> **Offline use only.** ReAgentLive is a reverse-engineering and debugging tool
-> for single-player or offline software you own. It contains no anti-cheat bypass
-> and none is planned. Don't use it online.
+## Start here
 
-## Quick start
+Download and extract a matched release bundle from
+[Releases](https://github.com/Krixx1337/ReAgentLive/releases).
+Give your AI agent [the setup procedure](docs/agents/setup.md), or run:
 
-1. Take `bin/reagentlive-unreal.dll` and `bin/reagentlive-code.exe`.
-2. Load the DLL into your game with any DLL loader you like.
-3. Install the client: `pip install ./python` (Python 3.11+).
-4. Point your agent at it: `python -m reagentlive mcp` (MCP server), or drive it
-   from the command line with `python -m reagentlive --help`.
-5. Give your agent the skill in [`.claude/skills/reagentlive`](.claude/skills/reagentlive/SKILL.md).
+~~~powershell
+New-Item -ItemType Directory -Force C:\reversing\my-target | Out-Null
+powershell -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Project C:\reversing\my-target -Client claude-code
+~~~
 
-## What is here
+The bundle must contain `release.json`, `wheels/` and `bin/`.
+Setup creates a dedicated Python environment, verifies release files and
+wires the workspace. Then load the supplied DLL using your chosen loader.
+The [setup procedure](docs/agents/setup.md) covers manual MCP registration,
+checking the connection and optional IDA support.
+
+## What you can extend
+
+Write Lua scripts and project-specific Python commands using
+[`--project`](docs/extensions.md). This repository owns the client, Lua
+libraries, IDA integration, setup tools and user documentation.
+There is no public native embedding SDK or C++ module interface.
 
 | Path | What |
 |---|---|
-| `python/` | client, MCP server, CLI, tests (`cd python && pytest tests`) |
-| `lua/` | the Lua library and scripts the DLL runs |
-| `ida/` | the IDA loader, setup script and timing tool |
-| `docs/` | the [wire protocol](docs/protocol.md); usage lives in the skill below (more docs later) |
-| `.claude/skills/reagentlive/` | skill for AI agents |
+| `python/` | Python client, CLI, MCP and setup implementation |
+| `lua/` | Canonical Lua libraries and scripts, also included in the wheel |
+| `ida/` | IDA integration and its setup tools |
+| `docs/` | [User guides](docs/README.md) and agent procedures |
+| `.claude/skills/reagentlive/` | Investigation skill for AI agents |
+| `bin/` | Preview agent/helper binaries; matched release bundles include a manifest |
 
-## Status
+## Working on the public source
 
-The core DLL is closed source. Python and Lua changes are welcome as pull
-requests. If you need something the Lua side can't do, open an issue with the
-evidence (what you tried, what was too slow or missing).
+Python 3.11+ is required. From this repository's root:
+
+~~~powershell
+python -m pip install ".[mcp,test]"
+python -m pytest
+~~~
+
+The source checkout is for development. Use a matched release bundle for
+the scripted installation. Python, Lua, IDA and documentation contributions
+are welcome; native capability requests belong in issues.
+
+[Update an installation](docs/agents/update.md).
