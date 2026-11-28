@@ -8,13 +8,17 @@ Use an extracted release bundle downloaded from the project's release
 page. A source checkout's preview binaries alone are not an installable
 bundle: setup requires its matching wheel and `release.json`.
 
-Use the user's chosen workspace, MCP client and DLL loader. A workspace
-can be an existing project or a new folder for target notes and scripts;
-it does not need to build a mod. Do not request private source or C++ tools.
-Choose `manual` when the client is not one of the file formats supported
-by setup. Read existing workspace instructions before choosing approval.
-Setup defaults to `read-only`; choose `auto` or `bypass` only when the user
-has authorized that policy.
+Use the user's chosen workspace, agent profile, MCP client and DLL loader. A
+workspace can be an existing project or a new folder for target notes and
+scripts; it does not need to build a mod. Do not request private source or C++
+tools. Choose `-Profile core` (default) for a generic Windows x64 target
+(`bin/reagentlive-core.dll`, prefix `reagentlive`, Lua/memory/native-object
+inspection and code helper) or `-Profile unreal` for an Unreal Engine target
+(`bin/reagentlive-unreal.dll`, prefix `reagentlive-ue`, core plus Unreal
+modules). Choose `manual` when the client is not one of the file formats
+supported by setup. Read existing workspace instructions before choosing
+approval. Setup defaults to `read-only`; choose `auto` or `bypass` only when
+the user has authorized that policy.
 
 ## 2. Install and configure
 
@@ -23,7 +27,7 @@ from PowerShell, using absolute paths:
 
 ```powershell
 New-Item -ItemType Directory -Force C:\reversing\my-target | Out-Null
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\reagentlive\release\setup.ps1 -Project C:\reversing\my-target -Client claude-code
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\reagentlive\release\setup.ps1 -Project C:\reversing\my-target -Profile core -Client claude-code
 ```
 
 Supported client file formats are `claude-code`, `cursor` and `copilot`.
@@ -43,7 +47,8 @@ Dependency installation needs network access or a populated pip cache.
 If Python is missing, install an x64 Python 3.11+ interpreter and rerun;
 `-Python C:\Python\python.exe` selects a specific interpreter.
 
-Optional setup arguments: `-Loader C:\tools\loader.exe` records an existing
+Optional setup arguments: `-Profile core|unreal` selects the agent DLL and
+prefix (default `core`); `-Loader C:\tools\loader.exe` records an existing
 loader; `-Approval read-only|auto|bypass` selects the workspace policy.
 The manifest detects modified files; it does not authenticate an untrusted
 download. Use a release obtained from the project.
@@ -104,6 +109,7 @@ bundle; native analysis uses the matched workspace environment.
 
 ## Report
 
-Report the release version, workspace, Python environment, DLL and helper
-paths, configured client and any manual client step. Distinguish installed
-checks from the target connection result and any user live testing.
+Report the release version, selected profile and prefix, workspace, Python
+environment, DLL and helper paths, configured client and any manual client
+step. Distinguish installed checks from the target connection result and any
+user live testing.

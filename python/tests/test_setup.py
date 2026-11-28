@@ -71,6 +71,9 @@ def test_setup_rerun_keeps_other_servers_and_workspace_files(workspace, tmp_path
     custom_skill.write_text('Existing skill\n', encoding='utf-8')
 
     result = command('setup', workspace, release, '--client', 'claude-code')
+    assert result['profile'] == 'core'
+    assert result['prefix'] == 'reagentlive'
+    assert result['dll'] == str(release / setup.PROFILES['core'].dll)
     assert result['mcp']['server']['args'][-1] == '--read-only'
     assert result['mcp']['server']['env']['REAGENTLIVE_CODE'] == str(release / setup.HELPER)
     assert json.loads(mcp.read_bytes()) == {
@@ -79,13 +82,16 @@ def test_setup_rerun_keeps_other_servers_and_workspace_files(workspace, tmp_path
     assert custom_skill.read_text(encoding='utf-8') == 'Existing skill\n'
     assert script.read_text(encoding='utf-8') == 'return 42\n'
     assert result['written']
+    assert 'restart' not in result
     assert command('setup', workspace)['written'] == []
 
     result = command('check', workspace, None, '--live', '--pid', '42')
-    assert result['checks'] == {'version': '2.0.0', 'live': True, 'pid': 42}
+    assert result['checks'] == {'version': '2.0.0', 'prefix': 'reagentlive', 'live': True, 'pid': 42}
 
 
-@pytest.mark.parametrize('damage', ['traversal', 'checksum', 'missing', 'version', 'protocol'])
+@pytest.mark.parametrize('damage', [
+    'traversal', 'checksum', 'missing_core', 'missing_unreal', 'missing_helper', 'version', 'protocol',
+])
 def test_invalid_release_is_refused_before_workspace_changes(workspace, tmp_path, damage):
     release = bundle(tmp_path / 'Release 1', '2.0.0')
     manifest_path = release / 'release.json'
@@ -93,8 +99,12 @@ def test_invalid_release_is_refused_before_workspace_changes(workspace, tmp_path
     if damage == 'traversal':
         manifest['artifacts']['../escape.dll'] = '0' * 64
     elif damage == 'checksum':
-        (release / setup.DLL).write_bytes(b'different contents')
-    elif damage == 'missing':
+        (release / setup.PROFILES['core'].dll).write_bytes(b'different contents')
+    elif damage == 'missing_core':
+        del manifest['artifacts'][setup.PROFILES['core'].dll]
+    elif damage == 'missing_unreal':
+        del manifest['artifacts'][setup.PROFILES['unreal'].dll]
+    elif damage == 'missing_helper':
         del manifest['artifacts'][setup.HELPER]
     elif damage == 'version':
         manifest['version'] = '2.1.0'
@@ -234,3 +244,73 @@ def test_install_reloads_existing_mcp_entries_after_pip(workspace, tmp_path, mon
 ])
 def test_wheel_provenance_supports_python_311_bundled_pip(archive, matches):
     assert setup.installed_wheel_matches({'archive_info': archive}, 'valid') is matches
+
+
+@pytest.mark.parametrize(('name', 'prefix', 'dll'), [
+    ('core', 'reagentlive', 'bin/reagentlive-core.dll'),
+    ('unreal', 'reagentlive-ue', 'bin/reagentlive-unreal.dll'),
+])
+def test_profiles_select_matching_dll_prefix_and_live_check(workspace, tmp_path, name, prefix, dll):
+    release = bundle(tmp_path / 'Release 1', '2.0.0')
+    result = command('setup', workspace, release, '--profile', name, '--client', 'claude-code')
+    assert result['profile'] == name
+    assert result['prefix'] == prefix
+    assert result['dll'] == str(release / dll)
+    assert result['mcp']['server']['args'][:6] == ['-I', '-m', 'reagentlive', 'mcp', '--prefix', prefix]
+    record = json.loads((workspace / setup.RECORD).read_bytes())
+    assert (record['profile'], record['prefix']) == (name, prefix)
+
+    checked = command('check', workspace, None, '--live', '--pid', '7')
+    assert checked['profile'] == name
+    assert checked['prefix'] == prefix
+    assert checked['dll'] == str(release / dll)
+    assert checked['checks'] == {'version': '2.0.0', 'prefix': prefix, 'live': True, 'pid': 7}
+
+
+def test_profile_is_preserved_across_updates_and_can_switch(workspace, tmp_path):
+    old = bundle(tmp_path / 'Release 1', '2.0.0')
+    new = bundle(tmp_path / 'Release 2', '2.1.0')
+    command('setup', workspace, old, '--profile', 'unreal', '--client', 'claude-code')
+
+    kept = command('update', workspace, new)
+    assert kept['profile'] == 'unreal'
+    assert kept['prefix'] == 'reagentlive-ue'
+    assert kept['dll'] == str(new / 'bin/reagentlive-unreal.dll')
+
+    switched = command('setup', workspace, new, '--profile', 'core')
+    assert switched['profile'] == 'core'
+    assert switched['prefix'] == 'reagentlive'
+    assert switched['dll'] == str(new / 'bin/reagentlive-core.dll')
+    assert switched['restart']
+    mcp = json.loads((workspace / '.mcp.json').read_bytes())
+    assert mcp['mcpServers']['reagentlive']['args'][5] == 'reagentlive'
+
+    moved = command('update', workspace, old, '--profile', 'unreal', '--client', 'cursor')
+    assert moved['profile'] == 'unreal'
+    assert json.loads((workspace / '.mcp.json').read_bytes()) == {'mcpServers': {}}
+    cursor = json.loads((workspace / '.cursor/mcp.json').read_bytes())
+    assert cursor['mcpServers']['reagentlive']['args'][5] == 'reagentlive-ue'
+
+
+def test_manual_profile_change_reports_cleanup_and_record_tampering_fails_check(workspace, tmp_path):
+    release = bundle(tmp_path / 'Release 1', '2.0.0')
+    command('setup', workspace, release, '--profile', 'core')
+    changed = command('setup', workspace, release, '--profile', 'unreal')
+    assert changed['restart']
+    assert changed['manual_cleanup']
+
+    record_path = workspace / setup.RECORD
+    record = json.loads(record_path.read_bytes())
+    record['prefix'] = 'reagentlive'
+    record_path.write_text(json.dumps(record), encoding='utf-8')
+    with pytest.raises(setup.SetupError, match='does not match'):
+        command('check', workspace)
+
+    record['profile'] = 'unknown'
+    record_path.write_text(json.dumps(record), encoding='utf-8')
+    with pytest.raises(setup.SetupError, match='invalid profile'):
+        command('check', workspace)
+
+    assert not setup.managed_server({'command': str(workspace / '.reagentlive/venvs/x/Scripts/python.exe'),
+                                     'args': ['-I', '-m', 'reagentlive', 'mcp', '--prefix', ['bad'],
+                                              '--project', str(workspace)]}, workspace)

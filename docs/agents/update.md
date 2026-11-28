@@ -20,8 +20,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\reagentlive\new-release\s
 ```
 
 Update verifies the new bundle, installs a separate environment and checks
-it before selecting it in the workspace. It retains the workspace's
-approval, loader and client unless explicit replacements are supplied.
+it before selecting it in the workspace. It retains the workspace's profile,
+approval, loader and client unless explicit replacements are supplied
+(for example `-Profile core` or `-Profile unreal`).
 User Lua, `verbs.py`, notes and unrelated MCP entries stay in place.
 An install or runtime-check failure leaves the previous selection intact.
 

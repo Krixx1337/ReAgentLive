@@ -4,6 +4,8 @@ param(
     [string]$Action = 'Setup',
     [string]$Project = '.',
     [string]$ReleaseDir,
+    [ValidateSet('core', 'unreal')]
+    [string]$Profile,
     [ValidateSet('claude-code', 'cursor', 'copilot', 'manual')]
     [string]$Client,
     [ValidateSet('read-only', 'auto', 'bypass')]
@@ -20,7 +22,7 @@ $ErrorActionPreference = 'Stop'
 $bootstrap = Join-Path $PSScriptRoot 'python/reagentlive/setup.py'
 $command = $Action.ToLowerInvariant()
 $options = @('-I', $bootstrap, $command, '--project', $Project)
-foreach ($name in @('ReleaseDir', 'Client', 'Approval', 'Loader')) {
+foreach ($name in @('ReleaseDir', 'Profile', 'Client', 'Approval', 'Loader')) {
     if ($PSBoundParameters.ContainsKey($name)) {
         $flag = if ($name -eq 'ReleaseDir') { '--release-dir' } else { '--' + $name.ToLowerInvariant() }
         $options += @($flag, $PSBoundParameters[$name])

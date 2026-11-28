@@ -2,9 +2,11 @@
 
 **Let your AI agent look inside a running game.**
 
-ReAgentLive runs Lua inside a Windows x64 game. Its Python client exposes
-MCP tools, a CLI and IDA integration. The native agent and code helper are
-provided as prebuilt binaries; no C++ tools or game SDK are needed to use them.
+ReAgentLive runs Lua inside a Windows x64 game or application. Its Python
+client exposes MCP tools, a CLI and IDA integration. Matched releases ship
+prebuilt binaries — `reagentlive-core.dll` (generic Windows x64),
+`reagentlive-unreal.dll` (Unreal Engine) and `reagentlive-code.exe` (shared
+code helper); no C++ tools or game SDK are needed to use them.
 
 Use it with single-player or offline software you own. It provides no
 anti-cheat bypass.
@@ -17,12 +19,14 @@ Give your AI agent [the setup procedure](docs/agents/setup.md), or run:
 
 ~~~powershell
 New-Item -ItemType Directory -Force C:\reversing\my-target | Out-Null
-powershell -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Project C:\reversing\my-target -Client claude-code
+powershell -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Project C:\reversing\my-target -Profile core -Client claude-code
 ~~~
 
 The bundle must contain `release.json`, `wheels/` and `bin/`.
-Setup creates a dedicated Python environment, verifies release files and
-wires the workspace. Then load the supplied DLL using your chosen loader.
+Pass `-Profile core` (default) for a generic Windows x64 target or
+`-Profile unreal` for an Unreal Engine target. Setup creates a dedicated Python
+environment, verifies release files and wires the workspace. Then load the
+selected DLL using your chosen loader.
 The [setup procedure](docs/agents/setup.md) covers manual MCP registration,
 checking the connection and optional IDA support.
 

@@ -232,16 +232,34 @@ class WorkspaceRuntime(unittest.TestCase):
         self.project = self.root / 'workspace'
         self.record = self.project / 'reagentlive.json'
 
-    def release(self, version):
+    def release(self, version, prefix=None):
         python = self.project / '.reagentlive' / 'venvs' / version / 'Scripts' / 'python.exe'
         runtime = self.root / f'release-{version}'
         helper = runtime / 'bin' / 'reagentlive-code.exe'
         for file in (python, helper):
             file.parent.mkdir(parents=True, exist_ok=True)
             file.touch()
-        self.record.write_text(json.dumps({'python': str(python), 'runtime_dir': str(runtime), 'prefix': f'ue-{version}'}),
+        self.record.write_text(json.dumps({'python': str(python), 'runtime_dir': str(runtime),
+                                           'prefix': prefix or f'ue-{version}'}),
                                encoding='utf-8')
         return python, helper
+
+    def test_bound_cli_routes_both_core_and_unreal_prefixes(self):
+        calls, _ = rl.fetch_calls(0x140001000, 'test')
+        answer = types.SimpleNamespace(stdout='{"saved":"file"}', stderr='')
+        python, helper = self.release('core-rel', prefix='reagentlive')
+        rl.configure(self.project)
+        with mock.patch.object(rl.session.subprocess, 'run', return_value=answer) as run:
+            self.assertEqual(rl.run_calls(calls), [{'saved': 'file'}])
+            self.assertEqual(run.call_args.args[0][:7],
+                             [str(python), '-I', '-m', 'reagentlive', 'disasm', '--prefix', 'reagentlive'])
+            self.assertEqual(run.call_args.kwargs['env']['REAGENTLIVE_CODE'], str(helper))
+
+            python, helper = self.release('unreal-rel', prefix='reagentlive-ue')
+            self.assertEqual(rl.run_calls(calls), [{'saved': 'file'}])
+            self.assertEqual(run.call_args.args[0][:7],
+                             [str(python), '-I', '-m', 'reagentlive', 'disasm', '--prefix', 'reagentlive-ue'])
+            self.assertEqual(run.call_args.kwargs['env']['REAGENTLIVE_CODE'], str(helper))
 
     def test_bound_cli_is_isolated_and_follows_workspace_updates(self):
         python, helper = self.release('first')

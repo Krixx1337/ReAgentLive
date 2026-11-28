@@ -22,13 +22,24 @@ from pathlib import Path, PureWindowsPath
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
+@dataclass(frozen=True)
+class Profile:
+    name: str
+    prefix: str
+    dll: str
+
+
 AGENT_PROTOCOL = HELPER_PROTOCOL = 1
-PREFIX = 'reagentlive-ue'
-DLL = 'bin/reagentlive-unreal.dll'
+PROFILES = {
+    'core': Profile('core', 'reagentlive', 'bin/reagentlive-core.dll'),
+    'unreal': Profile('unreal', 'reagentlive-ue', 'bin/reagentlive-unreal.dll'),
+}
+DEFAULT_PROFILE = 'core'
+PREFIXES = frozenset(profile.prefix for profile in PROFILES.values())
 HELPER = 'bin/reagentlive-code.exe'
 SKILL = '.claude/skills/reagentlive/SKILL.md'
 RECORD = 'reagentlive.json'
-REQUIRED = (DLL, HELPER, SKILL, 'setup.ps1', 'python/reagentlive/setup.py')
+REQUIRED = (*(profile.dll for profile in PROFILES.values()), HELPER, SKILL, 'setup.ps1', 'python/reagentlive/setup.py')
 SKILL_PATHS = (SKILL, '.agents/skills/reagentlive/SKILL.md')
 POINTER = '<!-- reagentlive setup pointer -->'
 AGENTS_BEGIN = '<!-- reagentlive setup -->'
@@ -221,8 +232,8 @@ def emit_changes(changes: dict[Path, bytes]):
     return [str(path) for path in written]
 
 
-def server_for(project: Path, release: Release, python: Path, approval: str) -> dict:
-    args = ['-I', '-m', 'reagentlive', 'mcp', '--prefix', PREFIX, '--project', str(project)]
+def server_for(project: Path, release: Release, python: Path, profile: Profile, approval: str) -> dict:
+    args = ['-I', '-m', 'reagentlive', 'mcp', '--prefix', profile.prefix, '--project', str(project)]
     if approval == 'read-only':
         args.append('--read-only')
     return {'type': 'stdio', 'command': str(python), 'args': args,
@@ -233,8 +244,11 @@ def managed_server(entry: dict, project: Path) -> bool:
     # Match our launcher and workspace before replacing a same-named entry.
     args = entry.get('args')
     command = entry.get('command')
-    return (isinstance(args, list) and args[:8] == ['-I', '-m', 'reagentlive', 'mcp',
-            '--prefix', PREFIX, '--project', str(project)] and isinstance(command, str)
+    return (isinstance(args, list) and len(args) >= 8
+            and args[:5] == ['-I', '-m', 'reagentlive', 'mcp', '--prefix']
+            and isinstance(args[5], str) and args[5] in PREFIXES
+            and args[6:8] == ['--project', str(project)]
+            and isinstance(command, str)
             and Path(command).is_absolute()
             and Path(command).is_relative_to(project / '.reagentlive/venvs'))
 
@@ -304,7 +318,7 @@ def workspace_changes(project: Path, release: Release, current: dict, record: di
         if path == release.root / SKILL:
             continue
         changes[path] = ('---\nname: reagentlive\n'
-                         'description: Use ReAgentLive to inspect a running Windows x64 Unreal application.\n'
+                         'description: Use ReAgentLive to inspect a running Windows x64 application.\n'
                          f'---\n\n{POINTER}\n\nRead and follow the installed skill at `{skill}`.\n').encode('utf-8')
     ignore = managed_path(project, '.reagentlive/.gitignore')
     old_ignore = ignore.read_bytes() if ignore.exists() else b''
@@ -331,11 +345,12 @@ def install_python(python: Path, release: Release):
                     'install', requirement], 'Installing the release wheel')
 
 
-def check_python(python: Path, release: Release, *, live: bool = False, pid: int | None = None) -> dict:
+def check_python(python: Path, release: Release, *, prefix: str = PROFILES[DEFAULT_PROFILE].prefix,
+                 live: bool = False, pid: int | None = None) -> dict:
     if not python.is_file():
         raise SetupError(f'Workspace Python is missing: {python}. Run setup again.')
     command = [python, '-IB', '-m', 'reagentlive.setup', '_verify', release.root, release.version,
-               '--wheel-sha256', release.wheel_hash]
+               '--wheel-sha256', release.wheel_hash, '--prefix', prefix]
     if live:
         command.append('--live')
     if pid is not None:
@@ -345,7 +360,7 @@ def check_python(python: Path, release: Release, *, live: bool = False, pid: int
                 'helper_protocol': HELPER_PROTOCOL}
     if (any(report.get(key) != value for key, value in expected.items())
             or not isinstance(report.get('python'), str) or Path(report['python']).resolve() != python.resolve()
-            or (live and not isinstance(report.get('live'), dict))):
+            or (live and (not isinstance(report.get('live'), dict) or report['live'].get('prefix') != prefix))):
         raise SetupError(f'Runtime check returned an unexpected report from {python}')
     return report
 
@@ -372,7 +387,8 @@ def installed_wheel_matches(provenance: dict, wheel_hash: str) -> bool:
     return isinstance(hashes, dict) and hashes.get('sha256') == wheel_hash
 
 
-def verify_runtime(root: Path, expected_version: str, wheel_hash: str | None, live: bool, pid: int | None) -> dict:
+def verify_runtime(root: Path, expected_version: str, wheel_hash: str | None, prefix: str, live: bool,
+                   pid: int | None) -> dict:
     import asyncio
     from importlib.metadata import distribution
 
@@ -413,15 +429,18 @@ def verify_runtime(root: Path, expected_version: str, wheel_hash: str | None, li
     result = {'python': sys.executable, 'version': expected_version, 'mcp': True,
               'lua': True, 'helper_protocol': PROTOCOL}
     if live:
+        if prefix not in PREFIXES:
+            raise SetupError(f'Unknown agent prefix {prefix!r}')
         try:
-            view = status.find(PREFIX, pid)
+            view = status.find(prefix, pid)
             try:
                 header = view.header()
                 if not view.process_alive() or header is None:
                     raise SetupError(f'No active ReAgentLive status header in process {view.pid}')
                 status.check(header, view.pid)
                 ticks = view.ticks()
-                result['live'] = {'pid': view.pid, 'build': header.build, 'ticks': ticks.tick, 'kind': ticks.kind}
+                result['live'] = {'prefix': prefix, 'pid': view.pid, 'build': header.build,
+                                  'ticks': ticks.tick, 'kind': ticks.kind}
             finally:
                 view.close()
         except status.StatusError as error:
@@ -448,6 +467,12 @@ def run(args: argparse.Namespace) -> dict:
     release = Release.read(root)
     if args.command == 'setup' and current.get('runtime_dir') and str(release.root) != current['runtime_dir']:
         raise SetupError('Use update with --release-dir to select a different release')
+    profile_name = getattr(args, 'profile', None)
+    if profile_name is None:
+        profile_name = current.get('profile') if 'profile' in current else DEFAULT_PROFILE
+    if not isinstance(profile_name, str) or profile_name not in PROFILES:
+        raise SetupError(f'{path}: invalid profile')
+    profile = PROFILES[profile_name]
     approval = getattr(args, 'approval', None) or current.get('approval', 'read-only')
     client = getattr(args, 'client', None) or current.get('client', 'manual')
     if approval not in APPROVALS or client not in CLIENTS:
@@ -460,10 +485,12 @@ def run(args: argparse.Namespace) -> dict:
     same_release = current.get('runtime_dir') == str(release.root) and current.get('release_version') == release.version
     python = release.python(project, current.get('python') if same_release else None)
     record = {**current, 'runtime_dir': str(release.root), 'release_version': release.version,
-              'prefix': PREFIX, 'python': str(python), 'loader': loader, 'approval': approval, 'client': client}
-    server = server_for(project, release, python, approval)
+              'profile': profile.name, 'prefix': profile.prefix, 'python': str(python),
+              'loader': loader, 'approval': approval, 'client': client}
+    server = server_for(project, release, python, profile, approval)
     result = {'project': str(project), 'record': str(path), 'release': release.version,
-              'dll': str(release.root / DLL), 'loader': loader, 'client': client,
+              'profile': profile.name, 'prefix': profile.prefix,
+              'dll': str(release.root / profile.dll), 'loader': loader, 'client': client,
               'mcp': {'name': 'reagentlive', 'server': server}}
     if client in MCP_FILES:
         relative, _ = MCP_FILES[client]
@@ -476,7 +503,7 @@ def run(args: argparse.Namespace) -> dict:
             config_path = managed_path(project, relative)
             if mcp_config(config_path, key, project, server) != read_object(config_path):
                 raise SetupError(f'{config_path} does not match the workspace setup. Run setup again.')
-        result['checks'] = check_python(python, release, live=args.live, pid=args.pid)
+        result['checks'] = check_python(python, release, prefix=profile.prefix, live=args.live, pid=args.pid)
     else:
         with workspace_lock(project):
             if read_object(path) != current:
@@ -488,10 +515,11 @@ def run(args: argparse.Namespace) -> dict:
             record['python'] = server['command'] = str(ready)
             changes = workspace_changes(project, release, current, record, server)
             result['written'] = emit_changes(changes)
-        if args.command == 'update':
+        if args.command == 'update' or (current.get('profile') and current.get('profile') != profile.name):
             result['restart'] = 'Restart the MCP client and any target using the old DLL before loading this DLL.'
         if current.get('client') == 'manual' and any(record[key] != current.get(key)
-                                                     for key in ('client', 'python', 'runtime_dir', 'approval')):
+                                                     for key in ('client', 'python', 'runtime_dir', 'approval',
+                                                                 'profile', 'prefix')):
             result['manual_cleanup'] = ('Remove the previous manual registration when switching clients. '
                                         'If continuing to use it, replace its configuration with mcp.server.')
     return result
@@ -508,6 +536,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
             command.add_argument('--pid', type=int, metavar='PID')
         else:
             command.add_argument('--release-dir', type=Path, required=name == 'update')
+            command.add_argument('--profile', choices=tuple(PROFILES))
             command.add_argument('--client', choices=CLIENTS)
             command.add_argument('--approval', choices=APPROVALS)
             command.add_argument('--loader', type=Path)
@@ -528,10 +557,11 @@ def main(argv: list[str] | None = None) -> int:
             parser.add_argument('release_dir', type=Path)
             parser.add_argument('version')
             parser.add_argument('--wheel-sha256')
+            parser.add_argument('--prefix', default=PROFILES[DEFAULT_PROFILE].prefix)
             parser.add_argument('--live', action='store_true')
             parser.add_argument('--pid', type=int)
             args = parser.parse_args(argv[1:])
-            result = verify_runtime(args.release_dir, args.version, args.wheel_sha256, args.live, args.pid)
+            result = verify_runtime(args.release_dir, args.version, args.wheel_sha256, args.prefix, args.live, args.pid)
         else:
             result = run(parse_args(argv))
     except (SetupError, OSError, ValueError, ImportError, subprocess.SubprocessError) as error:
