@@ -14,7 +14,8 @@ from reagentlive.cli import parse_arg
 from reagentlive.client import Client
 from reagentlive.log import CallLog
 from reagentlive.mcp import CHEAT_SHEET, build
-from reagentlive.verbs import EACH_CHUNK, FIND_CHUNK, GET_CHUNK, READ_CHUNK, SCRIPT_CHUNK, SYMBOLS_CHUNK, Tools
+from reagentlive.verbs import (EACH_CHUNK, FIND_CHUNK, GAME_THREAD_CHUNK, GET_CHUNK, READ_CHUNK, SCRIPT_CHUNK,
+                               SYMBOLS_CHUNK, Tools)
 
 
 def mcp_session(fake, body, log_path=None, read_only=False, **client_options):
@@ -43,16 +44,17 @@ def test_the_tool_list_and_the_read_only_server(fake):
     code = {'disasm', 'xrefs', 'touches', 'disp_scan', 'sig_check', 'sig_bytes', 'labels_sign', 'labels_port',
             'labels_check'}
     exports = {'export_labels', 'export_layout'}
-    assert set(full) == {'lua_read', 'lua_write', 'describe', 'status'} | typed | code | exports
+    assert set(full) == {'lua_read', 'lua_write', 'describe', 'game_thread', 'status'} | typed | code | exports
     assert all(full[name].annotations.read_only_hint for name in typed | code - {'labels_sign', 'labels_port'})
-    # Labels and export tools write local files, never the target: a read-only server serves them too.
-    for local_write in ('labels_sign', 'labels_port', 'export_labels', 'export_layout'):
-        assert not full[local_write].annotations.read_only_hint and not full[local_write].annotations.destructive_hint
+    # Labels, export and game_thread tools stay available in read-only mode (lua_write stays blocked).
+    for non_read_only in ('labels_sign', 'labels_port', 'export_labels', 'export_layout', 'game_thread'):
+        assert not full[non_read_only].annotations.read_only_hint and not full[non_read_only].annotations.destructive_hint
     assert full['lua_read'].description == CHEAT_SHEET and len(CHEAT_SHEET) < 2500
     assert 'cheat-sheet' in full['lua_write'].description
     assert full['lua_read'].annotations.read_only_hint and full['lua_write'].annotations.destructive_hint
     assert full['lua_read'].input_schema['additionalProperties'] is False
-    assert set(mcp_session(fake, tools, read_only=True)) == {'lua_read', 'describe', 'status'} | typed | code | exports
+    assert set(mcp_session(fake, tools, read_only=True)) == (
+        {'lua_read', 'describe', 'game_thread', 'status'} | typed | code | exports)
 
     async def sneaky(mcp):
         return await mcp.call_tool('lua_write', {'chunk': 'return 1'})
@@ -136,6 +138,44 @@ def test_the_script_tool_runs_both_chunks_and_checks_its_arguments(fake):
     assert missing.is_error and 'script needs object' in text(missing)
     assert negative.is_error and 'entry must be at least 0' in text(negative)
     assert len(fake.requests) == 2
+
+
+def test_game_thread_tool_and_cli_work_in_read_only_mode(fake, capsys):
+    seen = []
+
+    async def answer(request, conn):
+        seen.append((request.args, bool(request.body.get('mutating'))))
+        action = request.args[0]
+        mode = {'state': 'off', 'find': 'found', 'arm': 'on', 'off': 'stopped'}[action]
+        return {'mode': mode, 'text': action, 'thread': 42, 'viewport': 0x1000, 'table': 0x2000,
+                'draw': 0x7ff600003000, 'entry': 0x7ff600003000, 'entry_in_code': True, 'last_tick_ms': 99}
+
+    fake.on(GAME_THREAD_CHUNK, answer)
+
+    async def body(mcp):
+        return (await mcp.call_tool('game_thread', {}),
+                await mcp.call_tool('game_thread', {'action': 'find', 'wait_ms': 500}),
+                await mcp.call_tool('game_thread', {'action': 'arm'}),
+                await mcp.call_tool('game_thread', {'action': 'off'}),
+                await mcp.call_tool('game_thread', {'action': 'bogus'}))
+
+    state, found, armed, off, bad = mcp_session(fake, body, read_only=True)
+    assert not state.is_error and not found.is_error and not armed.is_error and not off.is_error
+    assert bad.is_error and 'must be one of' in text(bad)
+    assert seen == [
+        (['state', False, 2000], False),
+        (['find', False, 500], False),
+        (['arm', False, 2000], True),
+        (['off', False, 2000], True),
+    ]
+    parsed = json.loads(text(armed))
+    assert parsed['mode'] == 'on' and parsed['viewport'] == '0x1000' and parsed['draw'] == '0x7ff600003000'
+    assert parsed['thread'] == 42
+
+    rc = cli_main(['game-thread', 'arm', '--prefix', fake.prefix, '--pid', str(fake.pid), '--log', '', '--force'])
+    assert rc == 0
+    assert json.loads(capsys.readouterr().out)['mode'] == 'on'
+    assert seen[-1] == (['arm', True, 2000], True)
 
 
 def test_errors_are_tool_errors_with_kind_and_traceback(fake, tmp_path):

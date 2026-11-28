@@ -126,7 +126,13 @@ When more than one matching agent exists, add `--pid <target-process-id>`
 (or `-Pid <target-process-id>` for `setup.ps1`).
 The connection check is read-only. It proves connection/status, not that
 engine layout or gameplay features have been live-tested. It never arms
-the game-thread hook. Follow the investigation skill for engine work.
+the game-thread hook. For `unreal` targets, Unreal ops (`find`, `get`,
+`each`, `script`, `ue.*`) require the game-thread tick: run
+`game_thread(action="find")` (or `python -m reagentlive game-thread find --prefix reagentlive-ue`)
+to check the viewport first, then ask the user before calling
+`game_thread(action="arm")` (works in MCP even under `--read-only`, or via
+`python -m reagentlive game-thread arm --prefix reagentlive-ue`). Follow the
+investigation skill for engine work.
 
 ## 5. Optional IDA integration
 

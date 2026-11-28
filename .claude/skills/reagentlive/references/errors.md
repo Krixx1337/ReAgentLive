@@ -9,10 +9,12 @@
   `off: <why>`: core reads only (`mem.*`).
 - `last_engine_tick_age_ms` missing or large: no game-thread tick, so every
   `ue` op is `unavailable`; core reads still answer.
-- Where a `draw` module gives that tick, `draw.find()` checks the
-  viewport's entry 4 and writes nothing; `draw.state()` then reads `mode`
-  `found`, with `entry_in_code` and `prologue`. Arming is the user's call
-  (SKILL.md, Rules).
+- Where a `draw` module gives that tick, `game_thread(action="find")` (or
+  `draw.find()`) checks the viewport's entry 4 and writes nothing (`mode`
+  `found`, with `entry_in_code` and `prologue`). Arming (`game_thread`
+  `action="arm"`, available even in `--read-only` MCP mode, or
+  `python -m reagentlive game-thread arm`) is the user's call (SKILL.md,
+  Rules); `action="off"` restores the table.
 
 ## Error kinds
 

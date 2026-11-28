@@ -2,6 +2,7 @@
 
     python -m reagentlive run <file.lua | -e chunk> [args...]   one call; args are hex, numbers, JSON or text
     python -m reagentlive describe [filter] [--examples]
+    python -m reagentlive game-thread [state|find|arm|off] [--force] [--wait-ms N]
     python -m reagentlive status
     python -m reagentlive <code verb> [key=value...] [--live A:N]   disasm, xrefs, touches, disp-scan, sig-check,
                                                      sig-bytes, labels-sign, labels-port, labels-check
@@ -102,6 +103,12 @@ def parser() -> argparse.ArgumentParser:
     describe.add_argument('filter', nargs='?', default=None)
     describe.add_argument('--examples', action='store_true')
     describe.add_argument('--max-chars', type=int, default=0)
+    gt = commands.add_parser('game-thread', parents=[common],
+                             help='inspect, check, arm or disarm the Unreal game-thread Draw hook')
+    gt.add_argument('action', nargs='?', choices=('state', 'find', 'arm', 'off'), default='state')
+    gt.add_argument('--force', action='store_true', help='override a failed entry check on arm')
+    gt.add_argument('--wait-ms', type=int, default=2000, help='ms to wait for find/arm (default 2000)')
+    gt.add_argument('--timeout', type=float, default=None)
     commands.add_parser('status', parents=[common], help="the agent's state")
     capture = commands.add_parser('capture', parents=[common],
                                   help="save the ue tests' captured image (needs ue ready, on an engine tick)")
@@ -210,6 +217,8 @@ async def _command(args, tools, client) -> int:
                                  max_rows=args.max_rows, max_bytes=args.max_bytes)
     elif args.command == 'describe':
         answer = await tools.describe(args.filter, examples=args.examples, max_chars=args.max_chars)
+    elif args.command == 'game-thread':
+        answer = await tools.game_thread(args.action, force=args.force, wait_ms=args.wait_ms, timeout=args.timeout)
     elif args.command == 'capture':
         from ..client.capture import CopyFailed, capture_fixture
         try:

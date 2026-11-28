@@ -98,6 +98,11 @@ EXPORT_TEXT = {
 
 STATUS_TEXT = ('The live agent: build, generation, tick counter and rate, the last tick\'s kind and age, the '
                'last game-thread tick, modules and their state, and this server\'s open sessions.')
+GAME_THREAD_TEXT = ('Inspect, check, arm or disarm the Unreal game-thread Draw hook (needed for ue.* / find / get / '
+                    'each / script on standalone Unreal DLLs). action="state" reads state; "find" checks the viewport '
+                    'Draw vtable slot without writing; "arm" swaps one vtable pointer in a private copy (ask the user '
+                    'first; never pass force=true unless the user explicitly overrides a failed check); "off" restores '
+                    'the table. Available in --read-only mode without exposing lua_write.')
 
 
 def chunk_schema() -> dict:
@@ -229,6 +234,21 @@ def host_tools(project: Project | None, read_only: bool) -> list[types.Tool]:
     return out
 
 
+def game_thread_schema() -> dict:
+    return {
+        'type': 'object', 'additionalProperties': False,
+        'properties': {
+            'action': {'type': 'string', 'enum': ['state', 'find', 'arm', 'off'],
+                       'description': 'state (default), find (read-only check), arm (hook Draw), or off (restore).'},
+            'force': {'type': 'boolean',
+                      'description': 'Override a failed entry check on arm (only when explicitly authorized by user).'},
+            'wait_ms': {'type': 'integer', 'minimum': 0,
+                        'description': 'Milliseconds to wait for find/arm to finish checking (default 2000).'},
+            'timeout': {'type': 'number', 'exclusiveMinimum': 0},
+        },
+    }
+
+
 def tool_list(read_only: bool) -> list[types.Tool]:
     read = types.ToolAnnotations(read_only_hint=True, destructive_hint=False)
     tools = [types.Tool(name='lua_read', description=CHEAT_SHEET, input_schema=chunk_schema(), annotations=read)]
@@ -246,6 +266,8 @@ def tool_list(read_only: bool) -> list[types.Tool]:
     file_write = types.ToolAnnotations(read_only_hint=False, destructive_hint=False)   # local file only, never target
     for name, (description, schema) in export_schemas().items():
         tools.append(types.Tool(name=name, description=description, input_schema=schema, annotations=file_write))
+    tools.append(types.Tool(name='game_thread', description=GAME_THREAD_TEXT, input_schema=game_thread_schema(),
+                            annotations=types.ToolAnnotations(read_only_hint=False, destructive_hint=False)))
     tools.append(types.Tool(name='status', description=STATUS_TEXT,
                             input_schema={'type': 'object', 'additionalProperties': False, 'properties': {}},
                             annotations=read))
@@ -271,6 +293,8 @@ def check_arguments(schema: dict, arguments: dict) -> str | None:
             good = all(isinstance(item, str) for item in value)
         if not good:
             return f'{key} must be {" or ".join(kinds)}, not {type(value).__name__}'
+        if 'enum' in spec and value not in spec['enum']:
+            return f'{key} must be one of {", ".join(map(str, spec["enum"]))}, not {value!r}'
         if 'minimum' in spec and value < spec['minimum']:
             return f'{key} must be at least {spec["minimum"]}, not {value}'
         if 'exclusiveMinimum' in spec and not value > spec['exclusiveMinimum']:
@@ -348,6 +372,11 @@ def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', p
             return result(await tools.describe(arguments.get('filter'), examples=arguments.get('examples', False),
                                                session=arguments.get('session'),
                                                max_chars=arguments.get('max_chars')))
+        if name_ == 'game_thread':
+            return result(await tools.game_thread(arguments.get('action', 'state'),
+                                                  force=arguments.get('force', False),
+                                                  wait_ms=arguments.get('wait_ms', 2000),
+                                                  timeout=arguments.get('timeout')))
         return result(await tools.status())
 
     extra = f' Host verbs: {", ".join(verbs)} (each runs a project script).' if verbs else ''

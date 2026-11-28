@@ -31,6 +31,28 @@ from ..log import CallLog
 DESCRIBE_CHUNK = 'local filter, options = ...\nreturn rl.describe(filter, options)'
 MODULES_CHUNK = "return rl.describe('?').modules"   # no op name holds '?': the modules alone
 STATUS_TIMEOUT = 3.0
+GAME_THREAD_ACTIONS = ('state', 'find', 'arm', 'off')
+GAME_THREAD_CHUNK = """local action, force, wait_ms = ...
+if not draw then error('game_thread: draw module is not loaded on this agent', 0) end
+local s
+if action == 'state' then
+  return draw.state()
+elseif action == 'find' then
+  s = draw.find()
+elseif action == 'arm' then
+  s = force and draw.arm{force = true} or draw.arm()
+elseif action == 'off' then
+  return draw.off()
+else
+  error('game_thread: action must be state, find, arm or off', 0)
+end
+local stop = rl.time_us() + (wait_ms or 2000) * 1000
+while s.mode == 'waiting' and rl.time_us() < stop do
+  rl.yield()
+  s = draw.state()
+end
+return s"""
+GAME_THREAD_ADDR_KEYS = frozenset({'viewport', 'table', 'draw', 'entry'})
 # The typed reads: fixed chunks over the library; their args convert as lua_read's do.
 FIND_CHUNK = ('local options = ...\nlocal rows, more, note = unreal.find(options)\n'
               'if more or note then return {rows = rows, more = more or nil, note = note} end\nreturn rows')
@@ -330,6 +352,20 @@ class Tools:
     async def close(self):
         """Ends the code helper, if one started."""
         await self.code.close()
+
+    async def game_thread(self, action: str = 'state', *, force: bool = False, wait_ms: int = 2000,
+                          timeout: float | None = None, max_chars: int | None = None) -> Answer:
+        """Inspect, check, arm or disarm the Unreal Draw game-thread tick provider."""
+        if action not in GAME_THREAD_ACTIONS:
+            outcome = Outcome(failed(0, 'runtime',
+                                     f'game_thread: action must be {", ".join(GAME_THREAD_ACTIONS)}, got {action!r}'),
+                              0, None)
+            return self._answer('game_thread', outcome, session=None, kept=False, max_chars=max_chars)
+        mutating = action in ('arm', 'off')
+        outcome = await self.client.run(chunk=GAME_THREAD_CHUNK, args=[action, bool(force), int(wait_ms)],
+                                        mutating=mutating, timeout=timeout)
+        options = replace(self.options, address_keys=self.options.address_keys | GAME_THREAD_ADDR_KEYS)
+        return self._answer('game_thread', outcome, session=None, kept=False, max_chars=max_chars, options=options)
 
     async def describe(self, filter: str | None = None, *, examples: bool = False, session: str | None = None,
                        timeout: float | None = None, max_chars: int | None = None) -> Answer:
