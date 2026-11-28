@@ -60,3 +60,17 @@ def test_helper_prefers_the_private_development_build(monkeypatch, tmp_path):
     assert helper.find_helper() == str(host)
     host.unlink()
     assert helper.find_helper() == str(own)
+
+
+def test_pyproject_lists_every_python_package():
+    import tomllib
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    config = tomllib.loads((root / 'pyproject.toml').read_text(encoding='utf-8'))
+    listed = set(config['tool']['setuptools']['packages'])
+    actual = {'reagentlive.lua'} | {
+        '.'.join(init.parent.relative_to(root / 'python').parts)
+        for init in (root / 'python' / 'reagentlive').rglob('__init__.py')
+    }
+    assert listed == actual

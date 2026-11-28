@@ -16,6 +16,17 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 include-package-data = false
+packages = [
+    "reagentlive",
+    "reagentlive.budget",
+    "reagentlive.cli",
+    "reagentlive.client",
+    "reagentlive.code",
+    "reagentlive.lua",
+    "reagentlive.mcp",
+    "reagentlive.printers",
+    "reagentlive.verbs",
+]
 
 [tool.setuptools.package-dir]
 "" = "python"
