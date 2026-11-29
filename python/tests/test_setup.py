@@ -74,7 +74,8 @@ def test_setup_rerun_keeps_other_servers_and_workspace_files(workspace, tmp_path
     assert result['profile'] == 'core'
     assert result['prefix'] == 'reagentlive'
     assert result['dll'] == str(release / setup.PROFILES['core'].dll)
-    assert result['mcp']['server']['args'][-1] == '--read-only'
+    assert '--read-only' not in result['mcp']['server']['args']
+    assert json.loads((workspace / setup.RECORD).read_bytes())['approval'] == 'auto'
     assert result['mcp']['server']['env']['REAGENTLIVE_CODE'] == str(release / setup.HELPER)
     assert json.loads(mcp.read_bytes()) == {
         'mcpServers': {'another': another, 'reagentlive': result['mcp']['server']}, 'extra': 42}

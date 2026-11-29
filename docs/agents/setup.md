@@ -23,8 +23,8 @@ in **one message**:
 
    | Answer | Mode | Behaviour |
    |---|---|---|
-   | never (default) | `read-only` | Passes `--read-only` to MCP (`lua_write` off; `game_thread` still available when explicitly approved) |
-   | safe changes | `auto` | Omits `--read-only`; writes values and calls functions saying what each does; asks before code, read-only data, vtables, hook slots or `game_thread` `arm` |
+   | safe changes (default) | `auto` | Omits `--read-only`; writes values and calls functions saying what each does; asks before code, read-only data, vtables, hook slots or `game_thread` `arm` |
+   | never | `read-only` | Passes `--read-only` to MCP (`lua_write` off; `game_thread` still available when explicitly approved) |
    | everything (offline target) | `bypass` | Omits `--read-only`; agent acts without prompting |
 
 4. **MCP client:** `claude-code` (`.mcp.json`), `copilot` (`.mcp.json`),
@@ -61,8 +61,7 @@ files:
       "args": [
         "-I", "-m", "reagentlive", "mcp",
         "--prefix", "reagentlive",
-        "--project", "C:\\reversing\\my-target",
-        "--read-only"
+        "--project", "C:\\reversing\\my-target"
       ],
       "env": {
         "REAGENTLIVE_CODE": "C:\\reagentlive\\bin\\reagentlive-code.exe"
@@ -75,14 +74,14 @@ files:
 - **Codex:**
 
 ```powershell
-codex mcp add reagentlive --env REAGENTLIVE_CODE=C:\reagentlive\bin\reagentlive-code.exe -- C:\reversing\my-target\.reagentlive\venv\Scripts\python.exe -I -m reagentlive mcp --prefix reagentlive --project C:\reversing\my-target --read-only
+codex mcp add reagentlive --env REAGENTLIVE_CODE=C:\reagentlive\bin\reagentlive-code.exe -- C:\reversing\my-target\.reagentlive\venv\Scripts\python.exe -I -m reagentlive mcp --prefix reagentlive --project C:\reversing\my-target
 ```
 
 - **Other clients (`manual`):** emit the JSON server config above for the user
   to add in their client's UI; do not invent configuration keys.
 
-Use `"reagentlive-ue"` for `--prefix` when selecting `unreal`, and omit
-`"--read-only"` only when the user authorized `auto` or `bypass`. Add
+Use `"reagentlive-ue"` for `--prefix` when selecting `unreal`, and add
+`"--read-only"` when the user chooses `read-only`. Add
 `.reagentlive/` to `.gitignore` if needed, and point workspace `AGENTS.md` at
 `C:\reagentlive\.claude\skills\reagentlive\SKILL.md` without replacing user
 instructions or a user-owned skill. Use a trusted workspace: activating its
@@ -101,7 +100,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\reagentlive\release\setup
 Supported `-Client` values are `claude-code`, `cursor`, `copilot` and `manual`
 (for Codex, pass `-Client manual` and register with `codex mcp add` using the
 emitted `mcp.server`). Optional arguments: `-Profile core|unreal` (default
-`core`), `-Loader C:\tools\loader.exe`, `-Approval read-only|auto|bypass`, and
+`core`), `-Loader C:\tools\loader.exe`, `-Approval read-only|auto|bypass`
+(default `auto`), and
 `-Python C:\Python\python.exe`. `setup.ps1` verifies `release.json` hashes,
 creates a dedicated environment under `.reagentlive/venvs/`, installs the wheel,
 runs runtime/helper checks, and writes `reagentlive.json` and MCP config while

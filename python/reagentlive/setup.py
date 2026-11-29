@@ -51,6 +51,7 @@ MCP_FILES = {
 }
 CLIENTS = (*MCP_FILES, 'manual')
 APPROVALS = ('read-only', 'auto', 'bypass')
+DEFAULT_APPROVAL = 'auto'
 
 
 class SetupError(Exception):
@@ -473,7 +474,7 @@ def run(args: argparse.Namespace) -> dict:
     if not isinstance(profile_name, str) or profile_name not in PROFILES:
         raise SetupError(f'{path}: invalid profile')
     profile = PROFILES[profile_name]
-    approval = getattr(args, 'approval', None) or current.get('approval', 'read-only')
+    approval = getattr(args, 'approval', None) or current.get('approval', DEFAULT_APPROVAL)
     client = getattr(args, 'client', None) or current.get('client', 'manual')
     if approval not in APPROVALS or client not in CLIENTS:
         raise SetupError(f'{path}: invalid approval or MCP client')
