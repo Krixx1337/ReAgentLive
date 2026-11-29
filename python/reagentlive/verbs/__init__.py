@@ -86,15 +86,20 @@ local owner = info.outer and ue.info(info.outer)
 local out = {fn = fn, addr = info.address, name = info.name, owner = owner and owner.name or nil,
              code = rl.bin(ue.script(fn))}
 if events and owner and string.sub(info.name, 1, 16) == 'ExecuteUbergraph' then
-  local others = {}
-  for _, f in ipairs(ue.funcs(info.outer)) do
-    if f.name ~= info.name then
-      local ok, code = pcall(ue.script, f.fn)
-      if ok and #code > 0 then others[#others + 1] = {name = f.name, code = rl.bin(code)} end
-      unreal._.breathe()
+  local ok_f, funcs = pcall(ue.funcs, info.outer)
+  if ok_f then
+    local others = {}
+    for _, f in ipairs(funcs) do
+      if f.name ~= info.name then
+        local ok, code = pcall(ue.script, f.fn)
+        if ok and #code > 0 then others[#others + 1] = {name = f.name, code = rl.bin(code)} end
+        unreal._.breathe()
+      end
     end
+    out.others = others
+  else
+    out.events_note = 'uber graph events unavailable: ' .. tostring(funcs)
   end
-  out.others = others
 end
 return out"""
 SYMBOLS_CHUNK = """local fn, objects, properties, names = ...
@@ -309,6 +314,8 @@ class Tools:
                 events += [(offset, other.get('name')) for offset in offsets]
             value['events'] = [{'offset': kismet.target(offset), 'function': name}
                                for offset, name in sorted(events, key=lambda event: event[0])]
+        elif found.get('events_note'):
+            value['note'] = found['events_note']
         return answer(_joined(first, second, value))
 
     async def code_verb(self, verb: str, args: dict | None = None, *, live=None, timeout: float | None = None,

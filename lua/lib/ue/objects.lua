@@ -40,6 +40,7 @@ local NamedBatch = 256
 local NameCacheMax = 4096
 local TemplateFlags = 0x10 | 0x20  -- RF_ClassDefaultObject, RF_ArchetypeObject
 local NoParents = 'the struct group is off, so a class matched by its own name only (no parent classes)'
+local NoClassParents = 'the class group is off, so a class matched by its own name only (no parent classes)'
 
 -- Whether a class (by its slot index) is named want or derives from it; cached per call.
 -- state.note says when the parents could not be read.
@@ -54,8 +55,13 @@ local function class_matches(index, want, cache, state)
     end
     local ok, up = pcall(ue.super, t)
     if not ok then
-      if sfind(tostring(up), 'layout check failed', 1, true) or sfind(tostring(up), 'checking the engine layout', 1, true) then
-        state.note = NoParents
+      local msg = tostring(up)
+      if sfind(msg, 'layout check failed', 1, true) or sfind(msg, 'checking the engine layout', 1, true) then
+        if sfind(msg, '(class:', 1, true) then
+          state.note = NoClassParents
+        else
+          state.note = NoParents
+        end
       end
       break
     end

@@ -184,3 +184,19 @@ def test_script_refuses_a_negative_entry_or_to_before_any_call(fake):
     assert not entry.ok and 'entry must be at least 0' in entry.text
     assert not to.ok and 'to must be at least 0' in to.text
     assert fake.requests == []
+
+
+def test_uber_graph_still_decodes_when_events_unavailable(fake):
+    graph = Bytes()
+    graph.op(ex.LetBool).local(Result).op(ex.True_)
+    graph.op(ex.Return).op(ex.Nothing).op(ex.EndOfScript)
+
+    async def bytecode(request, conn):
+        return {'fn': GRAPH, 'addr': Graph, 'name': 'ExecuteUbergraph_Mine', 'owner': 'Mine_C',
+                'code': bytes(graph.b), 'events_note': 'uber graph events unavailable: ue.funcs: layout check failed'}
+    fake.on(SCRIPT_CHUNK, bytecode)
+    fake.on(SYMBOLS_CHUNK, symbols)
+    out = value(run(fake, lambda tools: tools.script(GRAPH)))
+    assert [row['text'] for row in out['statements']] == ['Faster = true', 'return', 'end']
+    assert 'events' not in out
+    assert 'uber graph events unavailable' in out['note']

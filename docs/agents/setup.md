@@ -28,18 +28,21 @@ in **one message**:
    | everything (offline target) | `bypass` | Omits `--read-only`; agent acts without prompting |
 
 4. **MCP client:** `claude-code` (`.mcp.json`), `copilot` (`.mcp.json`),
-   `cursor` (`.cursor/mcp.json`), `codex` (CLI registration), or `manual`.
+   `cursor` (`.cursor/mcp.json`), `codex` (CLI registration), `antigravity`
+   (`%USERPROFILE%\.gemini\config\mcp_config.json`), or `manual`.
 5. **Optional tools:** whether they already have a DLL loader or want
    [Injector](https://github.com/nefarius/Injector) (MIT x64 CLI loader), and
    whether they use IDA Pro 9 and want live decompiling.
 
 ## 2a. Install from a preview checkout (using `bin/`)
 
-Create the workspace if it does not exist, create a dedicated Windows x64
-Python 3.11+ virtual environment, and install the checkout with MCP
-dependencies:
+Clone the preview branch once into a shared folder (such as `C:\reagentlive`,
+reusable across target workspaces) if you do not already have a checkout,
+create the workspace and a dedicated Windows x64 Python 3.11+ virtual
+environment, and install the checkout with MCP dependencies:
 
 ```powershell
+git clone --branch v2-preview --single-branch https://github.com/Krixx1337/ReAgentLive.git C:\reagentlive
 New-Item -ItemType Directory -Force C:\reversing\my-target | Out-Null
 python -m venv C:\reversing\my-target\.reagentlive\venv
 C:\reversing\my-target\.reagentlive\venv\Scripts\python.exe -m pip install "C:\reagentlive[mcp]"
@@ -77,6 +80,30 @@ files:
 codex mcp add reagentlive --env REAGENTLIVE_CODE=C:\reagentlive\bin\reagentlive-code.exe -- C:\reversing\my-target\.reagentlive\venv\Scripts\python.exe -I -m reagentlive mcp --prefix reagentlive --project C:\reversing\my-target
 ```
 
+- **Antigravity (`%USERPROFILE%\.gemini\config\mcp_config.json`):** merge into
+  the user-global `mcpServers` object without `"type": "stdio"` (preserve
+  existing entries; pick a distinct server key and pass `--name` if another
+  workspace already uses `reagentlive`), then reload via **Additional Options
+  (...) > MCP Servers**:
+
+```json
+{
+  "mcpServers": {
+    "reagentlive": {
+      "command": "C:/reversing/my-target/.reagentlive/venv/Scripts/python.exe",
+      "args": [
+        "-I", "-m", "reagentlive", "mcp",
+        "--prefix", "reagentlive",
+        "--project", "C:/reversing/my-target"
+      ],
+      "env": {
+        "REAGENTLIVE_CODE": "C:/reagentlive/bin/reagentlive-code.exe"
+      }
+    }
+  }
+}
+```
+
 - **Other clients (`manual`):** emit the JSON server config above for the user
   to add in their client's UI; do not invent configuration keys.
 
@@ -99,7 +126,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\reagentlive\release\setup
 
 Supported `-Client` values are `claude-code`, `cursor`, `copilot` and `manual`
 (for Codex, pass `-Client manual` and register with `codex mcp add` using the
-emitted `mcp.server`). Optional arguments: `-Profile core|unreal` (default
+emitted `mcp.server`; for Antigravity, pass `-Client manual` and merge
+`mcp.server` without `"type"` into
+`%USERPROFILE%\.gemini\config\mcp_config.json`). Optional arguments: `-Profile core|unreal` (default
 `core`), `-Loader C:\tools\loader.exe`, `-Approval read-only|auto|bypass`
 (default `auto`), and
 `-Python C:\Python\python.exe`. `setup.ps1` verifies `release.json` hashes,
