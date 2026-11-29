@@ -13,8 +13,9 @@ the detail.
   (`{a, b}`: by position when a parameter's name is obfuscated or
   unknown; an unknown name's refusal lists the inputs in order with
   their types); the outputs come back decoded.
-- Inputs pack from scalars, enums, names, objects of the parameter's
-  class, classes deriving from its MetaClass and plain structs; strings,
+- Inputs pack from scalars, enums, names, strings (`StrProperty`, UTF-8
+  marshalled to UTF-16LE for the duration of the call), objects of the
+  parameter's class, classes deriving from its MetaClass and plain structs;
   texts, arrays and maps are refused, and so is any output that owns
   memory.
 - A result's `_left` names by-value inputs a Blueprint function left
@@ -42,5 +43,7 @@ ticks (`rl.yield()` on `rl.budget_us()`, the chunks reference).
 
 ## Writes
 
-A value write is `mem.write` in `lua_write`; `describe` with `mem.write`
-gives its arguments.
+A reflected property write is `unreal.set(x, path, value)` in `lua_write`
+(scalars, bools with bitmask preservation, enums, names, objects, classes
+and plain structs); raw writes use `mem.write` (`describe` with `mem.write`
+gives its arguments).

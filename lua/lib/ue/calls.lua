@@ -1,19 +1,22 @@
--- calls.lua: engine calls for the ue library (unreal.*), the earlier version's typed input
--- packing (pack_input.h) over ue.params.
+-- calls.lua: engine calls and reflective writes for the ue library (unreal.*),
+-- the earlier version's typed input packing (pack_input.h) over ue.params.
 -- unreal.call_pure(x, fn [, args]): calls a const or pure native function
 --   (lua_read);
 -- unreal.call(x, fn [, args]): calls any function, Blueprint ones too
 --   (lua_write: it changes the game; say what it does before running it);
+-- unreal.set(x, path, value): writes one reflected field path on an object
+--   (lua_write: say what it changes before running it);
 -- unreal.name_index(text): a name's {index, number} in the pool, or nil.
 -- x: the object (a ref, its text, an address or an exact name); a class
 -- only for a static function, which runs on its default object. fn: a function ref, or its name ('Name' or
 -- 'Owner:Name') on x's class chain. args: by name ({A = 2, B = 3}) or in
 -- parameter order ({2, 3}); a missing input is zero. Inputs pack from Lua
 -- values: booleans, integers (range-checked), numbers, enums (a number or
--- a name), names (text), objects (refs of the property's class; false or nil
--- for none), classes (deriving from the property's MetaClass), and structs
--- (tables of members, or a name for a lone-name struct such as a tag);
--- strings, texts, arrays, sets, maps, delegates and interfaces are refused.
+-- a name), names (text), strings (FString inputs, UTF-8 to UTF-16LE),
+-- objects (refs of the property's class; false or nil for none), classes
+-- (deriving from the property's MetaClass), and structs (tables of members,
+-- or a name for a lone-name struct such as a tag); texts, arrays, sets,
+-- maps, delegates and interfaces are refused.
 -- Returns the outputs {Name = value} (the return value and the non-const
 -- reference parameters), decoded as unreal.get decodes them, and _left: the
 -- by-value inputs a Blueprint function left holding memory the agent cannot
@@ -26,7 +29,8 @@ local P = U._ or {}
 U._ = P
 
 local ue, mem = ue, mem
-local type, ipairs, pairs, error, pcall, tostring, tonumber = type, ipairs, pairs, error, pcall, tostring, tonumber
+local type, ipairs, pairs, next, error, pcall, tostring, tonumber =
+  type, ipairs, pairs, next, error, pcall, tostring, tonumber
 local mtype = math.type
 local tconcat = table.concat
 local sformat, spack, ssub, srep, sbyte, schar, slower, smatch =
@@ -117,11 +121,11 @@ end
 local pack_value
 
 -- A struct's bytes from a table of members (or a list in member order).
-local function pack_struct(prop, value, name, depth)
+local function pack_struct(prop, value, name, depth, strings, base_offset)
   if depth >= MaxStructDepth then error(sformat('unreal.call: %s nests structs too deep to pack', name), 0) end
   local members = P.members(prop.struct)
   if #members == 1 and members[1].type == 'NameProperty' and type(value) == 'string' then
-    return pack_value(members[1], value, name, depth + 1)
+    return pack_value(members[1], value, name, depth + 1, strings, (base_offset or 0) + members[1].offset)
   end
   if type(value) ~= 'table' then
     error(sformat('unreal.call: %s is a %s struct: give a table of its members', name, ue.info(prop.struct).name), 0)
@@ -133,7 +137,7 @@ local function pack_struct(prop, value, name, depth)
     if v == nil then v = value[i] end
     if v ~= nil then
       used = used + 1
-      local piece = pack_value(m, v, name .. '.' .. m.name, depth + 1)
+      local piece = pack_value(m, v, name .. '.' .. m.name, depth + 1, strings, (base_offset or 0) + m.offset)
       if m.type == 'BoolProperty' then
         local old = sbyte(bytes, m.offset + 1)
         piece = schar((old & ~m.mask) | sbyte(piece))
@@ -152,7 +156,7 @@ local function pack_struct(prop, value, name, depth)
 end
 
 -- One value's bytes for a property (elem_size bytes; a bool: its byte with the mask set or clear).
-function pack_value(prop, value, name, depth)
+function pack_value(prop, value, name, depth, strings, abs_offset)
   local t = prop.type
   if t == 'BoolProperty' then
     if type(value) ~= 'boolean' then error(sformat('unreal.call: %s takes true or false', name), 0) end
@@ -192,6 +196,15 @@ function pack_value(prop, value, name, depth)
     if not found then error(sformat('unreal.call: %s: the name pool has no name %s', name, tostring(value)), 0) end
     return spack('<i4i4', found.index, found.number or 0)
   end
+  if t == 'StrProperty' then
+    if not strings then
+      error(sformat('unreal.set: cannot write %s (StrProperty) directly in memory', name), 0)
+    end
+    if value == nil or value == false or value == '' then return srep('\0', prop.elem_size) end
+    if type(value) ~= 'string' then error(sformat('unreal.call: %s takes a string', name), 0) end
+    strings[abs_offset] = value
+    return srep('\0', prop.elem_size)
+  end
   if Pointers[t] then
     if value == nil or value == false then return srep('\0', prop.elem_size) end
     local r = U.ref(value)
@@ -210,15 +223,16 @@ function pack_value(prop, value, name, depth)
     end
     return spack('<i8', info.address) .. srep('\0', prop.elem_size - 8)
   end
-  if t == 'StructProperty' and prop.struct then return pack_struct(prop, value, name, depth) end
+  if t == 'StructProperty' and prop.struct then return pack_struct(prop, value, name, depth, strings, abs_offset) end
   if t == 'InterfaceProperty' and (value == nil or value == false) then return srep('\0', prop.elem_size) end
-  error(sformat('unreal.call: cannot pack %s (%s): only scalars, enums, names, objects and plain structs', name, t), 0)
+  error(sformat('unreal.call: cannot pack %s (%s): only scalars, enums, names, strings, objects and plain structs', name, t), 0)
 end
 
--- The block for fn's inputs from args, and the parameters.
+-- The block for fn's inputs from args, the parameters, and any FString inputs {[offset] = text}.
 local function block_of(fn, args)
   local params = ue.params(fn)
   local block = srep('\0', params.parms_size)
+  local strings = {}
   local inputs = {}
   for _, p in ipairs(params.params) do
     if (p.flags & ReturnParm) == 0 then inputs[#inputs + 1] = p end
@@ -244,12 +258,12 @@ local function block_of(fn, args)
     if v == nil then v = args[i] end
     if v ~= nil then
       if p.dim ~= 1 then error(sformat('unreal.call: %s is a static array, which cannot be packed', p.name), 3) end
-      local ok, piece = pcall(pack_value, p, v, p.name, 0)
+      local ok, piece = pcall(pack_value, p, v, p.name, 0, strings, p.offset)
       if not ok then error(piece, 3) end
       block = ssub(block, 1, p.offset) .. piece .. ssub(block, p.offset + #piece + 1)
     end
   end
-  return block, params
+  return block, params, next(strings) and strings or nil
 end
 
 local function call_with(op, x, fn, args)
@@ -257,9 +271,9 @@ local function call_with(op, x, fn, args)
   local target = U.ref(x)
   local info = ue.info(target)
   local f = function_of(target, fn)
-  local block, params = block_of(f, args)
+  local block, params, strings = block_of(f, args)
   if (info.class_cast & CastClass) ~= 0 then target = default_object(info, f, params) end
-  local out, left = op(target, f, block)
+  local out, left = op(target, f, block, strings)
   local result, ctx = {_left = left}, P.context()
   for _, p in ipairs(params.params) do
     if carried(p.flags) then
@@ -271,3 +285,22 @@ end
 
 function U.call_pure(x, fn, args) return call_with(ue.call_pure, x, fn, args) end
 function U.call(x, fn, args) return call_with(ue.call, x, fn, args) end
+
+-- unreal.set(x, path, value): reflective property write (lua_write only).
+function U.set(x, path, value)
+  P.enter()
+  if type(path) ~= 'string' or path == '' then error('unreal.set: give a field path', 2) end
+  P.instance(x)
+  local ctx = P.context()
+  local prop, at, holder, base = P.resolve(x, path, ctx.memo, ctx)
+  if prop.dim ~= 1 then error(sformat('unreal.set: %s is a static array; index an element', path), 2) end
+  local ok, piece = pcall(pack_value, prop, value, path, 0, nil, 0)
+  if not ok then error(piece, 2) end
+  local old = mem.read(at, #piece)
+  if prop.type == 'BoolProperty' then
+    local mask = prop.mask and prop.mask ~= 0 and prop.mask or 0xFF
+    piece = schar((sbyte(old) & ~mask) | sbyte(piece))
+  end
+  mem.write{at, piece, expect = old}
+  return P.value_at(prop, at, holder, base, ctx)
+end
