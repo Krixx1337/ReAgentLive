@@ -26,6 +26,10 @@ def test_every_shipped_script_has_a_whole_header():
             continue
         for field in FIELDS:
             assert any(line.startswith(field) for line in head), (path, field)
+        # The example names the script where it sits: lua/ under the checkout's root.
+        example = next(line for line in head if line.startswith('example:'))
+        shown = 'lua/' + os.path.relpath(path, scripts.SHIPPED).replace(os.sep, '/')
+        assert f"file = '{shown}'" in example, (path, example)
 
 
 def test_index_lists_starters_not_the_library_and_filters(tmp_path, monkeypatch):

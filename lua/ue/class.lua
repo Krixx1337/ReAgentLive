@@ -5,7 +5,7 @@
 --   (optional: names holding this text, any case)
 -- returns: {type, super, size, fields = {{name, type, offset, size, owner}},
 --   functions = {{name, owner, flags, interface}}}
--- example: lua_read{file = 'reagentlive/lua/ue/class.lua', args = {'PlayerController', 'aim'}}
+-- example: lua_read{file = 'lua/ue/class.lua', args = {'PlayerController', 'aim'}}
 -- needs: ue
 local x, filter = ...
 local t = unreal.struct(x)

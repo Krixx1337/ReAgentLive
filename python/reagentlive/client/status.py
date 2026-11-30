@@ -235,7 +235,9 @@ def find(prefix: str, pid: int | None = None) -> StatusView:
         else:
             view.close()
     if not found:
-        raise StatusError(f'no agent found: no process has a live section {section_name(prefix, "<pid>")}')
+        raise StatusError(f'no agent found: no process has a live section {section_name(prefix, "<pid>")}; '
+                          "the target needs the agent DLL injected, which is the user's step (ask them), or "
+                          'it is still starting: call again')
     if len(found) > 1:
         pids = ', '.join(str(view.pid) for view in found)
         for view in found:

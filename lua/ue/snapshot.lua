@@ -6,7 +6,7 @@
 --   every field)
 -- returns: {ticks, changed = {{path, before, after}}, same (fields that did
 --   not change)}
--- example: lua_read{file = 'reagentlive/lua/ue/snapshot.lua', args = {'ue:Pawn@0x1d2c3b4a5960#123', 60, {'Health', 'Ammo'}}}
+-- example: lua_read{file = 'lua/ue/snapshot.lua', args = {'ue:Pawn@0x1d2c3b4a5960#123', 60, {'Health', 'Ammo'}}}
 -- needs: ue
 local x, ticks, paths = ...
 ticks = ticks or 30

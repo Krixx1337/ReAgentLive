@@ -8,7 +8,8 @@
   off: <why>`: no `ue.call`/`call_pure`/`text`; `locating` or
   `off: <why>`: core reads only (`mem.*`).
 - `last_engine_tick_age_ms` missing or large: no game-thread tick, so every
-  `ue` op is `unavailable`; core reads still answer.
+  `ue` op is `unavailable`; core reads still answer. `draw` `ready: tick off
+  until armed`: its ops answer but the game-thread tick is off (below).
 - Where a `draw` module gives that tick, `game_thread(action="find")` (or
   `draw.find()`) checks the viewport's entry 4 and writes nothing (`mode`
   `found`, with `entry_in_code` and `prologue`; `prologue: "unchecked"` is
@@ -27,12 +28,12 @@ Read the returned error message before retrying; a refusal describes the failed 
 | `compile`, `runtime` | Fix the chunk; the message names the op and its signature, the traceback the line |
 | `stale_ref` | The object is gone or replaced: find it again |
 | `fault` | Unreadable memory: check the address; a backstop fault closed the session (the next call says so) |
-| `unavailable` | Not on the game thread, the module not ready, or a layout group off: wait, use core reads, or report the group's reason |
+| `unavailable` | Not on the game thread (no engine tick yet, or none for a while: `game_thread` `action="find"`, then `action="arm"` when the host allows; a loading screen pauses it, so call again first), the module not ready, or a layout group off: wait, use core reads, or report the group's reason |
 | `limit` | The deadline, a memory cap, the result's caps or the timeout: narrow the chunk or yield first; raise the limit last |
+| `agent` | Replaced, stalled or gone: rerun. `no agent found`: the target has no agent; injecting the DLL is the user's step, so ask |
+| `helper` | The code helper crashed or timed out; it restarts on the next call: rerun, or narrow the call |
 
 `deadline (N us)`: the chunk held one tick that long. Yield in your own
 loop (`if rl.budget_us() < 1000 then rl.yield() end`) or ask for less a
 call (`n`, `max`, fewer objects) before raising `deadline_us`: a chunk
 that does not yield then holds one frame of the game that long.
-| `agent` | Replaced, stalled or gone: rerun |
-| `helper` | The code helper crashed or timed out; it restarts on the next call: rerun, or narrow the call |

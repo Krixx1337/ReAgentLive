@@ -4,7 +4,8 @@ library every call carries) and a host's own folders (`REAGENTLIVE_SCRIPTS`, sep
 `describe` lists them one line each from their headers, so an agent looks for a script before writing one.
 
 A header is the file's leading `--` comment: `<name>.lua: <purpose>`, then `args:`, `returns:`,
-`example:` and `needs:` lines. A library file's header lists the functions it defines, one entry each
+`example:` and `needs:` lines (a shipped script's example names it from the checkout's root, `lua/...`;
+pass the `file` that `describe` lists, which is where it sits from the working folder). A library file's header lists the functions it defines, one entry each
 (`-- unreal.each{class, fields}: one row per object`), and `describe` lists those too (`library`)."""
 import os
 import re

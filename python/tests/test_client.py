@@ -54,7 +54,7 @@ def test_the_agent_is_found_by_prefix_alone(fake):
         assert view.pid == os.getpid()
     finally:
         view.close()
-    with pytest.raises(StatusError, match='no agent found'):
+    with pytest.raises(StatusError, match=r"no agent found: .*injected, which is the user's step"):
         status_module.find('rltest-nobody')
     with pytest.raises(StatusError, match='no agent in process'):
         StatusView('rltest-nobody', os.getpid())
