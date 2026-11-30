@@ -23,11 +23,12 @@ win over this skill.
   or arguments, and what the game will do differently. A `call_pure` needs
   no announcement. Whether one needs the user's yes is the project's
   approval rule (in the host notes), never the agent's.
-- **Never arm a tick on your own.** Use `game_thread` (`action="find"`, or
-  `draw.find()`) to check the viewport first — it writes nothing. Arming
-  (`game_thread` `action="arm"` / `draw.arm()`) writes a table pointer in the
-  target: ask the user first, and never force a failed check (`game_thread`
-  works even in `--read-only` MCP mode).
+- **Arm a tick only as the host notes allow.** Use `game_thread`
+  (`action="find"`, or `draw.find()`) to check the viewport first — it
+  writes nothing. Arming (`game_thread` `action="arm"` / `draw.arm()`) writes
+  a table pointer in the target: without a host rule that allows it, ask the
+  user first. Never force a failed check (`game_thread` works even in
+  `--read-only` MCP mode).
 - **Engine calls run outside the fault backstop:** a bad call crashes the
   game. Call only functions whose parameters you read first
   (`unreal.functions`, `ue.params`); fix a refused call, never work around

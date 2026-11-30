@@ -15,8 +15,8 @@
   normal on the standalone Unreal DLL because a generic host supplies no
   target-specific prologue). Arming (`game_thread`
   `action="arm"`, available even in `--read-only` MCP mode, or
-  `python -m reagentlive game-thread arm`) is the user's call (SKILL.md,
-  Rules); `action="off"` restores the table.
+  `python -m reagentlive game-thread arm`) follows the host notes, else the
+  user's call (SKILL.md, Rules); `action="off"` restores the table.
 
 ## Error kinds
 
