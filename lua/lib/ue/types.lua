@@ -149,6 +149,7 @@ local function named(p)
   if p.inner then named(p.inner) end
   if p.value then named(p.value) end
 end
+P.prop_names = named
 function U.fields(x)
   local out = P.members(U.type(x))
   for i = 1, #out do named(out[i]) end

@@ -65,7 +65,7 @@ win over this skill.
 | start an investigation, plan more than a few calls, or a reading shows no change | [references/method.md](references/method.md) |
 | write a chunk: `args`, ticks, yields, the deadline, a long loop, a script file | [references/chunks.md](references/chunks.md) |
 | shape a result, hand a ref on, get a digest or `truncated`, or keep state in a session | [references/results-and-sessions.md](references/results-and-sessions.md) |
-| read Unreal objects, fields, FText, functions, or run a scan (`census`, `name_find`, `refs`, `owner`, `route`, `exec_entries`) | [references/unreal.md](references/unreal.md) |
+| read Unreal objects, fields, FText, functions, or find which class has a field, or run a scan (`field_find`, `census`, `name_find`, `refs`, `owner`, `route`, `exec_entries`) | [references/unreal.md](references/unreal.md) |
 | ask about tags, attributes, "why can't I do X", replication, a native interface getter, Blueprint or anim logic | [references/unreal-systems.md](references/unreal-systems.md) |
 | meet a new Unreal game, `prologue: "unchecked"`, or a layout group off | [references/unreal-new-engine.md](references/unreal-new-engine.md) |
 | read a native object: a module, vtable, RTTI, its inner tables, a pointer chain | [references/native-objects.md](references/native-objects.md) |

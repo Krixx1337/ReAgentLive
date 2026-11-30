@@ -18,7 +18,11 @@
 -- unreal.route{target, from, depth, budget, outer}: the shortest chains of
 --   reflected object references from the sources to the target;
 -- unreal.exec_entries{max}: every native function with its exec entry:
---   rows {exec, name, owner}.
+--   rows {exec, name, owner};
+-- unreal.field_find{text, type, class, owner, struct, max, after}: the fields
+--   classes and structs declare, matching all filters: {rows {owner, name,
+--   type, offset, size, class_name?, struct_name?, inner?, value?}, after
+--   (pass back for the next page), owners, fields}.
 -- needs: ue
 if not ue then return end
 local U = unreal or {}
@@ -609,4 +613,117 @@ function U.route(args)
   local ended = #routes > 0 and 'found' or (#q_slot >= budget and 'budget') or
                 ((head <= #q_slot) and 'depth') or 'none'
   return {routes = routes, visited = #q_slot, depth = found_depth or deepest, ended = ended}
+end
+
+-- unreal.field_find{text, type, class, owner, struct, max (200), after}:
+-- text: part of the field's name (any case); type: its property type
+-- ('FloatProperty', or 'Float'); class: an object-like field (or an array,
+-- set or map of them, or a class field's meta class) holding that class or
+-- a subclass; struct: a struct field (or a container of them) of that
+-- struct or one deriving from it; owner: only owners that are or derive
+-- from that class or struct. Every name is matched in any case, so the
+-- type, class and struct filters find fields whose names are obfuscated.
+-- Rows are in table order; a page ends at max rows with after, which a
+-- next call passes back to go on (the owner's slot << 16 | the fields of
+-- it already passed). An owner whose fields do not read is counted in
+-- unreadable; an owner whose slot holds another object after a yield is
+-- left out.
+local function type_name(text)
+  local want = slower(text)
+  if not sfind(want, 'property$') then want = want .. 'property' end
+  return want
+end
+
+-- A compact field row: the names of what it holds, not refs.
+local function field_row(p, owner)
+  P.prop_names(p)
+  local row = {owner = owner, name = p.name, type = p.type, offset = p.offset, size = p.size,
+               class_name = p.class_name, struct_name = p.struct_name}
+  if p.meta_class then row.meta_class_name = ue.info(p.meta_class).name end
+  for _, key in ipairs{'inner', 'value'} do
+    local q = p[key]
+    if q then
+      local part = {type = q.type, size = q.size, class_name = q.class_name, struct_name = q.struct_name}
+      if q.meta_class then part.meta_class_name = ue.info(q.meta_class).name end
+      row[key] = part
+    end
+  end
+  return row
+end
+
+function U.field_find(args)
+  args = args or {}
+  if type(args) ~= 'table' then error('unreal.field_find: give {text, type, class, owner, struct, max, after}', 2) end
+  for _, key in ipairs{'text', 'type', 'class', 'owner', 'struct'} do
+    if args[key] ~= nil and type(args[key]) ~= 'string' then error('unreal.field_find: ' .. key .. ' is a name (text)', 2) end
+  end
+  local text, max, after = args.text, args.max or 200, args.after or 0
+  local kind = args.type and type_name(args.type)
+  local cls, owner, struct = args.class and slower(args.class), args.owner and slower(args.owner),
+                             args.struct and slower(args.struct)
+  if mtype(max) ~= 'integer' or max < 1 then error('unreal.field_find: max is a whole number of at least 1', 2) end
+  if mtype(after) ~= 'integer' or after < 0 then error('unreal.field_find: after is the cursor a page gave', 2) end
+  text = text ~= '' and text and slower(text) or nil
+  local from, skip = after >> 16, after & 0xFFFF
+  -- Per call caches, by slot: classes of classes and structs, owners, held classes, held structs.
+  local classes, scripts, owners, held, structs, state = {}, {}, {}, {}, {}, {}
+  local function holds(q, key)
+    local r = q[key]
+    return r and P.class_matches(ue.info(r).index, cls, held, state)
+  end
+  local function holds_class(q)
+    return q and (holds(q, 'class') or holds(q, 'meta_class'))
+  end
+  local function holds_struct(q)
+    return q and q.type == 'StructProperty' and q.struct and P.class_matches(ue.info(q.struct).index, struct, structs, state)
+  end
+  local function fits(p)
+    if text and not sfind(slower(p.name), text, 1, true) then return false end
+    if kind and slower(p.type) ~= kind then return false end
+    if cls and not (holds_class(p) or holds_class(p.inner) or holds_class(p.value)) then return false end
+    if struct and not (holds_struct(p) or holds_struct(p.inner) or holds_struct(p.value)) then return false end
+    return true
+  end
+  local rows, walked, fields, unreadable = {}, 0, 0, 0
+  local function page(next_after)
+    return {rows = rows, after = next_after, owners = walked, fields = fields,
+            unreadable = unreadable > 0 and unreadable or nil, note = state.note}
+  end
+  P.enter(P.Margin)
+  P.wait_game()
+  local first, count = from, ue.count()
+  while first < count do
+    local idx, cl, _, _, _, at = ue.objects(first, Batch)
+    for i = 1, #idx do
+      local slot, c = idx[i], cl[i]
+      if c >= 0 and (P.class_matches(c, 'class', classes, state) or P.class_matches(c, 'scriptstruct', scripts, state))
+         and (not owner or P.class_matches(slot, owner, owners, state)) then
+        -- The slot must still hold the object the batch saw: a yield lets the game free and reuse it.
+        local r = ue.ref(slot)
+        local info = r and ue.info(r)
+        if info and info.address == at[i] then
+          local ok, props = pcall(ue.props, r)
+          if ok then
+            walked = walked + 1
+            for k = (slot == from and skip or 0) + 1, #props do
+              local p = props[k]
+              fields = fields + 1
+              if fits(p) then
+                if #rows >= max then return page(slot << 16 | (k - 1)) end
+                rows[#rows + 1] = field_row(p, info.name)
+              end
+              if (k & 31) == 0 then P.breathe() end
+            end
+          else
+            unreadable = unreadable + 1
+          end
+        end
+        P.breathe()
+      end
+      if (i & 63) == 0 then P.breathe() end
+    end
+    first = first + Batch
+    P.breathe()
+  end
+  return page(nil)
 end

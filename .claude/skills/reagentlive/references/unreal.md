@@ -32,6 +32,11 @@
   a table range), `ue.info`, `ue.read(ref, offset, n)`, `ue.props`,
   `ue.super`, `ue.funcs`, `ue.params`, `ue.enum`, `ue.script`,
   `ue.interfaces`, `ue.name`, `ue.names`, `ue.text`.
+- **Which class has a field** (about health, of class Y, a float, a
+  struct X): `unreal.field_find{text, type, class, owner, struct}`, every
+  class and struct's own fields, all filters ANDed, any case; on obfuscated
+  names filter by `type`, `class` or `struct`. A page of `max` (200) rows
+  gives `after`: pass it back. A full walk spans many ticks.
 - **Read rows of a DataTable:** `unreal.rows(table, {n, first, fields,
   match, nonzero})` gives `{name, row}` pages (32 by default) with `next`;
   pass `next` back as `first`. A page may span ticks (rows with FText
@@ -62,7 +67,8 @@
 ## Scans
 
 Scans span ticks and finish across a loading screen: `unreal.census`
-(instances per class), `unreal.name_find` (pooled names, with a cursor),
+(instances per class), `unreal.field_find` (fields by name, type or held
+class), `unreal.name_find` (pooled names, with a cursor),
 `unreal.refs` (functions whose bytecode uses a name), `unreal.owner` (the
 object holding an address), `unreal.route` (reference chains to an
 object), `unreal.exec_entries` (native functions' entries).
