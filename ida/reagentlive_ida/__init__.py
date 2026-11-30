@@ -59,7 +59,7 @@ from .layout_types import (apply_this, c_name, declarations, exec_method, import
 from .loader import FORMAT, SaveError, accept_file, add_saved, load_file, saved_types
 from .save import additions, join, methods, parse, sanitize, stubs
 from .session import (FetchError, configure, fetch, fetch_calls, finish, name, resolve_target, run_calls,
-                      sign_summary, v2_result, workspace, workspace_files)
+                      sign_summary, parse_result, workspace, workspace_files)
 
 # Dependencies first: reload() reloads them in this order.
 _MODULES = ('save', 'database', 'decompile', 'labels', 'layout_types', 'loader', 'session')

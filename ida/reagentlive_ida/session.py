@@ -121,7 +121,7 @@ def resolve_target(prefix=None, pid=None, recorded=None):
     return resolved_prefix, resolved_pid
 
 
-def v2_result(text, verb='call'):
+def parse_result(text, verb='call'):
     """Parses one v2 JSON result document (from `CodeTools.call` or `python -m reagentlive <verb>`),
     raising `FetchError` with `refusal` attached when the document carries an `error`."""
     doc = None
@@ -181,7 +181,7 @@ def _recorded_or_none():
         return None
 
 
-def _import_v2():
+def _import_client():
     """Import the Python client, falling back to the sibling source checkout for development."""
     if importlib.util.find_spec('reagentlive') is None and (_SOURCE_PYTHON / 'reagentlive' / '__init__.py').is_file():
         sys.path.insert(0, str(_SOURCE_PYTHON))
@@ -208,7 +208,7 @@ def _run_async(coro):
 
 def _run_direct(calls, *, prefix, pid, timeout):
     """Runs `calls` ([{verb, args}]) over one in-process v2 `Client` + `CodeTools` session."""
-    Client, CodeTools = _import_v2()
+    Client, CodeTools = _import_client()
 
     async def go():
         async with Client(prefix, pid) as client:
@@ -217,7 +217,7 @@ def _run_direct(calls, *, prefix, pid, timeout):
                 results = []
                 for call in calls:
                     answer = await code.call(call['verb'], call.get('args') or {}, timeout=timeout, max_chars=0)
-                    results.append(v2_result(answer.text, call['verb']))
+                    results.append(parse_result(answer.text, call['verb']))
                 return results
             finally:
                 await code.close()
@@ -246,7 +246,7 @@ def _run_subprocess(command, calls, *, prefix, pid, timeout, helper=None):
         except (OSError, subprocess.TimeoutExpired) as error:
             raise FetchError(f'v2 {verb} ({base[0]}): {error}') from error
         try:
-            results.append(v2_result(ran.stdout, verb))
+            results.append(parse_result(ran.stdout, verb))
         except FetchError as error:
             if not ran.stdout.strip() and ran.stderr.strip():
                 raise FetchError(f'{error}; stderr: {ran.stderr.strip()[-400:]}', error.refusal) from None

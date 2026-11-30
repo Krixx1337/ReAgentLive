@@ -8,7 +8,7 @@ This document describes transport, not a native embedding SDK.
 ## Discovery
 
 The agent publishes a read-only status section named
-`Local\\<prefix>-<pid>-v2`. The prebuilt core agent uses prefix `reagentlive`;
+`Local\\<prefix>-<pid>`. The prebuilt core agent uses prefix `reagentlive`;
 the Unreal agent uses `reagentlive-ue`. The status header exposes the protocol
 major, process, generation, registry hash, build and named-pipe endpoint. Tick
 fields show whether the host is running engine or other ticks.

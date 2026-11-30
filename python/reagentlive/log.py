@@ -2,7 +2,7 @@
 observability design), carrying the agent's `request_id` so it joins the DLL
 log's records for the same call.
 
-Where: `REAGENTLIVE_LOG`, else `logs\\client-v2.jsonl` under the data folder (`paths.py`);
+Where: `REAGENTLIVE_LOG`, else `logs\\client.jsonl` under the data folder (`paths.py`);
 an empty value turns it off. A record that cannot be written is dropped: the
 log never fails a call.
 """
@@ -22,7 +22,7 @@ MESSAGE_CHARS = 500
 def default_path() -> str | None:
     if 'REAGENTLIVE_LOG' in os.environ:
         return os.environ['REAGENTLIVE_LOG'] or None
-    return under('logs', 'client-v2.jsonl')
+    return under('logs', 'client.jsonl')
 
 
 class CallLog:

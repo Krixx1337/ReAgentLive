@@ -273,7 +273,7 @@ class FakeAgent:
     def __init__(self, tick_ms: float = 5, prefix: str | None = None):
         self.prefix = prefix or f'rltest-{uuid.uuid4().hex[:10]}'
         self.pid = os.getpid()
-        self.section_name = f'Local\\{self.prefix}-{self.pid}-v2'
+        self.section_name = f'Local\\{self.prefix}-{self.pid}'
         self.section = mmap.mmap(-1, 360, tagname=self.section_name)
         self.tick_ms = tick_ms
         self.tick = 0
@@ -312,7 +312,7 @@ class FakeAgent:
 
     @property
     def endpoint(self):
-        return f'{self.prefix}-{self.pid}-v2-{self.generation}'
+        return f'{self.prefix}-{self.pid}-{self.generation}'
 
     async def _live(self, generation, listen=True):
         self.generation = generation

@@ -36,7 +36,7 @@ def test_the_header_reads_one_generation_and_the_ticks_move(fake):
     try:
         header = view.header()
         assert header.generation == 1 and header.agent_id == 100 and header.protocol_major == 1
-        assert header.endpoint == f'{fake.prefix}-{fake.pid}-v2-1'
+        assert header.endpoint == f'{fake.prefix}-{fake.pid}-1'
         assert header.build == 'fake-build' and header.registry_hash == 0x1234_5678_9ABC_DEF0
         assert view.images() == [(0x180000000, 0x200000)]
         first = view.tick()

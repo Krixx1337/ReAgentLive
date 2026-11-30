@@ -1,6 +1,6 @@
 """Where ReAgentLive v2 keeps its files: `REAGENTLIVE_HOME`, else `%USERPROFILE%\\.reagentlive\\`.
 
-    <home>/logs/client-v2.jsonl      the per-call log (REAGENTLIVE_LOG overrides it)
+    <home>/logs/client.jsonl         the per-call log (REAGENTLIVE_LOG overrides it)
     <home>/fixtures/*.capture        the ue tests' captured images (REAGENTLIVE_UE_IMAGE names one)
     <home>/snapshots/*.img, *.json   image snapshots, shared by every client (client/snapshot.py)
     <home>/bin/reagentlive-code-*.exe  the code helper's hash-named copies (code/helper.py)

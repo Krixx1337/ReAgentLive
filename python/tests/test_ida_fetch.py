@@ -70,15 +70,15 @@ class Calls(unittest.TestCase):
         with self.assertRaises(ValueError):
             rl.fetch_calls(['nowhere'], 'dir')
 
-    def test_v2_result_unwraps_and_raises_refusal_with_error_attached(self):
-        self.assertEqual(rl.v2_result('{"notices":["hi"],"saved":"a"}', 'disasm'), {'saved': 'a'})
-        self.assertEqual(rl.v2_result('{"status":"ok","result":{"saved":"b"}}', 'disasm'), {'saved': 'b'})
-        self.assertEqual(rl.v2_result('noise\n{"saved":"c"}\n', 'disasm'), {'saved': 'c'})
+    def test_result_unwraps_and_raises_refusal_with_error_attached(self):
+        self.assertEqual(rl.parse_result('{"notices":["hi"],"saved":"a"}', 'disasm'), {'saved': 'a'})
+        self.assertEqual(rl.parse_result('{"status":"ok","result":{"saved":"b"}}', 'disasm'), {'saved': 'b'})
+        self.assertEqual(rl.parse_result('noise\n{"saved":"c"}\n', 'disasm'), {'saved': 'c'})
         with self.assertRaises(rl.FetchError) as caught:
-            rl.v2_result('{"error":{"kind":"runtime","message":"no"}}', 'disasm')
+            rl.parse_result('{"error":{"kind":"runtime","message":"no"}}', 'disasm')
         self.assertEqual(caught.exception.refusal, {'kind': 'runtime', 'message': 'no'})
         with self.assertRaises(rl.FetchError):
-            rl.v2_result('', 'disasm')
+            rl.parse_result('', 'disasm')
 
     def test_resolve_target_precedence(self):
         saved_prefix = os.environ.pop('REAGENTLIVE_PREFIX', None)
@@ -105,7 +105,7 @@ class Calls(unittest.TestCase):
 class Fetch(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
-        script = os.path.join(self.dir, 'v2_cli.py')
+        script = os.path.join(self.dir, 'fake_cli.py')
         with open(script, 'w') as handle:
             handle.write(FAKE_CLI)
         self.command = [sys.executable, '-I', script]
@@ -152,7 +152,7 @@ class Fetch(unittest.TestCase):
         self.assertEqual(self.decompiled, [([0x140001000, 0x140001100, 0x140002000, 0x140002100], 'out', 'this')])
         self.assertEqual(set(out['seconds']), {'client', 'load', 'decompile'})
 
-    def test_direct_in_process_v2_client_shares_one_session(self):
+    def test_direct_in_process_client_shares_one_session(self):
         events = []
 
         class FakeClient:
@@ -184,7 +184,7 @@ class Fetch(unittest.TestCase):
 
         saved_env = os.environ.pop('REAGENTLIVE_PYTHON', None)
         try:
-            with mock.patch.object(rl.session, '_import_v2', return_value=(FakeClient, FakeCodeTools)), \
+            with mock.patch.object(rl.session, '_import_client', return_value=(FakeClient, FakeCodeTools)), \
                     mock.patch.object(rl.session, '_recorded_or_none', return_value={'prefix': 'rec-p'}):
                 out = rl.fetch([0x140001000, 0x140002000], depth=0)
             self.assertEqual(out['functions'], ['0x140001000', '0x140002000'])
@@ -328,7 +328,7 @@ class StartAndFinish(unittest.TestCase):
 
     def setUp(self):
         self.dir = tempfile.mkdtemp()
-        script = os.path.join(self.dir, 'v2_cli.py')
+        script = os.path.join(self.dir, 'fake_cli.py')
         with open(script, 'w') as handle:
             handle.write(FAKE_CLI)
         os.environ['FAKE_LOG'] = os.path.join(self.dir, 'log')

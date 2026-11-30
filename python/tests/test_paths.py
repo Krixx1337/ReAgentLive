@@ -15,7 +15,7 @@ def test_the_data_folder_and_what_lives_under_it(monkeypatch, tmp_path):
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'redirected'))
     assert paths.home() == os.path.join(os.path.expanduser('~'), '.reagentlive')
     monkeypatch.setenv('REAGENTLIVE_HOME', str(tmp_path / 'home'))
-    assert log.default_path() == str(tmp_path / 'home' / 'logs' / 'client-v2.jsonl')
+    assert log.default_path() == str(tmp_path / 'home' / 'logs' / 'client.jsonl')
     assert capture.default_root() == str(tmp_path / 'home')
     monkeypatch.setenv('REAGENTLIVE_LOG', '')
     assert log.default_path() is None

@@ -55,9 +55,9 @@ def fake():
 @pytest.fixture
 def target(fake):
     """Where the client connects: (prefix, pid). The fake agent's today; the
-    integration step points it at a real host with REAGENTLIVE_V2_TARGET=<prefix>:<pid>."""
+    integration step points it at a real host with REAGENTLIVE_TARGET=<prefix>:<pid>."""
     import os
-    named = os.environ.get('REAGENTLIVE_V2_TARGET')
+    named = os.environ.get('REAGENTLIVE_TARGET')
     if named:
         prefix, _, pid = named.rpartition(':')
         return prefix, int(pid)

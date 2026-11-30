@@ -1,6 +1,6 @@
 """The status section, read-only through ctypes (`src/reagentlive/agent/status.h`).
 
-`Local\\<prefix>-<pid>-v2`, 360 bytes, written by the live agent's tick. The
+`Local\\<prefix>-<pid>`, 360 bytes, written by the live agent's tick. The
 header (magic, protocol major, generation, agent id, endpoint, registry hash,
 build) is read as a seqlock: magic and generation, the fields, then magic and
 generation again, retrying while a takeover writes. The tick fields (the
@@ -61,7 +61,7 @@ class StatusError(Exception):
 
 
 def section_name(prefix: str, pid: int) -> str:
-    return f'Local\\{prefix}-{pid}-v2'
+    return f'Local\\{prefix}-{pid}'
 
 
 def pipe_path(endpoint: str) -> str:
