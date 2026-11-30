@@ -1,5 +1,5 @@
 -- calls.lua: engine calls and reflective writes for the ue library (unreal.*),
--- the earlier version's typed input packing (pack_input.h) over ue.params.
+-- typed input packing over ue.params.
 -- unreal.call_pure(x, fn [, args]): calls a const or pure native function
 --   (lua_read);
 -- unreal.call(x, fn [, args]): calls any function, Blueprint ones too

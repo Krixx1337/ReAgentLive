@@ -1,5 +1,5 @@
 -- scans.lua: whole-table and whole-pool scans for the ue library (unreal.*),
--- the earlier version's census, name-find, name-refs, owner, route and exec-entries as loops
+-- the census, name-find, name-refs, owner, route and exec-entries as loops
 -- over ue.objects, ue.names and mem.*. Each compares integers per slot and
 -- builds refs for hits only; each yields through the library's breathe, so
 -- it spans ticks, waits out ticks off the game thread (a loading screen) and

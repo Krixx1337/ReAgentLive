@@ -1,4 +1,4 @@
-"""Kismet bytecode (UStruct::Script) as statements, ported from the earlier version's `values/kismet.h`
+"""Kismet bytecode (UStruct::Script) as statements, ported from the C++ decoder in the native library
 so both agree statement for statement. `decode` reads the bytes into expression
 trees, `collect` lists the pointers and names they hold, `render` prints them with
 resolved symbols.

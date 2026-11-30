@@ -16,8 +16,6 @@
   the message), or a timeout or a cancelled call, which kill it (its answer would
   arrive for no one). The call that saw it is answered `helper`; the next call
   starts a new one. Every other error answer comes from a helper still serving.
-
-Design: the internal design notes
 """
 from __future__ import annotations
 
@@ -43,7 +41,7 @@ _LENGTH = struct.Struct('<I')
 
 
 def find_helper() -> str:
-    """Use `REAGENTLIVE_CODE`, a private checkout's development build, or the public checkout's `bin/`."""
+    """Use `REAGENTLIVE_CODE`, or the checkout's `bin/`."""
     named = os.environ.get('REAGENTLIVE_CODE')
     if named:
         if not os.path.isfile(named):
@@ -51,15 +49,6 @@ def find_helper() -> str:
         return named
     checkout = source_checkout()
     if checkout is not None:
-        private = checkout.parent
-        native = 'src/reagentlive/helper'
-        if checkout.name == 'public' and (private / native / 'CMakeLists.txt').is_file():
-            standalone = private.glob(f'out/build/*/{native}/{EXE}')
-            in_host = private.parent.glob(f'out/build/*/{private.name}/{native}/{EXE}')
-            built = (path for path in (*standalone, *in_host) if path.is_file())
-            newest = max(built, key=lambda path: path.stat().st_mtime, default=None)
-            if newest is not None:
-                return str(newest)
         bundled = checkout / 'bin' / EXE
         if bundled.is_file():
             return str(bundled)

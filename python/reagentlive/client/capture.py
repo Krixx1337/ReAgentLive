@@ -1,4 +1,4 @@
-"""A test fixture for the `ue` tests: the captured image (the internal design notes).
+"""A test fixture for the `ue` tests: the captured image.
 
 `capture_fixture` runs `lua/ue/capture.lua` on a live agent whose `ue` module is ready (an engine
 tick), copies the ranges it names into one capture file (`copy_ranges`) and the main image into a

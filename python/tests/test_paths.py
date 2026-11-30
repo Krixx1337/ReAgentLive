@@ -41,27 +41,6 @@ def test_helper_uses_the_checkout_bundle_or_explicit_path(monkeypatch, tmp_path)
         helper.find_helper()
 
 
-def test_helper_prefers_the_private_development_build(monkeypatch, tmp_path):
-    monkeypatch.delenv('REAGENTLIVE_CODE', raising=False)
-    private = tmp_path / 'reagentlive'
-    checkout = private / 'public'
-    build_path = 'src/reagentlive/helper'
-    native = private / build_path / 'CMakeLists.txt'
-    bundled = checkout / 'bin' / helper.EXE
-    own = private / 'out/build/release' / build_path / helper.EXE
-    host = tmp_path / 'out/build/default' / private.name / build_path / helper.EXE
-    unrelated = tmp_path / 'out/build/other' / build_path / helper.EXE
-    for path in (native, bundled, own, host, unrelated):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.touch()
-    for path, stamp in ((own, 10), (host, 20), (unrelated, 30)):
-        os.utime(path, (stamp, stamp))
-    monkeypatch.setattr(helper, 'source_checkout', lambda: checkout)
-    assert helper.find_helper() == str(host)
-    host.unlink()
-    assert helper.find_helper() == str(own)
-
-
 def test_pyproject_lists_every_python_package():
     import tomllib
     from pathlib import Path

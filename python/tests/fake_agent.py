@@ -5,7 +5,7 @@ agent runs beside the client.
 
 Its frame parsing is its own (not the client's codec), so a client bug is not
 mirrored here. It keeps the real agent's rules where they are cheap
-(the internal design notes):
+(see docs/protocol.md):
 
 - requests start, and results are sent, only on its ticks (every `tick_ms`
   unless frozen); one call at a time per named session, until its result is

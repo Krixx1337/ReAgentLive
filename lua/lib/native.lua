@@ -1,5 +1,5 @@
 -- native.lua: native objects over mem.* (game-free; any host, core only),
--- as the earlier version's console reads them: no op of their own.
+-- as the native console reads them: no op of their own.
 -- native.module(a): the module holding a: {name, base, rva, section, code}
 --   (code: the section is executable), or nil;
 -- native.vtable(x [, {n, offset}]): the table at x (x is the table when its

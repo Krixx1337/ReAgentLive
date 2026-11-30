@@ -320,8 +320,8 @@ class Tools:
 
     async def code_verb(self, verb: str, args: dict | None = None, *, live=None, timeout: float | None = None,
                         max_chars: int | None = None):
-        """One code verb (the earlier version's name: disasm, xrefs, touches, disp-scan, sig-check, sig-bytes, labels-sign,
-        labels-port, labels-check) with the earlier version's args, on the helper; `live` ranges are read from the target."""
+        """One code verb (by its code-helper name: disasm, xrefs, touches, disp-scan, sig-check, sig-bytes, labels-sign,
+        labels-port, labels-check) with its args, on the helper; `live` ranges are read from the target."""
         return await self.code.call(verb, args, live=live, timeout=timeout, max_chars=max_chars)
 
     async def export_labels(self, file: str, *, module=None, kinds=('exec', 'vtable'),

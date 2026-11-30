@@ -1,5 +1,5 @@
 """The Kismet decoder (reagentlive.kismet) on synthetic bytecode shaped like a compiled
-Blueprint's: the earlier version's kismet_tests.cpp vectors, so both decoders agree statement for
+Blueprint's: the native decoder's test vectors, so both decoders agree statement for
 statement, plus edge cases. Pointers and names are made up."""
 import struct
 
@@ -239,7 +239,7 @@ def test_string_constants_decode_to_text():
     assert [s.text for s in decoded.statements] == ['café', 'é€\U0001F600�x']
 
 
-# Edge cases beyond the earlier version's vectors
+# Edge cases beyond the native decoder's vectors
 
 def test_empty_bytes_and_a_cut_name_or_pointer():
     assert decode(b'').stopped == 'offset +0x0 is past the end (+0x0)'

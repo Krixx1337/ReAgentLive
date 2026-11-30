@@ -3,7 +3,7 @@
 A chunk returns arbitrary tables, so the digest knows no verb. It shows the
 value's shape (each path with its types, entry counts and characters, array
 elements and wide maps folded into one path), the first rows of its main list,
-and how to get the rest. The cutting logic is the earlier version's :
+and how to get the rest. The cutting logic is:
 characters per folded path, the main list as the part holding most of the
 value, rows kept while they fit three quarters of the budget, and a way on
 that is never a dead end.

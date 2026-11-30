@@ -1,5 +1,5 @@
--- values.lua: reflected values for the ue library (unreal.*), the earlier version's console
--- decoder (RowReader) in Lua.
+-- values.lua: reflected values for the ue library (unreal.*), the native console
+-- decoder in Lua.
 -- unreal.get(x [, path | {paths}] [, opts]): one value at a path
 --   ('Field', 'A.B', 'Items[2].Count'; object pointers are followed), a
 --   table of path = value for a list, or every field of the object;
@@ -476,7 +476,7 @@ local function struct_value(prop, bytes, ctx, depth, nest, at)
   if not fine then return {error = tostring(members)} end
   if #members == 0 then
     -- FKeyHandleMap (a curve's key handles) holds a TMap the engine does not
-    -- reflect: its element count from the set header, as the earlier version shows it.
+    -- reflect: its element count from the set header, as the native console shows it.
     if #bytes >= 0x38 and ue.info(t).name == 'KeyHandleMap' then
       local _, num, max, _, _, _, _, secondary, numBits, maxBits, _, numFree = sunpack('<i8i4i4I4I4I4I4i8i4i4i4i4', bytes)
       if num >= 0 and max >= num and numFree >= 0 and numFree <= num and numBits == num and maxBits >= numBits then

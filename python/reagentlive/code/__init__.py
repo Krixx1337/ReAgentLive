@@ -3,8 +3,6 @@ code helper, `reagentlive-code.exe`, over image snapshots and live ranges fetche
 
     code = CodeTools(client)
     answer = await code.call('disasm', {'addr': '0x7ff6...', 'count': 8})
-
-Design: the internal design notes
 """
 from .helper import PROTOCOL, Helper, find_helper, hashed_copy
 from .verbs import LIVE_CAP, TIMEOUTS, VERBS, Answer, CodeTools, pages, parse_live, touched

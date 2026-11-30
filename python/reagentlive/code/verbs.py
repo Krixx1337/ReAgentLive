@@ -23,7 +23,7 @@ Per call:
    asked once more.
 
 Per-verb timeouts (`TIMEOUTS`) bound the helper's answer, not the streaming;
-`labels-sign` is unbounded, as the earlier version's frozen loop ran to its end.
+`labels-sign` is unbounded, as its frozen loop runs to its end.
 """
 from __future__ import annotations
 

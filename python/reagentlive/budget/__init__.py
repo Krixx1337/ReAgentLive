@@ -6,7 +6,6 @@
     out.log     # ids, ticks and the budget's numbers for the Python log
 
 `render_value` renders a bare value uncut; `digest` builds the digest alone.
-Design: the internal design notes
 """
 from .digest import Digest, Profile, digest
 from .render import (ADDRESS_KEYS, ADDRESS_SUFFIXES, DEFAULT_BIN_CAP, DEFAULT_OPTIONS, DEFAULT_TICK_BUDGET_US,

@@ -14,7 +14,7 @@
 
 Every command takes --pid (else the one process with a live agent) and
 --prefix (the host's status-section prefix), and --project (a host's verbs and scripts folder). A CLI run is its own connection,
-so it names no session: nothing outlives it. A code verb takes the earlier version's args as
+so it names no session: nothing outlives it. A code verb takes the verb's args as
 key=value (save.file=x.jsonl nests; values are hex, numbers, JSON or text, as
 run's args) and runs in the code helper on the cache's snapshots. Every command prints one JSON
 document, as the MCP tools answer (a usage error too: {"error": {"kind": "usage", ...}}). Exit codes: 0
@@ -116,7 +116,7 @@ def parser() -> argparse.ArgumentParser:
     capture.add_argument('--sample', type=int, default=2000, help='objects sampled across the table (default 2000)')
     for verb in CODE_VERBS:
         code = commands.add_parser(verb, parents=[common], help=f'{verb} in the code helper')
-        code.add_argument('pairs', nargs='*', metavar='key=value', help="the earlier version's args")
+        code.add_argument('pairs', nargs='*', metavar='key=value', help="the verb's args")
         code.add_argument('--live', action='append', type=live_range, default=[], metavar='A:N',
                           help='read A..A+N from the target, not the snapshot (repeatable)')
         code.add_argument('--timeout', type=float, default=None, help="seconds for the helper's answer")

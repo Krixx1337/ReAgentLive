@@ -4,9 +4,6 @@ that connects to the live agent and runs calls on it.
     async with Client(prefix='reagentlive', pid=None) as client:
         outcome = await client.run(chunk='return 1 + 2', session='s1', timeout=10)
         outcome.envelope    # the agent's envelope, or one whose error kind says why it did not answer
-
-Design: the internal design notes (frames, the run request, encoding) and
-the internal design notes (the pipe, the status section, stalls, timeouts).
 """
 from .client import DEFAULT_PREFIX, DEFAULT_STALL, DEFAULT_TIMEOUT, Client, Outcome, Source
 from .connection import CallFailed, Connection
