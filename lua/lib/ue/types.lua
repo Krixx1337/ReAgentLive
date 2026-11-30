@@ -16,7 +16,7 @@
 --   struct among owner's fields (or any owner); returns prop, how, candidates
 --   (nil, why, candidates when zero or ambiguous);
 --   unreal.functions(x): the functions of its class chain and its native
---   interfaces; unreal.enum(x): every {name, value} of an enum (by exact
+--   interfaces, each {name, owner, fn, flags}; unreal.enum(x): every {name, value} of an enum (by exact
 --   name, the first object of that name that is an enum, or any ref), in
 --   order.
 -- needs: ue
