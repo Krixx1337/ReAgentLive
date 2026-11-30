@@ -32,3 +32,54 @@
   `export_layout` (`python -m reagentlive export-layout --file PATH [--closure N] TYPE...`)
   writes reflected classes, structs, own fields and enums for `reagentlive_ida.import_layouts`.
   Both write only the local file (never the target) and work in `--read-only` mode.
+
+## Reading code well
+
+- `disasm` with `whole` gives every instruction, the constants its loads
+  read and its strings: read a formula there instead of reading each
+  constant. `jumps` steps through a jump stub; an `import` names an API.
+- Where the exception table has no entry (a leaf, or a packed image that
+  leaves functions out), `whole` walks from the address you give: give
+  the function's start (the byte after the previous `ret`).
+- `touches` needs an address in a native function of the same class.
+  Copies and constructors rank first when offsets are common: `access`
+  `read` finds the code that consumes the block. `unlisted` rows are code
+  outside the exception table: confirm each with `disasm` `whole`.
+- "Who writes field X": optimised code holds structs in rbp, which
+  `touches` hides by default: name rbp in `bases`, or sweep with
+  `disp_scan` (which keeps it). `bases` `["rcx"]` narrows to `this`.
+- More than a page or two of `disp_scan`: loop over `next_cursor` in one
+  script, never call after call.
+- A native getter: its exec, then each `call`'s target is the next hop;
+  one level at a time, decompile once one needs it (the static-tool
+  reference).
+
+## Where a virtual call lands
+
+- `mov rax, [rcx]` then `call [rax+N]`: the receiver is often an interface
+  part inside the object, not its first table. `native.parts` lists every
+  part; slot = N / 8 of that part (`native.vtable(x, {offset = part, n =
+  slot + 1})`). A slot that is `mov rax, [rcx]; jmp [rax+k]` forwards to
+  another slot of the same part: follow `k`.
+
+## Naming an unreflected system
+
+Walk references one address at a time; check each answer first.
+
+1. **A source-path or assert string → its function:** `mem.search` the
+   text inside the module's range (UTF-16 too), then `xrefs` the string's
+   start: `lea` rows with a `function`. A string shared by several classes:
+   read each; a hit inside a longer string: `xrefs` that string's start.
+2. **Function → the table slot holding it:** `xrefs` its start, kind
+   `pointer`, no `function`. A stub between: `xrefs` the stub.
+3. **Table → the constructor installing it:** `xrefs` the table start
+   (`lea`, then a `store` into the object).
+4. **Constructor → the global it fills:** `disasm` `whole` on its caller:
+   a RIP-relative `store` after the call.
+5. **Global → the functions returning it:** `xrefs` the global (`load`,
+   `lea`); `mem.ptr` it for the live value.
+
+No `function` and not `pointer`: likely chance bytes. A global the image
+file shows as zero (names, singletons) is filled at start-up: read it
+live. A printed `module` + `rva` is image base plus RVA in a static tool;
+back, pass `{module, rva}` as any address.

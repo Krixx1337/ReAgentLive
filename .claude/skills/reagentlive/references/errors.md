@@ -22,6 +22,7 @@
 ## Error kinds
 
 Read the returned error message before retrying; a refusal describes the failed check.
+The same refusal three times: stop and fix the call, never retry it again.
 
 | Kind | Do |
 |---|---|

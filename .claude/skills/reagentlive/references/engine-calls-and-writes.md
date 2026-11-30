@@ -47,3 +47,21 @@ A reflected property write is `unreal.set(x, path, value)` in `lua_write`
 (scalars, bools with bitmask preservation, enums, names, objects, classes
 and plain structs); raw writes use `mem.write` (`describe` with `mem.write`
 gives its arguments).
+
+## Write traps
+
+- Pass `expect` with the bytes you just read: heap memory is reused
+  between a read and a write. Re-read the vtable right before writing to
+  a heap object; the block can now be another type.
+- Never write through a pointer chain: resolve it, read, then write that
+  address with `expect`.
+- A setter that refuses (authority, validation): native value objects
+  often keep plain fields the game reads directly. Check the layout
+  against the game's own getter right before writing.
+- A value that snaps back within a tick is a copy (movement components
+  keep prediction copies): find the source before writing again.
+- Tables in data assets are often read again only on an event (an
+  inventory change, an equip): ask for that event before judging a write.
+- A write settles direction (does a multiplier shorten an action?), not
+  a finished feature: compare with an untouched run, and put the value
+  back afterwards.

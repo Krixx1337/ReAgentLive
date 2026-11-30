@@ -67,3 +67,5 @@ Scans span ticks and finish across a loading screen: `unreal.census`
 object holding an address), `unreal.route` (reference chains to an
 object), `unreal.exec_entries` (native functions' entries).
 `lua/lib/ue/scans.lua` says what each returns.
+`name_find` can return binary junk beside real names: skip rows with
+control characters and confirm an index with `ue.name`.

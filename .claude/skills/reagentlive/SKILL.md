@@ -62,10 +62,17 @@ win over this skill.
 | When you... | Read |
 |---|---|
 | install, check or update a prebuilt release | [setup](../../../docs/agents/setup.md), [update](../../../docs/agents/update.md) |
+| start an investigation, plan more than a few calls, or a reading shows no change | [references/method.md](references/method.md) |
 | write a chunk: `args`, ticks, yields, the deadline, a long loop, a script file | [references/chunks.md](references/chunks.md) |
 | shape a result, hand a ref on, get a digest or `truncated`, or keep state in a session | [references/results-and-sessions.md](references/results-and-sessions.md) |
 | read Unreal objects, fields, FText, functions, or run a scan (`census`, `name_find`, `refs`, `owner`, `route`, `exec_entries`) | [references/unreal.md](references/unreal.md) |
+| ask about tags, attributes, "why can't I do X", replication, a native interface getter, Blueprint or anim logic | [references/unreal-systems.md](references/unreal-systems.md) |
+| meet a new Unreal game, `prologue: "unchecked"`, or a layout group off | [references/unreal-new-engine.md](references/unreal-new-engine.md) |
 | read a native object: a module, vtable, RTTI, its inner tables, a pointer chain | [references/native-objects.md](references/native-objects.md) |
+| need state no reflected field shows: padding, an unreflected object or container, a memory search, which bytes react | [references/hidden-state.md](references/hidden-state.md) |
 | call an engine function (`call_pure`, `call`) or write the target | [references/engine-calls-and-writes.md](references/engine-calls-and-writes.md) |
-| use `disasm`, `xrefs`, `touches`, `disp_scan`, `sig_check`, `sig_bytes`, labels or export tools | [references/code-tools.md](references/code-tools.md) |
+| use `disasm`, `xrefs`, `touches`, `disp_scan` or export tools; follow a native getter or virtual call; name an unreflected system | [references/code-tools.md](references/code-tools.md) |
+| decompile live functions in IDA (saves, `rl.fetch`, the workspace database) | [references/static-tool.md](references/static-tool.md) |
+| make or check a byte signature (`sig_check`, `sig_bytes`), or sign or port a labels file | [references/signatures.md](references/signatures.md) |
 | read `status`, see an error kind, or a module or the tick is off | [references/errors.md](references/errors.md) |
+| finish a task with friction (a refusal, a wrong turn, a correction), or edit this skill | [references/improving.md](references/improving.md) |

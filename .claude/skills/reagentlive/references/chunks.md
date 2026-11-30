@@ -41,3 +41,5 @@
   or likely to need fixing: edit it and rerun by path. A game-free one
   that proves useful belongs in the public repository's `lua/`, a game's in the
   project's script folder, each with the same header.
+- A check that cannot run must fail, not pass: never `pcall` a read into
+  a default that makes the check succeed.
