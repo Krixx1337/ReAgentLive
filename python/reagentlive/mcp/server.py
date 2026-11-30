@@ -100,8 +100,9 @@ STATUS_TEXT = ('The live agent: build, generation, tick counter and rate, the la
                'last game-thread tick, modules and their state, and this server\'s open sessions.')
 GAME_THREAD_TEXT = ('Inspect, check, arm or disarm the Unreal game-thread Draw hook (needed for ue.* / find / get / '
                     'each / script on standalone Unreal DLLs). action="state" reads state; "find" checks the viewport '
-                    'Draw vtable slot without writing; "arm" swaps one vtable pointer in a private copy (ask the user '
-                    'first; never pass force=true unless the user explicitly overrides a failed check); "off" restores '
+                    'Draw vtable slot without writing; "arm" swaps one vtable pointer in a private copy (arm only as the '
+                    'host notes allow, else ask the user first; never pass force=true unless the user explicitly '
+                    'overrides a failed check); "off" restores '
                     'the table. Available in --read-only mode without exposing lua_write.')
 
 
