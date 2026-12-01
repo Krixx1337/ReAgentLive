@@ -47,16 +47,21 @@ local function placed_in(mods, addr)
   end
   return {addr = addr}
 end
+-- One function's row (the dump's and get's): {name, flags, parms_size, return_offset?, exec?, params}.
+function P.function_row(fn, name, flags, mods)
+  local p = ue.params(fn)
+  local params = {}
+  for k = 1, #p.params do params[k] = P.layout_field(p.params[k]) end
+  return {name = name, flags = flags or p.flags, parms_size = p.parms_size,
+          return_offset = p.return_offset ~= NoReturn and p.return_offset or nil,
+          exec = p.exec_addr ~= 0 and placed_in(mods or mem.modules(), p.exec_addr) or nil, params = params}
+end
 local function function_rows(r, mods)
   local rows, count = {}, 0
   for _, f in ipairs(ue.funcs(r)) do
-    local p = ue.params(f.fn)
-    local params = {}
-    for k = 1, #p.params do params[k] = P.layout_field(p.params[k]) end
-    rows[#rows + 1] = {name = f.name, flags = f.flags, parms_size = p.parms_size,
-                       return_offset = p.return_offset ~= NoReturn and p.return_offset or nil,
-                       exec = p.exec_addr ~= 0 and placed_in(mods, p.exec_addr) or nil, params = params}
-    count = count + 1 + #params
+    local row = P.function_row(f.fn, f.name, f.flags, mods)
+    rows[#rows + 1] = row
+    count = count + 1 + #row.params
     P.breathe()
   end
   return rows, count

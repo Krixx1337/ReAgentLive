@@ -3,7 +3,9 @@
 -- unreal.get(x [, path | {paths}] [, opts]): one value at a path
 --   ('Field', 'A.B', 'Items[2].Count'; object pointers are followed), a
 --   table of path = value for a list, or every field of the object; a
---   field it lacks raises with the closest names;
+--   field it lacks raises with the closest names; a function object (no
+--   path) gives {name, owner, flags, parms_size, return_offset?, exec
+--   ({rva, module?}), params (each with out or ret when it is one)};
 -- unreal.entries(x, path [, first [, n]]): one page of an array, set or map;
 -- unreal.decode(prop, bytes [, opts]): a value from its bytes, as ue.props
 --   describes it.
@@ -657,6 +659,10 @@ end
 -- values of its fields, so get refuses it with where to look instead.
 function P.instance(x)
   local r = U.ref(x)
+  if P.function_of(r) then
+    error(sformat('unreal.get: %s is a Function, holding no field values: unreal.get with no path gives its '
+                  .. 'flags, exec and params', ue.info(r).name), 3)
+  end
   if P.is_struct(r) then
     local info = ue.info(r)
     error(sformat("unreal.get: %s is a %s, not an instance: its values live in its instances (unreal.find{class = '%s'})%s",
@@ -772,12 +778,37 @@ function zero(v, depth)
   return true
 end
 
+-- A function object (Function, DelegateFunction, ...), or nil.
+function P.function_of(x)
+  local r = U.ref(x)
+  local class = ue.info(r).class_name
+  if class and smatch(class, 'Function$') then return r end
+end
+
+-- A function's signature and entry: the SDK dump's function row plus its
+-- owner, each param with out / ret (CPF_OutParm without CPF_ConstParm, CPF_ReturnParm).
+local OutParm, ConstParm, ReturnParm = 0x100, 0x2, 0x400
+function P.function_info(fn)
+  local info = ue.info(fn)
+  local row = P.function_row(fn, info.name)
+  if info.outer then row.owner = ue.info(info.outer).name end
+  for _, p in ipairs(row.params) do
+    if (p.flags & ReturnParm) ~= 0 then p.ret = true
+    elseif (p.flags & OutParm) ~= 0 and (p.flags & ConstParm) == 0 then p.out = true end
+  end
+  return row
+end
+
 -- unreal.get(x [, path or {paths}] [, opts]).
 local GetOptions = {'elements', 'nonzero'}
 function U.get(x, path, opts)
   P.enter()
   if type(path) == 'table' and path[1] == nil then path, opts = nil, path end
   check.options(opts, GetOptions, 'unreal.get')
+  if path == nil then
+    local fn = P.function_of(x)
+    if fn then return P.function_info(fn) end
+  end
   local ctx = context(opts)
   P.instance(x)
   if type(path) == 'string' then

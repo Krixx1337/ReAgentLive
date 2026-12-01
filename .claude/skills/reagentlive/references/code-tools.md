@@ -63,6 +63,9 @@
 
 ## Where a virtual call lands
 
+- Which slots a reflected class overrides against its super class:
+  `unreal.overrides` (the Unreal reference), not a hand diff of two tables.
+
 - `mov rax, [rcx]` then `call [rax+N]`: the receiver is often an interface
   part inside the object, not its first table. `native.parts` lists every
   part; slot = N / 8 of that part (`native.vtable(x, {offset = part, n =

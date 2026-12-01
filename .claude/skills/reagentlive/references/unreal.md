@@ -70,7 +70,14 @@
   a field's enum value already reads `{value, name}`.
 - `unreal.functions` lists a class chain's functions, then its native
   interfaces' (`interface = true`); those cannot be called on the object:
-  call the class's own implementation.
+  call the class's own implementation. `get` on a function object (no
+  path) gives its flags, exec RVA and params, out and return marked.
+- **Which virtuals a class overrides:** `unreal.overrides(class)` compares
+  its default object's virtual table with its super class's and gives the
+  differing slots with both RVAs (`disasm` each). A Blueprint class shares
+  its native parent's table: ask about that one. With no RTTI the table's
+  end is a guess (a `note` says so): slots past the class's last virtual
+  belong to the next table; bound them with `n`.
 
 ## Proxies
 

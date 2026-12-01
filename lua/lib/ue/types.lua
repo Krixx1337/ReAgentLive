@@ -19,7 +19,11 @@
 --   unreal.functions(x): the functions of its class chain and its native
 --   interfaces, each {name, owner, fn, flags}; unreal.enum(x): every {name, value} of an enum (by exact
 --   name, the first object of that name that is an enum, or any ref), in
---   order.
+--   order;
+--   unreal.overrides(x [, {n, offset}]): the virtual-table slots where a
+--   class's default object differs from its super class's: {class, super,
+--   table_addr, super_table_addr, slots, super_slots, stop, note?, rows =
+--   {{slot, rva, super_rva, module?, super_module?, name?}}}.
 -- needs: ue
 if not ue then return end
 local U = unreal or {}
@@ -311,6 +315,97 @@ function U.enum(x)
     error(sformat('unreal.enum: no enum named %s%s (%d other objects by that name)', x, check.hint(x, near), others), 2)
   end
   return ue.enum(U.ref(x))
+end
+
+-- unreal.overrides(x [, {n, offset}]): x's class (x a class or an object)
+-- against its super class, by their default objects' virtual tables (the
+-- table at offset, 0; n slots at most, 1024, up to 4096): each table ends at its first
+-- entry that is no code. Rows are the slots that differ: {slot, rva,
+-- super_rva, module?, super_module? (when not the process image), name? (the
+-- ProcessEvent slot)}; a slot past the super's last is added (super_rva nil).
+-- note: both share one table (a Blueprint class), or no RTTI locator marks
+-- the table's start, so its end may run on into the next table.
+local OverrideOptions = {'n', 'offset'}
+local function default_table(class, what, offset)
+  local info = ue.info(class)
+  local cdo = mem.ptr(info.address + ue.layout().reflection.default_object)
+  if not cdo then error(sformat('unreal.overrides: %s %s has no default object', what, info.name), 3) end
+  local t = native.vtable(cdo, {n = 1, offset = offset})
+  if t.error then error(sformat('unreal.overrides: %s Default__%s: %s', what, info.name, t.error), 3) end
+  return t.table_addr, info.name
+end
+-- Entry slot of the table at t: {addr, rva, name (its module)}, or nil and why past its end (no
+-- code, unreadable). seen keeps the modules met so far with their code sections.
+local function entry(t, slot, seen)
+  local a = t + slot * 8
+  if not mem.readable(a, 8) then return nil, 'unreadable' end
+  local v = mem.u64(a)
+  local function placed(m)
+    for _, s in ipairs(m.code) do
+      if v >= s.addr and v - s.addr < s.size then return {addr = v, rva = v - m.base, name = m.name} end
+    end
+    return nil, 'not code'
+  end
+  for _, m in ipairs(seen) do
+    if v >= m.base and v - m.base < m.size then return placed(m) end
+  end
+  local hit = native.module(v)
+  if not hit then return nil, 'not code' end
+  local sections = mem.sections(hit.base)
+  local m = {base = hit.base, size = sections.size, name = hit.name, code = {}}
+  for _, s in ipairs(sections.sections) do
+    if s.executable then m.code[#m.code + 1] = s end
+  end
+  seen[#seen + 1] = m
+  return placed(m)
+end
+function U.overrides(x, opts)
+  check.options(opts, OverrideOptions, 'unreal.overrides')
+  opts = opts or {}
+  local class = U.type(x)
+  local kind = ue.info(class).class_name
+  if not (kind and sfind(kind, 'Class$')) then
+    error(sformat('unreal.overrides: %s is a %s, not a class', ue.info(class).name, tostring(kind)), 2)
+  end
+  local up = ue.super(class)
+  if not up then error(sformat('unreal.overrides: %s has no super class', ue.info(class).name), 2) end
+  local n, offset = opts.n or 1024, opts.offset or 0
+  if mtype(n) ~= 'integer' or n < 1 or n > 4096 then error('unreal.overrides: n is 1 to 4096', 2) end
+  if mtype(offset) ~= 'integer' or offset < 0 or offset % 8 ~= 0 then
+    error('unreal.overrides: offset is a part\'s offset in the object, a multiple of 8', 2)
+  end
+  local mine, name = default_table(class, 'class', offset)
+  local theirs, super_name = default_table(up, 'super class', offset)
+  local out = {class = name, super = super_name, table_addr = mine, super_table_addr = theirs, rows = {}}
+  if mine == theirs then
+    out.note = 'the same table: a Blueprint class keeps its native parent\'s; compare that one with its super'
+    return out
+  end
+  local image = mem.modules()[1].name
+  local pe = ue.layout().reflection.process_event_slot
+  local super_end, seen = nil, {}
+  out.stop, out.slots = 'count', 0
+  for slot = 0, n - 1 do
+    local e, why = entry(mine, slot, seen)
+    if not e then out.stop = why break end
+    local s = not super_end and entry(theirs, slot, seen)
+    if not s then super_end = super_end or slot end
+    if not s or s.addr ~= e.addr then
+      local row = {slot = slot, rva = e.rva, super_rva = s and s.rva or nil}
+      if e.name ~= image then row.module = e.name end
+      if s and s.name ~= image then row.super_module = s.name end
+      if slot == pe then row.name = 'ProcessEvent' end
+      out.rows[#out.rows + 1] = row
+    end
+    out.slots = slot + 1
+    if (slot & 63) == 63 then P.breathe() end
+  end
+  out.super_slots = super_end or out.slots
+  if not native.rtti(mine) then
+    out.note = 'no run-time type information before the table: its end is where entries stop being code, '
+      .. 'which may run on into the next table (rows past its real end belong to that one): bound it with n'
+  end
+  return out
 end
 
 -- The fields of a member list as one line, each declaring struct named,
