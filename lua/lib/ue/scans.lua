@@ -862,3 +862,88 @@ function P.sdk_page(after, max)
   end
   return {types = types, enums = enums, unreadable = unreadable}
 end
+
+-- P.sdk_globals([image]): the four engine globals external tools ask for,
+-- as offsets (rva) in the module holding them (python export.dump_sdk writes
+-- them as the SDK's globals row). Each is {status, what, how} plus, when
+-- found, rva (and module when not the process image):
+-- GObjects is ue.layout's table: the FChunkedFixedUObjectArray (stock
+-- FUObjectArray.ObjObjects, at +0x10 of the FUObjectArray); GNames its
+-- pool: the FNamePool (its allocator first). GWorld and GEngine are the
+-- static slots in the image's writable, non-executable sections holding
+-- unreal.world()'s world and its engine object: one 8-aligned hit is
+-- found, several are ambiguous (count, the first few as candidates, more
+-- when a search stopped at its cap), none not_found; never a guess.
+-- image ({name, base, size}) is the module searched: the process image by
+-- default; tests pass a stand-in (mem.search leaves the agent's own out).
+local GlobalHits = 8   -- hits a section's search keeps; candidates shown
+function P.sdk_globals(image)
+  P.enter(P.Margin)
+  P.wait_game()
+  local mods = mem.modules()
+  if image then
+    table.insert(mods, 1, image)
+  else
+    image = mods[1]
+  end
+  local layout = ue.layout()
+  local function holder(addr)
+    for _, m in ipairs(mods) do
+      if addr >= m.base and addr - m.base < m.size then return m end
+    end
+  end
+  local function placed(addr, what, how)
+    local m = holder(addr)
+    if not m then return {status = 'outside', addr = addr, what = what, how = how .. '; in no loaded module'} end
+    local out = {status = 'found', rva = addr - m.base, what = what, how = how}
+    if m.base ~= image.base then out.module = m.name end
+    return out
+  end
+  local out = {
+    module = image.name,
+    GObjects = placed(layout.table_addr, 'FChunkedFixedUObjectArray (FUObjectArray.ObjObjects; stock FUObjectArray starts 0x10 before)',
+                      'ue.layout().table_addr (' .. tostring(layout.table_source) .. ')'),
+    GNames = placed(layout.pool_addr, 'FNamePool',
+                    'ue.layout().pool_addr (' .. tostring(layout.pool_source) .. ')'),
+  }
+  local ok, world, extra = pcall(U.world)
+  local engine = ok and extra.engine or P.engine_ref
+  if engine and not pcall(ue.info, engine) then engine = nil end
+  local targets = {}
+  if ok then
+    targets[#targets + 1] = {'GWorld', ue.info(world).address, 'UWorld* (GWorld, a UWorldProxy)', 'unreal.world()'}
+  else
+    out.GWorld = {status = 'unavailable', what = 'UWorld* (GWorld, a UWorldProxy)', how = 'unreal.world() failed: ' .. tostring(world)}
+  end
+  if engine then
+    targets[#targets + 1] = {'GEngine', ue.info(engine).address, 'UEngine* (GEngine)', "unreal.world()'s engine object"}
+  else
+    out.GEngine = {status = 'unavailable', what = 'UEngine* (GEngine)', how = 'no live GameEngine or Engine object'}
+  end
+  -- The searches run off the tick (posted): every ue read is done by now.
+  local data = {}
+  for _, s in ipairs(mem.sections(image.base).sections) do
+    if s.writable and not s.executable and s.size > 0 then data[#data + 1] = s end
+  end
+  for _, t in ipairs(targets) do
+    local name, addr, what, source = t[1], t[2], t[3], t[4]
+    local how = 'the 8-aligned slot in ' .. image.name .. "'s writable data holding " .. source .. "'s address"
+    local hits, more = {}, false
+    for _, s in ipairs(data) do
+      local got, done = mem.search{spack('<I8', addr), from = s.addr, to = s.addr + s.size, align = 8, max = GlobalHits}
+      for _, h in ipairs(got) do hits[#hits + 1] = h - image.base end
+      if not done then more = true end
+    end
+    if #hits == 1 then
+      out[name] = {status = 'found', rva = hits[1], what = what, how = how}
+    elseif #hits == 0 then
+      out[name] = {status = 'not_found', what = what, how = how}
+    else
+      tsort(hits)
+      local shown = {}
+      for k = 1, mmin(#hits, GlobalHits) do shown[k] = hits[k] end
+      out[name] = {status = 'ambiguous', count = #hits, more = more or nil, candidates = shown, what = what, how = how}
+    end
+  end
+  return out
+end

@@ -40,7 +40,8 @@ folder. Then `import reagentlive_ida as rl` in IDA, and:
   files recorded on the database). `finish(names_file=None)`: export_names
   into `names_file`, then v2 `labels-sign` on it.
 - `import_layouts(path)`: local types from an `export-layout` file, a packed
-  struct per class or struct and an enum per enum.
+  struct per class or struct and an enum per enum; an SDK dump's globals row of
+  this build names GObjects, GNames, GWorld and GEngine.
 - `apply_this(path)`: type the first argument `Class *this` on functions a
   labels file names `Class::Method` or `Class_Method`.
 - `name(target, 'Class::Method')`: name a function you found as yours and type its `this`.
@@ -54,8 +55,8 @@ from .decompile import decompile_all, decompile_to, file_names, matcher, summary
 from .database import recorded_console
 from .labels import (best, build_of, export_names, import_labels, labels_message, load, made_up,
                      merge_user_rows, of_build, plan, user_rows)
-from .layout_types import (apply_this, c_name, declarations, exec_method, import_layouts, layouts, this_class,
-                           thunk_body)
+from .layout_types import (apply_this, c_name, declarations, exec_method, global_names, import_layouts, layouts,
+                           this_class, thunk_body)
 from .loader import FORMAT, SaveError, accept_file, add_saved, load_file, saved_types
 from .save import additions, join, methods, parse, sanitize, stubs
 from .session import (FetchError, configure, fetch, fetch_calls, finish, name, resolve_target, run_calls,

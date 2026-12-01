@@ -298,8 +298,8 @@ def layouts(lines):
     per class or struct, one per field it declares, one per enum; a line without `kind` is a field),
     or a string saying why the file cannot be used. A field's owner with no type line gets one of
     unknown size and super. An enum whose line gives no size takes it from a field that uses it.
-    report: {'lines_skipped': ['line N: why']}."""
-    classes, enums, skipped = {}, {}, []
+    report: {'lines_skipped': ['line N: why']}, plus 'globals' (the SDK dump's globals row) when there is one."""
+    classes, enums, skipped, found_globals = {}, {}, [], None
     for number, line in enumerate(lines, 1):
         line = line.strip()
         if not line:
@@ -315,6 +315,8 @@ def layouts(lines):
                 classes.setdefault(row['owner'], {'base': None, 'size': None, 'fields': []})['fields'].append(field)
             elif kind == 'enum':
                 enums[row['name']] = {'size': row.get('size'), 'values': [(n, int(v)) for n, v in row['values']]}
+            elif kind == 'globals':
+                found_globals = row
             else:
                 skipped.append(f'line {number}: unknown kind "{kind}"')
         except (ValueError, KeyError, TypeError, AttributeError) as error:
@@ -326,19 +328,57 @@ def layouts(lines):
             for prop in (field, field.get('element'), field.get('key'), field.get('value')):
                 if isinstance(prop, dict) and prop.get('enum') in enums and not enums[prop['enum']]['size']:
                     enums[prop['enum']]['size'] = prop.get('size') if prop.get('size') in _INTS else None
-    return classes, enums, {'lines_skipped': skipped}
+    report = {'lines_skipped': skipped}
+    if found_globals is not None:
+        report['globals'] = found_globals
+    return classes, enums, report
+
+
+GLOBAL_NAMES = ('GObjects', 'GNames', 'GWorld', 'GEngine')
+
+
+def global_names(row, build):
+    """([(address, name)], ['name: why']) for an SDK globals row in a database of `build` ({module_size,
+    timestamp, base}): each global found in the image itself (no `module` key) at base + rva. Another
+    build's row names nothing."""
+    if not build or row.get('module_size') != build.get('module_size') or row.get('timestamp') != build.get('timestamp'):
+        return [], [f"{name}: the globals row is another build's" for name in GLOBAL_NAMES]
+    named, skipped = [], []
+    for name in GLOBAL_NAMES:
+        entry = row.get(name)
+        if not isinstance(entry, dict) or entry.get('status') != 'found':
+            skipped.append(f'{name}: {entry.get("status") if isinstance(entry, dict) else "missing"}')
+        elif 'module' in entry:
+            skipped.append(f'{name}: in {entry["module"]}, not this image')
+        else:
+            try:
+                named.append((build['base'] + _number(entry['rva']), name))
+            except (KeyError, TypeError, ValueError):
+                skipped.append(f'{name}: no rva')
+    return named, skipped
 
 
 def import_layouts(path):
     """IDA: local types from a layout file (`layout-export`, with `closure` for the types fields name):
     a packed struct per class or struct, an enum per enum (see declarations). Types of the
     same name are replaced. Returns the declarations' report plus 'failed': declarations IDA refused,
-    each with its first 80 characters (those types are missing, the rest are in)."""
+    each with its first 80 characters (those types are missing, the rest are in). An SDK dump's globals
+    row of this build names GObjects, GNames, GWorld and GEngine at their RVAs ('globals_named',
+    'globals_skipped')."""
     with open(path, encoding='utf-8') as handle:
         parsed = layouts(handle)
     if isinstance(parsed, str):
         raise ValueError(f'{path}: {parsed}')
-    return _declare(*parsed)
+    found_globals = parsed[2].pop('globals', None)
+    report = _declare(*parsed)
+    if found_globals is not None:
+        import ida_name
+
+        named, skipped = global_names(found_globals, _database_build())
+        report['globals_named'] = [name for address, name in named if ida_name.set_name(address, name, _auto_name())]
+        report['globals_skipped'] = skipped + [f'{name}: IDA refused the name' for _, name in named
+                                               if name not in report['globals_named']]
+    return report
 
 
 def _declare(classes, enums, report):

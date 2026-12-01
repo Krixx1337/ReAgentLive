@@ -97,8 +97,9 @@ EXPORT_TEXT = {
                       'referenced types N steps (capped at 1024 types). Writes only the local file, never the target.'),
     'sdk_dump': ('Walks every loaded Unreal class, script struct and enum (own fields, enum values) into this '
                  "build's SDK file (<home>/sdk/<exe>-<timestamp>-<size>.jsonl, the layout rows plus path), merged "
-                 'with the rows already there; needs a game-thread tick. Returns the file, counts and unreadable '
-                 'owners. Writes only the local file, never the target.'),
+                 'with the rows already there, plus one globals row (GObjects, GNames, GWorld, GEngine as RVAs); '
+                 'needs a game-thread tick. Returns the file, counts, unreadable owners and the globals. Writes '
+                 'only the local file, never the target.'),
 }
 
 MOD_START_TEXT = ('Starts a tick mod: Lua (chunk and/or file) defining on_tick(), and optionally on_start() and '

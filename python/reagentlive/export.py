@@ -13,7 +13,8 @@
   `path` atomically.
 - `dump_sdk(client, *, timeout=120.0)`: walks every loaded class, script struct and enum (each owner's own
   fields) into `<home>/sdk/<build key>.jsonl`: `export_layout`'s rows plus `path` (and `package`, `flags`,
-  `array_dim`), merged with the rows already there, published with one atomic replace.
+  `array_dim`), and one `globals` row (GObjects, GNames, GWorld, GEngine as RVAs), merged with the rows
+  already there, published with one atomic replace.
 """
 from __future__ import annotations
 
@@ -40,6 +41,8 @@ SDK_PAGE_ROWS = 4000          # rows (owners, fields, enums) a page holds, whole
 SDK_TICK_WAIT = 10.0          # how long the dump waits for a game-thread tick
 SDK_UNREADABLE_SHOWN = 20     # unreadable owners named in the result (all are counted)
 SDK_PAGE_RETRIES = 3          # times a page killed at its tick deadline is read again (pages are pure reads)
+SDK_GLOBALS_PATH = '/globals'  # the path of the SDK's one globals row
+SDK_GLOBAL_NAMES = ('GObjects', 'GNames', 'GWorld', 'GEngine')
 
 MODULE_KEY_CHUNK = """local m = ...
 local mods = mem.modules()
@@ -562,6 +565,8 @@ return ue.count()"""
 SDK_PAGE_CHUNK = """local after, max = ...
 return unreal._.sdk_page(after, max)"""
 
+SDK_GLOBALS_CHUNK = """return unreal._.sdk_globals()"""
+
 NO_TICK = ('sdk_dump: no game-thread tick ({why}); reflection reads need one: arm it (game_thread, as the host '
            'notes allow) or wait for the game to tick, then dump again')
 
@@ -603,21 +608,59 @@ def _sdk_enum_row(item: dict) -> dict:
             'path': item['path'], 'package': item.get('package'), 'flags': int(item.get('flags') or 0)}
 
 
+_GLOBAL_KEYS = ('status', 'rva', 'module', 'count', 'more', 'candidates', 'addr', 'what', 'how')
+
+
+def _sdk_globals_row(found: dict, module: str, size: int, timestamp: int) -> dict:
+    """The walker's globals as the SDK's globals row: each of the four {status, rva?, ..., what, how},
+    numbers as hex text, keyed to the build as label rows are."""
+    row = {'kind': 'globals', 'path': SDK_GLOBALS_PATH, 'module': module, 'module_size': size, 'timestamp': timestamp}
+    for name in SDK_GLOBAL_NAMES:
+        entry = found.get(name) if isinstance(found, dict) else None
+        if not isinstance(entry, dict):
+            entry = {'status': 'unavailable', 'how': 'the walker gave nothing'}
+        entry = dict(entry)
+        for key in ('rva', 'addr'):
+            if isinstance(entry.get(key), int) and not isinstance(entry[key], bool):
+                entry[key] = hex(entry[key])
+        if isinstance(entry.get('candidates'), list):
+            entry['candidates'] = [hex(int(c)) for c in entry['candidates']]
+        row[name] = {key: entry[key] for key in _GLOBAL_KEYS if key in entry} | \
+            {key: value for key, value in entry.items() if key not in _GLOBAL_KEYS}
+    return row
+
+
+def _globals_brief(row: dict) -> dict:
+    """The dump result's view of a globals row: each global's rva, or its status (and count)."""
+    brief = {}
+    for name in SDK_GLOBAL_NAMES:
+        entry = row.get(name) or {}
+        if entry.get('status') == 'found' and 'module' not in entry:
+            brief[name] = entry.get('rva')
+        elif entry.get('status') == 'found':
+            brief[name] = f"{entry['module']}+{entry.get('rva')}"
+        elif entry.get('status') == 'ambiguous':
+            brief[name] = f"ambiguous ({entry.get('count')} slots)"
+        else:
+            brief[name] = entry.get('status', 'unavailable')
+    return brief
+
+
 def _field_order(row: dict):
     offset = row.get('offset', 0)
     return (int(offset, 0) if isinstance(offset, str) else int(offset), int(row.get('bool_mask') or 0),
             str(row.get('field', '')), str(row.get('path', '')))
 
 
-def _read_sdk(path: str) -> tuple[dict, dict, dict, int]:
-    """An SDK file's rows: types by path, their fields by owner path, enums by path, and the count of lines
-    dropped (unparsable, or without a path)."""
-    types, fields, enums, dropped = {}, {}, {}, 0
+def _read_sdk(path: str) -> tuple[dict, dict, dict, dict | None, int]:
+    """An SDK file's rows: types by path, their fields by owner path, enums by path, the globals row (or
+    None), and the count of lines dropped (unparsable, or without a path)."""
+    types, fields, enums, globals_row, dropped = {}, {}, {}, None, 0
     try:
         with open(path, encoding='utf-8') as handle:
             lines = handle.read().splitlines()
     except FileNotFoundError:
-        return types, fields, enums, 0
+        return types, fields, enums, None, 0
     except OSError as error:
         raise CallFailed('runtime', f'sdk_dump: cannot read {path}: {error}') from error
     for line in lines:
@@ -638,9 +681,11 @@ def _read_sdk(path: str) -> tuple[dict, dict, dict, int]:
             enums[row['path']] = row
         elif kind == 'field' and ':' in row['path']:
             fields.setdefault(row['path'].rpartition(':')[0], {})[row['path']] = row
+        elif kind == 'globals' and row['path'] == SDK_GLOBALS_PATH:
+            globals_row = row
         else:
             dropped += 1
-    return types, fields, enums, dropped
+    return types, fields, enums, globals_row, dropped
 
 
 def _enum_sizes(fields: dict, enums: dict):
@@ -727,7 +772,24 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
         after = nxt
     unreadable -= set(new_types) | set(new_enums)   # read on another page (a slot reused between pages)
 
-    types, fields, enums, dropped = _read_sdk(path)
+    # The four engine globals: one more call, after the pages. Its failure keeps the pages' work (and the
+    # file's old globals row); the result says why.
+    new_globals, globals_error = None, None
+    tries = 0
+    while True:
+        outcome = await client.run(chunk=SDK_GLOBALS_CHUNK, timeout=timeout)
+        if _deadline_killed(outcome) and tries < SDK_PAGE_RETRIES:
+            tries += 1
+            retried += 1
+            continue
+        break
+    if outcome.ok:
+        new_globals = _sdk_globals_row(outcome.envelope.get('value'), module, size, timestamp)
+    else:
+        error = outcome.envelope.get('error') or {}
+        globals_error = f"{error.get('kind', 'agent')}: {error.get('message', '')}"
+
+    types, fields, enums, globals_row, dropped = _read_sdk(path)
     old_paths = set(types) | set(enums) | {p for rows in fields.values() for p in rows}
     new_paths = set(new_types) | set(new_enums) | {row['path'] for _, rows in new_types.values() for row in rows}
     for type_path, (head, rows) in new_types.items():
@@ -735,8 +797,10 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
         fields[type_path] = {row['path']: row for row in rows}
     enums.update(new_enums)
     _enum_sizes(fields, enums)
+    if new_globals:
+        globals_row = new_globals   # the newest wins whole
 
-    lines = []
+    lines = [_dumps(globals_row)] if globals_row else []
     for type_path in sorted(types):
         lines.append(_dumps(types[type_path]))
         lines.extend(_dumps(row) for row in sorted(fields.get(type_path, {}).values(), key=_field_order))
@@ -771,12 +835,16 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
         result['dropped_lines'] = dropped
     if unreadable:
         result['unreadable_owners'] = sorted(unreadable)[:SDK_UNREADABLE_SHOWN]
+    if globals_row:
+        result['globals'] = _globals_brief(globals_row)
+    if globals_error:
+        result['globals_error'] = globals_error + ('; the file keeps its old globals row' if globals_row else '')
     return result
 
 
 __all__ = [
     'DEFAULT_LABELS_TIMEOUT', 'DEFAULT_LAYOUT_TIMEOUT', 'DEFAULT_SDK_TIMEOUT', 'EXEC_LABELS_CHUNK', 'LABEL_KINDS',
-    'LAYOUT_ENUMS_CHUNK', 'LAYOUT_TYPES_CHUNK', 'MAX_LAYOUT_TYPES', 'MODULE_KEY_CHUNK', 'SDK_PAGE_CHUNK',
-    'SDK_TICK_CHUNK', 'VTABLE_LABELS_CHUNK', 'dump_sdk', 'export_labels', 'export_layout', 'merge_labels',
+    'LAYOUT_ENUMS_CHUNK', 'LAYOUT_TYPES_CHUNK', 'MAX_LAYOUT_TYPES', 'MODULE_KEY_CHUNK', 'SDK_GLOBALS_CHUNK',
+    'SDK_GLOBAL_NAMES', 'SDK_GLOBALS_PATH', 'SDK_PAGE_CHUNK', 'SDK_TICK_CHUNK', 'VTABLE_LABELS_CHUNK', 'dump_sdk', 'export_labels', 'export_layout', 'merge_labels',
     'sdk_path',
 ]

@@ -1,6 +1,6 @@
 """Tests for the SDK dump (export.dump_sdk, the sdk_dump tool and sdk-dump verb): its rows against
 export_layout's, the per-build file, the merge on a re-run, one file per state, the atomic publish, the
-missing game-thread tick, and the IDA layout reader opening the file."""
+missing game-thread tick, the globals row, and the IDA layout reader opening the file."""
 import asyncio
 import json
 import os
@@ -71,8 +71,17 @@ def _world():
     return types, enums
 
 
-def _serve(fake, types, enums, *, per_page=2, unreadable=(), reverse=False):
-    """The fake agent answers the dump: the build key, a tick, then pages of per_page owners."""
+def _globals(world=0x5a0008):
+    """What the walker gives for the four globals: all found in the image, GWorld at `world`."""
+    return {'module': 'Game.exe',
+            'GObjects': {'status': 'found', 'rva': 0x5b1010, 'what': 'FChunkedFixedUObjectArray', 'how': 'table'},
+            'GNames': {'status': 'found', 'rva': 0x5c0000, 'what': 'FNamePool', 'how': 'pool'},
+            'GWorld': {'status': 'found', 'rva': world, 'what': 'UWorld*', 'how': 'search'},
+            'GEngine': {'status': 'found', 'rva': 0x5a0010, 'what': 'UEngine*', 'how': 'search'}}
+
+
+def _serve(fake, types, enums, *, per_page=2, unreadable=(), reverse=False, found_globals=None):
+    """The fake agent answers the dump: the build key, a tick, pages of per_page owners, then the globals."""
     owners = [('type', t) for t in types] + [('enum', e) for e in enums]
     if reverse:
         owners.reverse()
@@ -94,9 +103,13 @@ def _serve(fake, types, enums, *, per_page=2, unreadable=(), reverse=False):
             out['after'] = after + per_page
         return out
 
+    async def globals_(request, conn):
+        return found_globals if found_globals is not None else _globals()
+
     fake.on(export.MODULE_KEY_CHUNK, key)
     fake.on(export.SDK_TICK_CHUNK, tick)
     fake.on(export.SDK_PAGE_CHUNK, page)
+    fake.on(export.SDK_GLOBALS_CHUNK, globals_)
     return pages
 
 
@@ -135,6 +148,18 @@ def test_the_dump_is_export_layouts_rows_plus_path_in_the_builds_file(fake, home
     rows = _rows(path)
     assert all(isinstance(row.get('path'), str) for row in rows)
     by_path = {row['path']: row for row in rows}
+    # The globals row comes first: RVAs as hex text, keyed to the build as label rows are.
+    assert rows[0] == {'kind': 'globals', 'path': '/globals', 'module': 'Game.exe', 'module_size': 0x10000,
+                       'timestamp': 42,
+                       'GObjects': {'status': 'found', 'rva': '0x5b1010', 'what': 'FChunkedFixedUObjectArray',
+                                    'how': 'table'},
+                       'GNames': {'status': 'found', 'rva': '0x5c0000', 'what': 'FNamePool', 'how': 'pool'},
+                       'GWorld': {'status': 'found', 'rva': '0x5a0008', 'what': 'UWorld*', 'how': 'search'},
+                       'GEngine': {'status': 'found', 'rva': '0x5a0010', 'what': 'UEngine*', 'how': 'search'}}
+    assert summary['globals'] == {'GObjects': '0x5b1010', 'GNames': '0x5c0000', 'GWorld': '0x5a0008',
+                                  'GEngine': '0x5a0010'}
+    assert 'globals_error' not in summary
+    rows = rows[1:]
     assert by_path['/Script/Game.Thing'] == {'kind': 'class', 'name': 'Thing', 'size': '0x70', 'super': 'Base',
                                              'path': '/Script/Game.Thing', 'package': '/Script/Game', 'flags': 1}
     kind = by_path['/Script/Game.Thing:Kind']
@@ -184,6 +209,12 @@ def test_the_dump_is_export_layouts_rows_plus_path_in_the_builds_file(fake, home
     # The IDA layout reader opens the dump as it opens an export_layout file.
     classes, ida_enums, report = rl_ida.layouts(open(path, encoding='utf-8'))
     assert report['lines_skipped'] == []
+    assert report['globals'] == by_path['/globals']   # the globals row is no type and no skipped line
+    named, skipped = rl_ida.global_names(report['globals'], {'module_size': 0x10000, 'timestamp': 42, 'base': 0x140000000})
+    assert named == [(0x1405b1010, 'GObjects'), (0x1405c0000, 'GNames'), (0x1405a0008, 'GWorld'),
+                     (0x1405a0010, 'GEngine')] and skipped == []
+    named, skipped = rl_ida.global_names(report['globals'], {'module_size': 0x10000, 'timestamp': 43, 'base': 0})
+    assert named == [] and len(skipped) == 4                 # another build: names nothing
     assert set(classes) == {'Thing', 'Base', 'Pair', 'Item'} and set(ida_enums) == {'EMode', 'ERole'}
     assert classes['Thing']['fields'][0]['path'] == '/Script/Game.Thing:Speed'   # extra keys pass through
     text, decl = rl_ida.declarations(classes, ida_enums)
@@ -211,7 +242,7 @@ def test_a_rerun_merges_keeping_unseen_replacing_seen_and_adding_new(fake, home)
     assert second['added'] == 2                   # BP_Extra_C and its field
     assert second['kept'] == 3                    # Base, its field, EMode
     assert second['removed'] == 1                 # Thing:Slots, gone from a type seen again
-    assert second['replaced'] == len(before) - 3 - 1
+    assert second['replaced'] == len(before) - 1 - 3 - 1   # less the globals row, kept, removed
     assert set(after) == (set(before) - {'/Script/Game.Thing:Slots'}) | {'/Game/Mods/BP_Extra.BP_Extra_C',
                                                                          '/Game/Mods/BP_Extra.BP_Extra_C:Ammo'}
     assert after['/Script/Game.Thing:Speed']['offset'] == '0x3c'
@@ -328,3 +359,64 @@ def test_the_cli_verb_and_the_mcp_tool(fake, home, capsys):
     value = result_of(done.content[0].text)
     assert value['replaced'] == 19 and value['added'] == 0 and value['kept'] == 0
     assert bad.is_error and 'unknown argument' in error_of(bad.content[0].text)['message']
+
+
+def test_the_globals_row_is_replaced_whole_by_a_rerun_and_kept_when_the_call_fails(fake, home):
+    types, enums = _world()
+    _serve(fake, types, enums)
+    path = _dump(fake)['path']
+    _serve(fake, types, enums, found_globals=_globals(world=0x5a0020))
+    second = _dump(fake)
+    rows = _rows(path)
+    assert [row['kind'] for row in rows].count('globals') == 1
+    assert rows[0]['GWorld']['rva'] == '0x5a0020' and second['globals']['GWorld'] == '0x5a0020'
+    assert second['replaced'] == 19 and second['added'] == 0   # type rows only: the globals row is apart
+
+    # A failed globals call keeps the pages' work and the old row; the result says why.
+    async def broken(request, conn):
+        return Error('runtime', 'mem.search: boom')
+    fake.on(export.SDK_GLOBALS_CHUNK, broken)
+    third = _dump(fake)
+    assert third['types'] == 4 and third['globals']['GWorld'] == '0x5a0020'
+    assert third['globals_error'] == 'runtime: mem.search: boom; the file keeps its old globals row'
+    assert _rows(path)[0] == rows[0]
+
+    # A deadline kill is read again, as a page is.
+    kills = [2]
+
+    async def stalls(request, conn):
+        if kills[0]:
+            kills[0] -= 1
+            return Error('limit', 'deadline (4000 us)')
+        return _globals(world=0x5a0030)
+    fake.on(export.SDK_GLOBALS_CHUNK, stalls)
+    fourth = _dump(fake)
+    assert fourth['retried'] == 2 and fourth['globals']['GWorld'] == '0x5a0030'
+
+
+def test_ambiguous_not_found_unavailable_and_another_module_shapes(fake, home):
+    types, enums = _world()
+    walker = {
+        'GObjects': {'status': 'found', 'rva': 0x1010, 'module': 'Core.dll', 'what': 'w', 'how': 'h'},
+        'GNames': {'status': 'outside', 'addr': 0x7ff000001000, 'what': 'w', 'how': 'h; in no loaded module'},
+        'GWorld': {'status': 'ambiguous', 'count': 9, 'more': True, 'candidates': [0x5a0008, 0x5a0010],
+                   'what': 'w', 'how': 'h'},
+        # GEngine missing: the walker gave nothing
+    }
+    _serve(fake, types, enums, found_globals=walker)
+    summary = _dump(fake)
+    row = _rows(summary['path'])[0]
+    assert row['GObjects'] == {'status': 'found', 'rva': '0x1010', 'module': 'Core.dll', 'what': 'w', 'how': 'h'}
+    assert row['GNames'] == {'status': 'outside', 'addr': '0x7ff000001000', 'what': 'w', 'how': 'h; in no loaded module'}
+    assert row['GWorld'] == {'status': 'ambiguous', 'count': 9, 'more': True, 'candidates': ['0x5a0008', '0x5a0010'],
+                             'what': 'w', 'how': 'h'}
+    assert row['GEngine'] == {'status': 'unavailable', 'how': 'the walker gave nothing'}
+    assert summary['globals'] == {'GObjects': 'Core.dll+0x1010', 'GNames': 'outside', 'GWorld': 'ambiguous (9 slots)',
+                                  'GEngine': 'unavailable'}
+
+    _serve(fake, types, enums, found_globals=dict(walker, GWorld={'status': 'not_found', 'what': 'w', 'how': 'h'}))
+    row = _rows(_dump(fake)['path'])[0]
+    assert row['GWorld'] == {'status': 'not_found', 'what': 'w', 'how': 'h'}
+    named, skipped = rl_ida.global_names(row, {'module_size': 0x10000, 'timestamp': 42, 'base': 0x140000000})
+    assert named == [] and skipped == ['GObjects: in Core.dll, not this image', 'GNames: outside',
+                                       'GWorld: not_found', 'GEngine: unavailable']
