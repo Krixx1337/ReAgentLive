@@ -11,7 +11,9 @@ again, so no call reaches the cap.
 
 - **Strikes:** an error or an overrun (the VM kills a call past its deadline)
   is a strike: the mod restarts (its text, `on_start()`, a fresh driver call).
-  A `stale_ref` (a map change) restarts it without one. `MAX_STRIKES` turn it
+  A `stale_ref` (a map change) or an `agent` error on a live connection (a
+  stall: no tick for the client's stall time, as on a long loading screen)
+  restarts it without one. `MAX_STRIKES` turn it
   off, its last error kept, after `on_stop()` runs.
 - **Start:** `start` answers after the first lap. A mod that fails before it
   ends is off at once (no restarts): the answer is its error.
@@ -185,7 +187,7 @@ class Mods:
                 gone = self._gone(outcome)
                 if not mod.started.is_set() or gone:
                     return await self._off(mod, cleanup=not gone)
-                if mod.last_error['kind'] != 'stale_ref':
+                if mod.last_error['kind'] not in ('stale_ref', 'agent'):   # not the mod's fault
                     mod.strikes += 1
                 if mod.strikes >= MAX_STRIKES:
                     return await self._off(mod, cleanup=True)

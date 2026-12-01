@@ -14,8 +14,8 @@ It writes, so the approval rule for `lua_write` applies (SKILL.md, Rules).
   (`rl.budget_us()`) is at least 500 us, else the tick is skipped; keep it
   to a few reads and one or two engine calls, and never `rl.yield()` in it.
   An error or a deadline overrun is a strike and restarts the mod (its
-  text and `on_start()` again); a `stale_ref` (a map change) restarts it
-  free; 3 strikes turn it off with `on_stop()`. A start that fails is off
+  text and `on_start()` again); a `stale_ref` (a map change) or a stall
+  (no tick for 30 s) restarts it free; 3 strikes turn it off with `on_stop()`. A start that fails is off
   at once. Find objects again each tick, or when nil: a missing pawn is
   normal while a map loads.
 - **Lifetime:** the loop lives in the MCP server: mods end when it exits or

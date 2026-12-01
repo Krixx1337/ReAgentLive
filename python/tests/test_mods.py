@@ -156,17 +156,22 @@ def test_errors_and_overruns_are_strikes_and_three_turn_the_mod_off(fake):
     assert len(requests_for(fake, STOP_CHUNK)) == 1   # an off mod is only forgotten
 
 
-def test_a_stale_ref_restarts_without_a_strike(fake):
-    calls = driver(fake, lambda n, request: Error('stale_ref', 'the object is gone') if 2 <= n <= 6 else None)
+def test_a_stale_ref_or_a_stall_restarts_without_a_strike(fake):
+    def script(n, request):
+        if 2 <= n <= 6:
+            return Error('stale_ref', 'the object is gone')   # a map change
+        if n == 7:
+            return Error('agent', 'stalled: no tick for 30.0 s')   # a long loading screen; the connection lives
+    calls = driver(fake, script)
 
     async def body(mcp, tools):
         await mcp.call_tool('mod_start', {'name': 'm', 'chunk': MOD})
-        await until(lambda: len(calls) >= 8)
+        await until(lambda: len(calls) >= 9)
         return doc(await mcp.call_tool('mod_list', {}))['mods'][0]
     row = run_mods(fake, body)
-    assert row['state'] == 'running' and row['strikes'] == 0 and row['restarts'] == 5
-    assert row['last_error']['kind'] == 'stale_ref'
-    assert all(calls[n].args[0] is True for n in range(2, 7))   # each restart runs on_start again
+    assert row['state'] == 'running' and row['strikes'] == 0 and row['restarts'] == 6
+    assert row['last_error']['kind'] == 'agent'
+    assert all(calls[n].args[0] is True for n in range(2, 8))   # each restart runs on_start again
     assert not requests_for(fake, STOP_CHUNK)
 
 
@@ -176,12 +181,12 @@ def test_laps_end_before_the_call_cap_and_the_driver_is_run_again(fake):
     async def body(mcp, tools):
         await mcp.call_tool('mod_start', {'name': 'm', 'chunk': MOD})
         await asyncio.sleep(1.2)   # three caps
-        return doc(await mcp.call_tool('mod_list', {}))['mods'][0], list(fake.cancels)
-    row, cancels = run_mods(fake, body, cap=0.4, lap=10.0)
-    assert len(calls) >= 4
+        return doc(await mcp.call_tool('mod_list', {}))['mods'][0], tools.mods.mods['m'].laps, list(fake.cancels)
+    row, laps, cancels = run_mods(fake, body, cap=0.4, lap=10.0)
+    assert laps >= 3 and len(calls) >= laps
     assert all(call.args[2] <= 200000 for call in calls)   # every lap under half the cap
     assert row['state'] == 'running' and row['strikes'] == 0 and 'last_error' not in row
-    assert row['ticks'] >= 3 * (len(calls) - 1)
+    assert row['ticks'] == 3 * laps and row['skipped'] == laps   # counted per finished lap
     assert not cancels   # no lap reached the cap
 
 
