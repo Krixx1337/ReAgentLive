@@ -74,10 +74,14 @@
   path) gives its flags, exec RVA and params, out and return marked.
 - **Which virtuals a class overrides:** `unreal.overrides(class)` compares
   its default object's virtual table with its super class's and gives the
-  differing slots with both RVAs (`disasm` each). A Blueprint class shares
-  its native parent's table: ask about that one. With no RTTI the table's
-  end is a guess (a `note` says so): slots past the class's last virtual
-  belong to the next table; bound them with `n`.
+  differing slots with both RVAs (`disasm` each), 64 at most (`more`:
+  the slot to pass as `first`; `differ` counts them all). A Blueprint
+  class shares its native parent's table: ask about that one. With no
+  RTTI each table ends at the next table some default object holds
+  (`stop: "next_table"`, trustworthy) or at its first entry that is no
+  code (`"not_code"`, a guess: a `note` says so, and rows past the real
+  end belong to the next table); bound it with `n`. A class's table is
+  never shorter than its super's: a `note` flags one that reads so.
 
 ## Proxies
 
@@ -147,9 +151,9 @@ bool's value says nothing): find the code that reads it.
 **A public counterpart:** many scrambled classes are a known public system
 (an engine plugin, a sample project, a widely used framework) under
 renamed fields. When the class, its module (`path`), super class,
-readable function names or asset names match one, fetch that class's
-public header (a code search such as the grep MCP's `searchGitHub`, or the
-web) and pair fields in declaration order: reflection keeps the
+readable function names or asset names match one and you have that
+class's public header (the user's engine source, a sample project they
+have, its documentation), pair fields in declaration order: reflection keeps the
 `UPROPERTY` order, so the k-th reflected field is the k-th declared one.
 Check each pair's type, held class or struct and size, and that offsets
 step as the header's members would; a mismatch, an extra field (the game

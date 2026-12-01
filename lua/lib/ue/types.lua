@@ -20,10 +20,11 @@
 --   interfaces, each {name, owner, fn, flags}; unreal.enum(x): every {name, value} of an enum (by exact
 --   name, the first object of that name that is an enum, or any ref), in
 --   order;
---   unreal.overrides(x [, {n, offset}]): the virtual-table slots where a
---   class's default object differs from its super class's: {class, super,
---   table_addr, super_table_addr, slots, super_slots, stop, note?, rows =
---   {{slot, rva, super_rva, module?, super_module?, name?}}}.
+--   unreal.overrides(x [, {n, offset, first, max}]): the virtual-table slots
+--   where a class's default object differs from its super class's: {class,
+--   super, table_addr, super_table_addr, slots, stop, super_slots,
+--   super_stop, differ, more?, note?, rows = {{slot, rva, super_rva,
+--   module?, super_module?, name?}}}.
 -- needs: ue
 if not ue then return end
 local U = unreal or {}
@@ -35,7 +36,7 @@ check.namespace(U, 'unreal')
 
 local ue, rl = ue, rl
 local type, ipairs, error, pcall, tostring, getmetatable = type, ipairs, error, pcall, tostring, getmetatable
-local mtype = math.type
+local mtype, mmin = math.type, math.min
 local sformat, slower, sfind = string.format, string.lower, string.find
 local tconcat, tinsert = table.concat, table.insert
 
@@ -317,15 +318,21 @@ function U.enum(x)
   return ue.enum(U.ref(x))
 end
 
--- unreal.overrides(x [, {n, offset}]): x's class (x a class or an object)
--- against its super class, by their default objects' virtual tables (the
--- table at offset, 0; n slots at most, 1024, up to 4096): each table ends at its first
--- entry that is no code. Rows are the slots that differ: {slot, rva,
--- super_rva, module?, super_module? (when not the process image), name? (the
--- ProcessEvent slot)}; a slot past the super's last is added (super_rva nil).
--- note: both share one table (a Blueprint class), or no RTTI locator marks
--- the table's start, so its end may run on into the next table.
-local OverrideOptions = {'n', 'offset'}
+-- unreal.overrides(x [, {n, offset, first, max}]): x's class (x a class or
+-- an object) against its super class, by their default objects' virtual
+-- tables (the table at offset, 0). Each table ends where the walk meets
+-- another table (one some default object holds: its own or a native
+-- part's, stop 'next_table'), an entry that is no code ('not_code'), an
+-- unreadable one or n slots (1024, up to 4096: 'cap'). Rows are the slots
+-- that differ, from slot first (0), at most max (64; more: the slot to pass
+-- as first): {slot, rva, super_rva, module?, super_module? (when not the
+-- process image), name? (the ProcessEvent slot)}; a slot past the super's
+-- last is added (super_rva nil). differ counts them all. note: both share
+-- one table (a Blueprint class), the end is a guess, or the class's table is
+-- shorter than its super's.
+local OverrideOptions = {'n', 'offset', 'first', 'max'}
+P.MaxDefaultBytes = 4096
+local TableBatch = 1024
 local function default_table(class, what, offset)
   local info = ue.info(class)
   local cdo = mem.ptr(info.address + ue.layout().reflection.default_object)
@@ -333,6 +340,51 @@ local function default_table(class, what, offset)
   local t = native.vtable(cdo, {n = 1, offset = offset})
   if t.error then error(sformat('unreal.overrides: %s Default__%s: %s', what, info.name, t.error), 3) end
   return t.table_addr, info.name
+end
+-- The addresses in module m's read-only data that default objects hold
+-- (their tables: the class's own and its native parts', within the object's
+-- size, MaxDefaultBytes at most): with no run-time type information the next
+-- table starts at one of these. Built by one walk of the object table, kept
+-- for the session per module.
+local function table_starts(m)
+  local kept = P.table_starts
+  if kept and kept.base == m.base then return kept.set end
+  local data = {}
+  for _, s in ipairs(mem.sections(m.base).sections) do
+    if not s.executable and not s.writable then data[#data + 1] = s end
+  end
+  local layout = ue.layout()
+  local class_at, size_at = layout.object.class, layout.reflection.struct_size
+  local set, sunpack = {}, string.unpack
+  P.enter(P.Margin)
+  P.wait_game()
+  local first, count = 0, ue.count()
+  while first < count do
+    local _, _, _, _, fl, at = ue.objects(first, TableBatch)
+    for i = 1, #at do
+      local cdo = at[i]
+      if cdo ~= 0 and (fl[i] & 0x10) ~= 0 then  -- RF_ClassDefaultObject
+        local class = mem.readable(cdo + class_at, 8) and mem.ptr(cdo + class_at)
+        local size = class and mem.readable(class + size_at, 4) and mem.i32(class + size_at) or 0
+        size = mmin(size, P.MaxDefaultBytes)
+        size = size - size % 8
+        if size >= 8 and mem.readable(cdo, size) then
+          local bytes = mem.read(cdo, size)
+          for j = 1, size, 8 do
+            local v = sunpack('<I8', bytes, j)
+            for _, s in ipairs(data) do
+              if v >= s.addr and v - s.addr < s.size then set[v] = true break end
+            end
+          end
+        end
+        P.breathe()
+      end
+    end
+    first = first + TableBatch
+    P.breathe()
+  end
+  P.table_starts = {base = m.base, set = set}
+  return set
 end
 -- Entry slot of the table at t: {addr, rva, name (its module)}, or nil and why past its end (no
 -- code, unreadable). seen keeps the modules met so far with their code sections.
@@ -344,13 +396,13 @@ local function entry(t, slot, seen)
     for _, s in ipairs(m.code) do
       if v >= s.addr and v - s.addr < s.size then return {addr = v, rva = v - m.base, name = m.name} end
     end
-    return nil, 'not code'
+    return nil, 'not_code'
   end
   for _, m in ipairs(seen) do
     if v >= m.base and v - m.base < m.size then return placed(m) end
   end
   local hit = native.module(v)
-  if not hit then return nil, 'not code' end
+  if not hit then return nil, 'not_code' end
   local sections = mem.sections(hit.base)
   local m = {base = hit.base, size = sections.size, name = hit.name, code = {}}
   for _, s in ipairs(sections.sections) do
@@ -358,6 +410,21 @@ local function entry(t, slot, seen)
   end
   seen[#seen + 1] = m
   return placed(m)
+end
+-- How many slots the table at t has (at most n) and why it ends there.
+local function table_length(t, n, starts, seen)
+  for slot = 0, n - 1 do
+    if slot > 0 and starts[t + slot * 8] then return slot, 'next_table' end
+    local e, why = entry(t, slot, seen)
+    if not e then return slot, why end
+    if (slot & 63) == 63 then P.breathe() end
+  end
+  return n, 'cap'
+end
+local function count_option(v, lo, hi, name)
+  if v ~= nil and (mtype(v) ~= 'integer' or v < lo or v > hi) then
+    error(sformat('unreal.overrides: %s is %d to %d', name, lo, hi), 3)
+  end
 end
 function U.overrides(x, opts)
   check.options(opts, OverrideOptions, 'unreal.overrides')
@@ -369,8 +436,10 @@ function U.overrides(x, opts)
   end
   local up = ue.super(class)
   if not up then error(sformat('unreal.overrides: %s has no super class', ue.info(class).name), 2) end
-  local n, offset = opts.n or 1024, opts.offset or 0
-  if mtype(n) ~= 'integer' or n < 1 or n > 4096 then error('unreal.overrides: n is 1 to 4096', 2) end
+  count_option(opts.n, 1, 4096, 'n')
+  count_option(opts.first, 0, 4095, 'first')
+  count_option(opts.max, 1, 4096, 'max')
+  local n, offset, first, max = opts.n or 1024, opts.offset or 0, opts.first or 0, opts.max or 64
   if mtype(offset) ~= 'integer' or offset < 0 or offset % 8 ~= 0 then
     error('unreal.overrides: offset is a part\'s offset in the object, a multiple of 8', 2)
   end
@@ -381,29 +450,39 @@ function U.overrides(x, opts)
     out.note = 'the same table: a Blueprint class keeps its native parent\'s; compare that one with its super'
     return out
   end
+  local seen = {}
+  local starts = table_starts(native.module(mine))
+  out.slots, out.stop = table_length(mine, n, starts, seen)
+  out.super_slots, out.super_stop = table_length(theirs, n, starts, seen)
   local image = mem.modules()[1].name
   local pe = ue.layout().reflection.process_event_slot
-  local super_end, seen = nil, {}
-  out.stop, out.slots = 'count', 0
-  for slot = 0, n - 1 do
+  out.differ = 0
+  for slot = 0, out.slots - 1 do
     local e, why = entry(mine, slot, seen)
-    if not e then out.stop = why break end
-    local s = not super_end and entry(theirs, slot, seen)
-    if not s then super_end = super_end or slot end
+    if not e then out.slots, out.stop = slot, why break end  -- changed since it was measured
+    local s = slot < out.super_slots and entry(theirs, slot, seen) or nil
     if not s or s.addr ~= e.addr then
-      local row = {slot = slot, rva = e.rva, super_rva = s and s.rva or nil}
-      if e.name ~= image then row.module = e.name end
-      if s and s.name ~= image then row.super_module = s.name end
-      if slot == pe then row.name = 'ProcessEvent' end
-      out.rows[#out.rows + 1] = row
+      out.differ = out.differ + 1
+      if slot >= first then
+        if #out.rows >= max then
+          out.more = out.more or slot
+        else
+          local row = {slot = slot, rva = e.rva, super_rva = s and s.rva or nil}
+          if e.name ~= image then row.module = e.name end
+          if s and s.name ~= image then row.super_module = s.name end
+          if slot == pe then row.name = 'ProcessEvent' end
+          out.rows[#out.rows + 1] = row
+        end
+      end
     end
-    out.slots = slot + 1
     if (slot & 63) == 63 then P.breathe() end
   end
-  out.super_slots = super_end or out.slots
-  if not native.rtti(mine) then
-    out.note = 'no run-time type information before the table: its end is where entries stop being code, '
-      .. 'which may run on into the next table (rows past its real end belong to that one): bound it with n'
+  local guess = out.stop ~= 'next_table' and not native.rtti(mine)
+  if out.slots < out.super_slots then
+    out.note = 'the class\'s table ends before its super class\'s: one of the two ends is wrong; bound them with n'
+  elseif guess then
+    out.note = sformat('no run-time type information and no next table found: the end (%s) may run on into '
+      .. 'the next table (rows past its real end belong to that one): bound it with n', out.stop)
   end
   return out
 end
