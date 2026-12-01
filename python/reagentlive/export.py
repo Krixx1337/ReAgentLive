@@ -11,15 +11,21 @@
   JSONL format `reagentlive_ida.layout_types.layouts` reads, optionally following super chains
   and referenced types up to `closure` steps (capped at `MAX_LAYOUT_TYPES`), and replaces
   `path` atomically.
+- `dump_sdk(client, *, timeout=120.0)`: walks every loaded class, script struct and enum (each owner's own
+  fields) into `<home>/sdk/<build key>.jsonl`: `export_layout`'s rows plus `path` (and `package`, `flags`,
+  `array_dim`), merged with the rows already there, published with one atomic replace.
 """
 from __future__ import annotations
 
 import json
 import os
 import tempfile
+import time
 from collections import deque
 
 from .client.connection import CallFailed
+from .client.snapshot import build_key
+from .paths import under
 
 LABEL_KINDS = frozenset({'exec', 'vtable'})
 LABEL_RANK = {'user': 0, 'global': 1, 'exec': 2, 'interface': 3}
@@ -29,6 +35,10 @@ LAYOUT_BATCH = 32
 EXPORT_MAX_BYTES = 16 << 20
 DEFAULT_LABELS_TIMEOUT = 300.0
 DEFAULT_LAYOUT_TIMEOUT = 180.0
+DEFAULT_SDK_TIMEOUT = 120.0   # seconds per page
+SDK_PAGE_ROWS = 4000          # rows (owners, fields, enums) a page holds, whole owners only
+SDK_TICK_WAIT = 10.0          # how long the dump waits for a game-thread tick
+SDK_UNREADABLE_SHOWN = 20     # unreadable owners named in the result (all are counted)
 
 MODULE_KEY_CHUNK = """local m = ...
 local mods = mem.modules()
@@ -118,15 +128,6 @@ return out"""
 
 LAYOUT_TYPES_CHUNK = """local names, check_enum = ...
 local P = unreal._
-local function pack_part(p)
-  if not p then return nil end
-  local out = {type = p.type, size = p.elem_size or p.size or 0}
-  if p.struct then out.struct = ue.info(p.struct).name end
-  if p.enum then out.enum = ue.info(p.enum).name end
-  local cls = p.meta_class or p.class
-  if cls then out.class = ue.info(cls).name end
-  return out
-end
 local out = {}
 P.enter(P.Margin)
 P.wait_game()
@@ -140,20 +141,7 @@ for i = 1, #names do
     local props = ue.props(ref)
     local fields = {}
     for j = 1, #props do
-      local p = props[j]
-      local f = {name = p.name, type = p.type, offset = p.offset, size = p.size}
-      if p.mask ~= nil then f.mask = p.mask end
-      if p.struct then f.struct = ue.info(p.struct).name end
-      if p.enum then f.enum = ue.info(p.enum).name end
-      local cls = p.meta_class or p.class
-      if cls then f.class = ue.info(cls).name end
-      if p.inner then f.inner = pack_part(p.inner) end
-      if p.value then f.value = pack_part(p.value) end
-      if p.stride then
-        f.stride = p.stride
-        if p.value_offset ~= nil then f.value_offset = p.value_offset end
-      end
-      fields[j] = f
+      fields[j] = P.layout_field(props[j])
       if (j & 31) == 0 then P.breathe() end
     end
     out[i] = {
@@ -566,8 +554,215 @@ async def export_layout(client, path: str, names, *, closure: int | None = None,
     }
 
 
+SDK_TICK_CHUNK = """if not ue or not unreal or not unreal._ then error('the ue module is not loaded on this agent', 0) end
+unreal._.wait_game()
+return ue.count()"""
+
+SDK_PAGE_CHUNK = """local after, max = ...
+return unreal._.sdk_page(after, max)"""
+
+NO_TICK = ('sdk_dump: no game-thread tick ({why}); reflection reads need one: arm it (game_thread, as the host '
+           'notes allow) or wait for the game to tick, then dump again')
+
+
+def sdk_path(module: str, timestamp: int, size: int) -> str:
+    """Where the SDK dump of one build lives: `<home>/sdk/<build key>.jsonl` (`REAGENTLIVE_HOME` respected)."""
+    return under('sdk', build_key(module, timestamp, size) + '.jsonl')
+
+
+def _dumps(row: dict) -> str:
+    return json.dumps(row, ensure_ascii=False, separators=(',', ':'))
+
+
+def _sdk_type_rows(item: dict) -> tuple[dict, list[dict]]:
+    """A page's type as its layout rows: the type line and its field lines, each with `path`."""
+    path, name = item['path'], item['name']
+    head = {'kind': 'class' if item.get('kind') == 'class' else 'struct', 'name': name,
+            'size': hex(int(item.get('size') or 0))}
+    if isinstance(item.get('super'), str) and item['super']:
+        head['super'] = item['super']
+    head.update(path=path, package=item.get('package'), flags=int(item.get('flags') or 0))
+    fields = []
+    for prop in item.get('fields') or []:
+        line = _layout_field_line(name, prop, lambda *_: None)
+        line['path'] = f'{path}:{prop["name"]}'
+        line['array_dim'] = int(prop.get('dim') or 1)
+        line['flags'] = int(prop.get('flags') or 0)
+        if prop.get('meta_class'):
+            line['meta_class'] = prop['meta_class']
+        if prop.get('underlying'):
+            line['underlying'] = prop['underlying']
+        fields.append(line)
+    return head, fields
+
+
+def _sdk_enum_row(item: dict) -> dict:
+    return {'kind': 'enum', 'name': item['name'],
+            'values': [[str(entry['name']), int(entry['value'])] for entry in item.get('entries') or []],
+            'path': item['path'], 'package': item.get('package'), 'flags': int(item.get('flags') or 0)}
+
+
+def _field_order(row: dict):
+    offset = row.get('offset', 0)
+    return (int(offset, 0) if isinstance(offset, str) else int(offset), int(row.get('bool_mask') or 0),
+            str(row.get('field', '')), str(row.get('path', '')))
+
+
+def _read_sdk(path: str) -> tuple[dict, dict, dict, int]:
+    """An SDK file's rows: types by path, their fields by owner path, enums by path, and the count of lines
+    dropped (unparsable, or without a path)."""
+    types, fields, enums, dropped = {}, {}, {}, 0
+    try:
+        with open(path, encoding='utf-8') as handle:
+            lines = handle.read().splitlines()
+    except FileNotFoundError:
+        return types, fields, enums, 0
+    except OSError as error:
+        raise CallFailed('runtime', f'sdk_dump: cannot read {path}: {error}') from error
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            dropped += 1
+            continue
+        if not isinstance(row, dict) or not isinstance(row.get('path'), str) or not row['path']:
+            dropped += 1
+            continue
+        kind = row.get('kind')
+        if kind in ('class', 'struct'):
+            types[row['path']] = row
+        elif kind == 'enum':
+            enums[row['path']] = row
+        elif kind == 'field' and ':' in row['path']:
+            fields.setdefault(row['path'].rpartition(':')[0], {})[row['path']] = row
+        else:
+            dropped += 1
+    return types, fields, enums, dropped
+
+
+def _enum_sizes(fields: dict, enums: dict):
+    """Each enum's size and underlying type from the first field (in file order) holding it, by short name,
+    as export_layout sizes its enums; an enum no field holds has neither."""
+    found: dict[str, tuple[int, str | None]] = {}
+    for owner in sorted(fields):
+        for row in sorted(fields[owner].values(), key=_field_order):
+            dim = max(int(row.get('array_dim') or 1), 1)
+            parts = [(row, int(row.get('size') or 0) // dim)]
+            parts += [(row[key], int(row[key].get('size') or 0)) for key in ('element', 'key', 'value')
+                      if isinstance(row.get(key), dict)]
+            for part, size in parts:
+                name = part.get('enum')
+                if not name or name in found or not _is_enum_prop(part.get('type', '')):
+                    continue
+                if part['type'] == 'ByteProperty':
+                    found[name] = (1, 'ByteProperty')
+                elif size:
+                    found[name] = (size, part.get('underlying'))
+    for row in enums.values():
+        row.pop('size', None)
+        row.pop('underlying', None)
+        hit = found.get(row['name'])
+        if hit:
+            row['size'] = hit[0]
+            if hit[1]:
+                row['underlying'] = hit[1]
+
+
+def _no_tick(probe, waited: float):
+    """The probe's failure as the dump's error: a clear one when no game-thread tick runs."""
+    error = probe.envelope.get('error') or {}
+    message = error.get('message', '')
+    if 'no engine tick has run yet' in message:
+        return CallFailed('unavailable', NO_TICK.format(why='none has run yet'))
+    if error.get('kind') == 'limit' and message.startswith('timeout'):
+        return CallFailed('unavailable', NO_TICK.format(why=f'none within {waited:g} s'))
+    return CallFailed(error.get('kind', 'agent'), message)
+
+
+async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: int = SDK_PAGE_ROWS) -> dict:
+    """Walks every loaded class, script struct and enum into this build's SDK file (`sdk_path`), merged with
+    the rows already there: a type or enum seen again replaces its rows (a type's fields with it), one not
+    seen is kept, a new one is added. Rows are sorted by path (fields by offset): one state, one file."""
+    started = time.monotonic()
+    key = _check_outcome(await client.run(chunk=MODULE_KEY_CHUNK, args=[None], timeout=min(timeout, 30.0)))
+    module, size, timestamp = key['module'], int(key['size']), int(key['timestamp'])
+    path = sdk_path(module, timestamp, size)
+
+    waited = min(timeout, SDK_TICK_WAIT)
+    probe = await client.run(chunk=SDK_TICK_CHUNK, timeout=waited)
+    if not probe.ok:
+        raise _no_tick(probe, waited)
+
+    new_types: dict[str, tuple[dict, list[dict]]] = {}
+    new_enums: dict[str, dict] = {}
+    unreadable: set[str] = set()
+    after, pages = 0, 0
+    while after is not None:
+        page = _check_outcome(await client.run(chunk=SDK_PAGE_CHUNK, args=[after, page_rows], timeout=timeout,
+                                               max_bytes=EXPORT_MAX_BYTES)) or {}
+        pages += 1
+        for item in page.get('types') or []:
+            new_types[item['path']] = _sdk_type_rows(item)
+        for item in page.get('enums') or []:
+            new_enums[item['path']] = _sdk_enum_row(item)
+        unreadable.update(page.get('unreadable') or [])
+        nxt = page.get('after')
+        if nxt is not None and (isinstance(nxt, bool) or not isinstance(nxt, int) or nxt <= after):
+            raise CallFailed('runtime', f'sdk_dump: a page went back to slot {nxt!r} from {after}')
+        after = nxt
+    unreadable -= set(new_types) | set(new_enums)   # read on another page (a slot reused between pages)
+
+    types, fields, enums, dropped = _read_sdk(path)
+    old_paths = set(types) | set(enums) | {p for rows in fields.values() for p in rows}
+    new_paths = set(new_types) | set(new_enums) | {row['path'] for _, rows in new_types.values() for row in rows}
+    for type_path, (head, rows) in new_types.items():
+        types[type_path] = head
+        fields[type_path] = {row['path']: row for row in rows}
+    enums.update(new_enums)
+    _enum_sizes(fields, enums)
+
+    lines = []
+    for type_path in sorted(types):
+        lines.append(_dumps(types[type_path]))
+        lines.extend(_dumps(row) for row in sorted(fields.get(type_path, {}).values(), key=_field_order))
+    for owner in sorted(set(fields) - set(types)):   # fields with no type line (an edited file): kept
+        lines.extend(_dumps(row) for row in sorted(fields[owner].values(), key=_field_order))
+    lines.extend(_dumps(enums[enum_path]) for enum_path in sorted(enums))
+    final_paths = set(types) | set(enums) | {p for rows in fields.values() for p in rows}
+
+    try:
+        _write_atomic(path, ('\n'.join(lines) + '\n') if lines else '')
+    except OSError as error:
+        raise CallFailed('runtime', f'sdk_dump: cannot write {path}: {error}') from error
+
+    result = {
+        'path': path,
+        'module': module,
+        'types': len(types),
+        'fields': sum(len(rows) for rows in fields.values()),
+        'enums': len(enums),
+        'added': len(new_paths - old_paths),
+        'replaced': len(new_paths & old_paths),
+        'kept': len((old_paths - new_paths) & final_paths),
+        'unreadable': len(unreadable),
+        'pages': pages,
+        'elapsed_s': round(time.monotonic() - started, 2),
+    }
+    removed = len(old_paths - final_paths)
+    if removed:
+        result['removed'] = removed   # fields a type seen again no longer declares
+    if dropped:
+        result['dropped_lines'] = dropped
+    if unreadable:
+        result['unreadable_owners'] = sorted(unreadable)[:SDK_UNREADABLE_SHOWN]
+    return result
+
+
 __all__ = [
-    'DEFAULT_LABELS_TIMEOUT', 'DEFAULT_LAYOUT_TIMEOUT', 'EXEC_LABELS_CHUNK', 'LABEL_KINDS',
-    'LAYOUT_ENUMS_CHUNK', 'LAYOUT_TYPES_CHUNK', 'MAX_LAYOUT_TYPES', 'MODULE_KEY_CHUNK',
-    'VTABLE_LABELS_CHUNK', 'export_labels', 'export_layout', 'merge_labels',
+    'DEFAULT_LABELS_TIMEOUT', 'DEFAULT_LAYOUT_TIMEOUT', 'DEFAULT_SDK_TIMEOUT', 'EXEC_LABELS_CHUNK', 'LABEL_KINDS',
+    'LAYOUT_ENUMS_CHUNK', 'LAYOUT_TYPES_CHUNK', 'MAX_LAYOUT_TYPES', 'MODULE_KEY_CHUNK', 'SDK_PAGE_CHUNK',
+    'SDK_TICK_CHUNK', 'VTABLE_LABELS_CHUNK', 'dump_sdk', 'export_labels', 'export_layout', 'merge_labels',
+    'sdk_path',
 ]

@@ -736,3 +736,124 @@ function U.field_find(args)
   end
   return page(nil)
 end
+
+-- P.layout_field(p): a ue.props descriptor as the layout rows take it
+-- (export_layout, the SDK dump): {name, type, offset, size, dim, flags,
+-- mask?, struct?, enum?, class? (the meta class when there is one),
+-- meta_class?, underlying? (an enum property's integer type), inner?,
+-- value? ({type, size, struct?, enum?, class?}), stride?, value_offset?},
+-- the types it names by short name.
+local function layout_part(q)
+  local out = {type = q.type, size = q.elem_size or q.size or 0}
+  if q.struct then out.struct = ue.info(q.struct).name end
+  if q.enum then out.enum = ue.info(q.enum).name end
+  local c = q.meta_class or q.class
+  if c then out.class = ue.info(c).name end
+  return out
+end
+function P.layout_field(p)
+  local f = {name = p.name, type = p.type, offset = p.offset, size = p.size, dim = p.dim, flags = p.flags}
+  if p.mask ~= nil then f.mask = p.mask end
+  if p.struct then f.struct = ue.info(p.struct).name end
+  if p.enum then f.enum = ue.info(p.enum).name end
+  local c = p.meta_class or p.class
+  if c then f.class = ue.info(c).name end
+  if p.meta_class then f.meta_class = f.class end
+  if p.type == 'EnumProperty' then
+    if p.inner then f.underlying = p.inner.type end
+  else
+    if p.inner then f.inner = layout_part(p.inner) end
+    if p.value then f.value = layout_part(p.value) end
+  end
+  if p.stride then
+    f.stride = p.stride
+    if p.value_offset ~= nil then f.value_offset = p.value_offset end
+  end
+  return f
+end
+
+-- P.sdk_page(after, max): one page of the SDK dump (python export.dump_sdk):
+-- every class, script struct and enum object in table order from slot
+-- after, until max rows (an owner, each of its fields, an enum) are in,
+-- whole owners only. Returns {types = {{path, name, package, kind, super?,
+-- size, flags, fields}}, enums = {{path, name, package, flags, entries}},
+-- unreadable = {paths}, after (the next slot; nil at the end)}. An owner
+-- whose slot holds another object after a yield is left out, as
+-- field_find leaves it.
+function P.sdk_page(after, max)
+  after, max = after or 0, max or 4000
+  if mtype(after) ~= 'integer' or after < 0 then error('sdk_page: after is the slot a page gave', 2) end
+  if mtype(max) ~= 'integer' or max < 1 then error('sdk_page: max is a whole number of at least 1', 2) end
+  local classes, scripts, enums_of, state = {}, {}, {}, {}
+  local types, enums, unreadable, rows = {}, {}, {}, 0
+  -- The object's path (P.path's) and its package (the outermost outer's name).
+  local function where(info)
+    local parts, outer, steps, package = {info.path_name or info.name}, info.outer, 0, nil
+    while outer and steps < P.MaxOuterSteps do
+      local up = ue.info(outer)
+      package = up.path_name or up.name
+      table.insert(parts, 1, package)
+      outer, steps = up.outer, steps + 1
+    end
+    return table.concat(parts, '.'), package
+  end
+  P.enter(P.Margin)
+  P.wait_game()
+  local first, count = after, ue.count()
+  while first < count do
+    local idx, cl, _, _, _, at = ue.objects(first, Batch)
+    for i = 1, #idx do
+      local slot, c = idx[i], cl[i]
+      if rows >= max then
+        return {types = types, enums = enums, unreadable = unreadable, after = slot}
+      end
+      local kind
+      if c >= 0 then
+        if P.class_matches(c, 'class', classes, state) then kind = 'class'
+        elseif P.class_matches(c, 'scriptstruct', scripts, state) then kind = 'struct'
+        elseif P.class_matches(c, 'enum', enums_of, state) then kind = 'enum' end
+      end
+      if kind then
+        local r = ue.ref(slot)
+        local info = r and ue.info(r)
+        if info and info.address == at[i] then
+          local path, package = where(info)
+          if kind == 'enum' then
+            local ok, entries = pcall(ue.enum, r)
+            if ok then
+              enums[#enums + 1] = {path = path, name = info.name, package = package, flags = info.flags, entries = entries}
+              rows = rows + 1
+            else
+              unreadable[#unreadable + 1] = path
+            end
+          else
+            local ok, up, size = pcall(ue.super, r)
+            local okp, props = false, nil
+            if ok then okp, props = pcall(ue.props, r) end
+            local super = ok and okp and up and ue.info(up).name or nil
+            local fields = {}
+            -- A ref a field names can go stale across a yield (the game freed it): that owner is unreadable.
+            local okf = ok and okp and pcall(function()
+              for k = 1, #props do
+                fields[k] = P.layout_field(props[k])
+                if (k & 31) == 0 then P.breathe() end
+              end
+            end)
+            if okf then
+              types[#types + 1] = {path = path, name = info.name, package = package, kind = kind, super = super,
+                                   size = size or 0, flags = info.flags, fields = fields}
+              rows = rows + 1 + #props
+            else
+              unreadable[#unreadable + 1] = path
+            end
+          end
+        end
+        P.breathe()
+      end
+      if (i & 63) == 0 then P.breathe() end
+    end
+    first = first + Batch
+    P.breathe()
+  end
+  return {types = types, enums = enums, unreadable = unreadable}
+end

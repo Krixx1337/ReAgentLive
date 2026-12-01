@@ -94,6 +94,10 @@ EXPORT_TEXT = {
     'export_layout': ('Exports Unreal classes, structs, their own reflected fields (sorted by offset) and enums '
                       'into a layout JSONL file for IDA (import_layouts); closure follows super chains and '
                       'referenced types N steps (capped at 1024 types). Writes only the local file, never the target.'),
+    'sdk_dump': ('Walks every loaded Unreal class, script struct and enum (own fields, enum values) into this '
+                 "build's SDK file (<home>/sdk/<exe>-<timestamp>-<size>.jsonl, the layout rows plus path), merged "
+                 'with the rows already there; needs a game-thread tick. Returns the file, counts and unreadable '
+                 'owners. Writes only the local file, never the target.'),
 }
 
 STATUS_TEXT = ('The live agent: build, generation, tick counter and rate, the last tick\'s kind and age, the '
@@ -218,6 +222,12 @@ def export_schemas() -> dict:
                             'description': 'Follow super chains and field references N steps (0: super chains only).'},
                 **common,
             },
+        }),
+        'sdk_dump': (EXPORT_TEXT['sdk_dump'], {
+            'type': 'object', 'additionalProperties': False,
+            'properties': {'timeout': {'type': 'number', 'exclusiveMinimum': 0,
+                                       'description': 'Seconds per page of the walk (default 120).'},
+                           'max_chars': {'type': 'integer', 'minimum': 0}},
         }),
     }
 
@@ -369,6 +379,8 @@ def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', p
             return result(await tools.export_layout(
                 arguments['file'], arguments['types'], closure=arguments.get('closure'),
                 timeout=arguments.get('timeout'), max_chars=arguments.get('max_chars')))
+        if name_ == 'sdk_dump':
+            return result(await tools.sdk_dump(timeout=arguments.get('timeout'), max_chars=arguments.get('max_chars')))
         if name_ == 'describe':
             return result(await tools.describe(arguments.get('filter'), examples=arguments.get('examples', False),
                                                session=arguments.get('session'),

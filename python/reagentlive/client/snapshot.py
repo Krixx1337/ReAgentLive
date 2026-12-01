@@ -83,7 +83,13 @@ class Snapshot:
     @property
     def key(self) -> str:
         """The build key (no base): what a later per-build index is found by."""
-        return f'{self.module.lower()}-{self.timestamp:08x}-{self.size:x}'
+        return build_key(self.module, self.timestamp, self.size)
+
+
+def build_key(module: str, timestamp: int, size: int) -> str:
+    """A module build's key, `<module>-<timestamp>-<image size>` (no base): the per-build files beside the
+    snapshots (the SDK dump) are named by it."""
+    return f'{module.lower()}-{timestamp:08x}-{size:x}'
 
 
 class CopyFailed(Exception):

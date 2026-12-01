@@ -8,6 +8,7 @@
                                                      sig-bytes, labels-sign, labels-port, labels-check
     python -m reagentlive export-labels --file PATH [--module NAME] [--kinds exec,vtable]
     python -m reagentlive export-layout --file PATH [--closure N] TYPE...
+    python -m reagentlive sdk-dump [--timeout S]   every loaded type into <home>/sdk/<build key>.jsonl (merged)
     python -m reagentlive verb <name> [key=value...]       a --project host verb (verbs/project.py)
     python -m reagentlive mcp [--read-only]
     python -m reagentlive capture [--out DIR] [--sample N]   the ue tests' fixture from a live engine
@@ -135,6 +136,10 @@ def parser() -> argparse.ArgumentParser:
     exp_layout.add_argument('--timeout', type=float, default=None, help='seconds per export batch (default 180)')
     exp_layout.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
     exp_layout.add_argument('types', nargs='+', help='class, struct or enum names to export')
+    sdk = commands.add_parser('sdk-dump', parents=[common],
+                              help="walk every loaded class, struct and enum into this build's SDK file (merged)")
+    sdk.add_argument('--timeout', type=float, default=None, help='seconds per page of the walk (default 120)')
+    sdk.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
     verb = commands.add_parser('verb', parents=[common], help="a --project host verb")
     verb.add_argument('name')
     verb.add_argument('pairs', nargs='*', metavar='key=value', help="the verb's args (as run's: hex, numbers, JSON or text)")
@@ -203,6 +208,8 @@ async def _command(args, tools, client) -> int:
     elif args.command == 'export-layout':
         answer = await tools.export_layout(args.file, args.types, closure=args.closure,
                                            timeout=args.timeout, max_chars=args.max_chars)
+    elif args.command == 'sdk-dump':
+        answer = await tools.sdk_dump(timeout=args.timeout, max_chars=args.max_chars)
     elif args.command == 'run':
         rest = list(args.rest)
         files = list(args.file)

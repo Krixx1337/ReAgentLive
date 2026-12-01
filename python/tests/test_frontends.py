@@ -43,11 +43,11 @@ def test_the_tool_list_and_the_read_only_server(fake):
     typed = {'find', 'get', 'each', 'read', 'script'}
     code = {'disasm', 'xrefs', 'touches', 'disp_scan', 'sig_check', 'sig_bytes', 'labels_sign', 'labels_port',
             'labels_check'}
-    exports = {'export_labels', 'export_layout'}
+    exports = {'export_labels', 'export_layout', 'sdk_dump'}
     assert set(full) == {'lua_read', 'lua_write', 'describe', 'game_thread', 'status'} | typed | code | exports
     assert all(full[name].annotations.read_only_hint for name in typed | code - {'labels_sign', 'labels_port'})
     # Labels, export and game_thread tools stay available in read-only mode (lua_write stays blocked).
-    for non_read_only in ('labels_sign', 'labels_port', 'export_labels', 'export_layout', 'game_thread'):
+    for non_read_only in ('labels_sign', 'labels_port', 'export_labels', 'export_layout', 'sdk_dump', 'game_thread'):
         assert not full[non_read_only].annotations.read_only_hint and not full[non_read_only].annotations.destructive_hint
     assert full['lua_read'].description == CHEAT_SHEET and len(CHEAT_SHEET) < 2500
     assert 'cheat-sheet' in full['lua_write'].description

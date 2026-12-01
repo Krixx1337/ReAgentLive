@@ -356,6 +356,20 @@ class Tools:
         plain = replace(self.options, address_keys=frozenset(), address_suffixes=())
         return self._answer('export_layout', outcome, session=None, kept=False, max_chars=max_chars, options=plain)
 
+    async def sdk_dump(self, *, timeout: float | None = None, max_chars: int | None = None) -> Answer:
+        """Walk every loaded class, struct and enum into this build's SDK file, merged with what it holds."""
+        started = time.monotonic()
+        try:
+            value = await export_module.dump_sdk(
+                self.client, timeout=export_module.DEFAULT_SDK_TIMEOUT if timeout is None else timeout)
+            envelope = {'ok': True, 'value': value}
+        except CallFailed as error:
+            envelope = failed(0, error.kind, error.message)
+        outcome = Outcome(envelope, 0, self.client.connection.generation if self.client.connection else None,
+                          duration_ms=round((time.monotonic() - started) * 1000, 1))
+        plain = replace(self.options, address_keys=frozenset(), address_suffixes=())
+        return self._answer('sdk_dump', outcome, session=None, kept=False, max_chars=max_chars, options=plain)
+
     async def close(self):
         """Ends the code helper, if one started."""
         await self.code.close()
