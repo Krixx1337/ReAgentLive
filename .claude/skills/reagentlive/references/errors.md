@@ -34,6 +34,17 @@ misses; take the suggestion, or `describe` / `unreal.fields` /
   parameter ...`: a field, function or parameter of the live class.
 - `no object named x; did you mean X?`: only names differing in case; else
   it says `unreal.find{name = ...}` searches by part.
+- `unreal.obj: X (Class) has no field or function Y; did you mean Z?`: a
+  proxy's miss (`class X has no function Y` on a statics proxy).
+- `unreal.obj: Fn needs every input; missing A (IntProperty) (its inputs:
+  ...)`: give each by name, the world for a world context; `takes its
+  inputs by name` for `{1, 2}`.
+- `unreal.obj: Location is a frozen copy of a Vector struct`: a read value
+  is a copy; write with `unreal.set` (lua_write). `a proxy reads only`:
+  the same for `p.Field = v`.
+- `limit` `unreal.obj: N us of this tick's budget left`: the chunk spent
+  its tick before the read; `rl.yield()` then read again (values read
+  before may differ), or read less per chunk.
 
 ## Error kinds
 

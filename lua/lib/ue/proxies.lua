@@ -1,0 +1,378 @@
+-- proxies.lua: typed proxies for the ue library (unreal.*).
+-- unreal.obj(x [, how]): a proxy of x (as unreal.ref takes; nil raises with
+--   how): p.Field reads a field, p:Fn{Name = v} calls with every input; one
+--   tick each, never yields; a miss raises with the closest names.
+--
+-- unreal.obj(unreal.pawn()) with no pawn raises naming the step that failed.
+-- A proxy's read or call runs whole on one tick: none starts with less
+-- than P.ProxyMargin of the tick's budget left (it raises limit: rl.yield()
+-- first; what was read before may change then). A gone object raises
+-- stale_ref. The proxy is the same table while one is held.
+-- Values: object fields as proxies (false for none); structs as frozen
+-- copies (assigning raises: unreal.set the whole struct under lua_write);
+-- arrays, sets and maps in unreal.get's shape, frozen, object elements as
+-- proxies; the rest as unreal.get decodes it, frozen. A copy raises on a
+-- member it lacks, but next, from, truncated, addr and error read nil.
+-- p:Fn{Name = value} (p.Fn{...} too): every input by name, none left out (a
+-- world context is never filled in: pass the world); returns the return
+-- value, then {Name = value} of the outputs and in-out inputs when Fn has
+-- any (and _left as unreal.call gives it). A native pure or const function
+-- runs as call_pure; any other needs lua_write. On a class (unreal.statics
+-- gives one) Fn is a static function, run on the default object.
+-- p.Field = v raises: write with unreal.set. unreal.ref(p) gives its ref
+-- for ue.* primitives; tostring(p) is the ref's text; pairs(p) reads every
+-- field; a proxy in a result encodes as its ref.
+-- needs: ue
+if not ue then return end
+local U = unreal or {}
+unreal = U
+local P = U._ or {}
+U._ = P
+local check = check
+check.namespace(U, 'unreal')
+
+local ue, rl = ue, rl
+local type, ipairs, next, error, pcall, tostring, select, setmetatable, getmetatable, rawequal, rawlen =
+  type, ipairs, next, error, pcall, tostring, select, setmetatable, getmetatable, rawequal, rawlen
+local sformat, slower, smatch = string.format, string.lower, string.match
+local tconcat = table.concat
+
+local Native, Pure, Const = 0x400, 0x10000000, 0x40000000
+local ReturnParm = 0x400
+local TypeCacheMax = 256
+P.ProxyMargin = 500  -- us of the tick's budget a proxy read or call needs to start
+
+local Objects = {
+  ObjectProperty = true, ObjectPtrProperty = true, ClassProperty = true, ClassPtrProperty = true,
+  WeakObjectProperty = true, LazyObjectProperty = true, InterfaceProperty = true,
+}
+local Softs = {SoftObjectProperty = true, SoftClassProperty = true}
+
+-- Errors. An op's error goes on as it is, so its kind (stale_ref, fault,
+-- unavailable) survives; the library's own lose their positions and name
+-- the caller's line (level 3: raise, the metamethod, the caller).
+local function bare(text)
+  for _ = 1, 8 do
+    local rest = smatch(text, '^[^\n:]*:%d+: (.*)$')
+    if not rest then break end
+    text = rest
+  end
+  return text
+end
+
+local function raise(err)
+  if type(err) ~= 'string' then error(err, 0) end
+  local text = bare(err)
+  if smatch(text, '^ue[%.:]') or smatch(text, '^mem%.') or smatch(text, '^rl%.') then error(err, 0) end
+  error(text, 3)
+end
+
+local function budget()
+  local left = rl.budget_us()
+  if left < P.ProxyMargin then
+    -- level 3: budget, the metamethod, the caller.
+    rl.limit(sformat("unreal.obj: %d us of this tick's budget left, under the %d us a proxy read or call needs to "
+                     .. 'finish on one tick: rl.yield() first, then read again (values read before it may have changed)',
+                     left, P.ProxyMargin), 3)
+  end
+end
+
+-- Frozen copies: an empty table whose metatable keeps the data (__encode,
+-- so a result holds the data). A text key a copy lacks raises (closest
+-- first), except the optional keys of unreal.get's shapes, which read nil;
+-- every copy raises on assignment.
+local Optional = {next = true, from = true, truncated = true, rows_error = true, container_error = true, addr = true,
+                  error = true}
+
+local function is_wrapped(v)
+  local meta = getmetatable(v)
+  return meta ~= nil and (meta.__proxy or meta.__frozen) ~= nil
+end
+
+local function frozen_index(self, key)
+  local meta = getmetatable(self)
+  local data = meta.__encode
+  local v = data[key]
+  if v ~= nil or type(key) ~= 'string' then return v end
+  local info = meta.__frozen
+  if not info.struct and Optional[key] then return nil end
+  local want, names = slower(key), {}
+  for name, value in next, data do
+    if type(name) == 'string' then
+      if slower(name) == want then return value end
+      names[#names + 1] = name
+    end
+  end
+  error(sformat('unreal.obj: %s (%s) has no member %s%s (members: %s)', info.path,
+                info.struct and ('a ' .. info.struct .. ' struct') or 'a frozen copy', key, check.hint(key, names),
+                #names > 0 and tconcat(names, ', ') or 'none'), 2)
+end
+
+local function frozen_newindex(self, key)
+  local info = getmetatable(self).__frozen
+  if info.struct then
+    error(sformat("unreal.obj: %s is a frozen copy of a %s struct: setting %s changes nothing in the game; assign the "
+                  .. "whole struct with unreal.set(obj, '%s', {...}) under lua_write", info.path, info.struct,
+                  tostring(key), info.path), 2)
+  end
+  error(sformat('unreal.obj: %s is a frozen copy of a read value: setting %s changes nothing in the game; write '
+                .. 'with unreal.set under lua_write', info.path, tostring(key)), 2)
+end
+
+local function frozen_pairs(self) return next, getmetatable(self).__encode, nil end
+local function frozen_len(self) return rawlen(getmetatable(self).__encode) end
+
+-- data: a plain table (a decoded value), frozen in place with every plain table in it;
+-- info: {path, struct?} for messages.
+local function freeze(data, info)
+  for k, v in next, data do
+    if type(v) == 'table' and not is_wrapped(v) then data[k] = freeze(v, {path = info.path .. '.' .. tostring(k)}) end
+  end
+  return setmetatable({}, {__index = frozen_index, __newindex = frozen_newindex, __pairs = frozen_pairs,
+                           __len = frozen_len, __encode = data, __frozen = info})
+end
+
+-- Per class or struct: its fields by name and any case, and (on first
+-- use) its functions, kept per session for TypeCacheMax types.
+local types, typed = {}, 0
+local function type_of(t)
+  local key = tostring(t)
+  local hit = types[key]
+  if hit then return hit end
+  local fields, lower, list = {}, {}, {}
+  for _, p in ipairs(P.members(t)) do
+    if fields[p.name] == nil then
+      fields[p.name] = p
+      list[#list + 1] = p
+      local l = slower(p.name)
+      if lower[l] == nil then lower[l] = p end
+    end
+  end
+  local entry = {ref = t, name = ue.info(t).name, fields = fields, lower = lower, list = list}
+  if typed >= TypeCacheMax then types, typed = {}, 0 end
+  types[key], typed = entry, typed + 1
+  return entry
+end
+
+local function functions_of(entry)
+  if entry.fns then return entry.fns end
+  local fns = {by = {}, lower = {}, names = {}}
+  local ok, list = pcall(U.functions, entry.ref)
+  for _, f in ipairs(ok and list or {}) do
+    if fns.by[f.name] == nil then
+      fns.by[f.name] = f
+      fns.names[#fns.names + 1] = f.name
+      local l = slower(f.name)
+      if fns.lower[l] == nil then fns.lower[l] = f end
+    end
+  end
+  entry.fns = fns
+  return fns
+end
+
+local function field_of(entry, key)
+  return entry.fields[key] or entry.lower[slower(key)]
+end
+
+local proxy  -- below
+
+-- A decoded value as a proxy's read gives it: p the property it was read
+-- through (nil: unknown, frozen as it is), path for messages.
+local convert
+local function rows_of(rows, prop, path)
+  local out = {}
+  for i, v in ipairs(rows) do out[i] = convert(prop, v, path .. '[' .. (i - 1) .. ']') end
+  return out
+end
+
+convert = function(p, v, path)
+  if type(v) ~= 'table' or is_wrapped(v) then return v end
+  if not p then return freeze(v, {path = path}) end
+  local t = p.type
+  if (p.dim or 1) > 1 then
+    local one = setmetatable({dim = 1}, {__index = p})
+    return freeze(rows_of(v, one, path), {path = path})
+  end
+  if Objects[t] then
+    if v.ref ~= nil and v.name ~= nil then return proxy(v.ref) end
+    return freeze(v, {path = path})  -- an address no object holds, or a weak pointer that is gone
+  end
+  if Softs[t] then
+    local out = {path = v.path}
+    if type(v.object) == 'table' and v.object.ref then out.object = proxy(v.object.ref) end
+    return freeze(out, {path = path})
+  end
+  if t == 'StructProperty' and p.struct then
+    local ok, entry = pcall(type_of, p.struct)
+    if ok then
+      local members = true
+      for k in next, v do
+        if type(k) ~= 'string' or entry.fields[smatch(k, '^[^@]*')] == nil then members = false break end
+      end
+      if members then
+        local out = {}
+        for k, item in next, v do out[k] = convert(entry.fields[smatch(k, '^[^@]*')], item, path .. '.' .. k) end
+        return freeze(out, {path = path, struct = entry.name})
+      end
+    end
+    return freeze(v, {path = path})  -- raw bytes, a tag list, an instanced struct
+  end
+  if (t == 'ArrayProperty' or t == 'SetProperty' or t == 'MapProperty') and type(v.rows) == 'table' then
+    local out = {}
+    for k, item in next, v do out[k] = item end
+    if t == 'MapProperty' then
+      local rows = {}
+      for i, row in ipairs(v.rows) do
+        local at = path .. '[' .. (i - 1) .. ']'
+        rows[i] = freeze({key = convert(p.inner, row.key, at .. '.key'), value = convert(p.value, row.value, at .. '.value')},
+                         {path = at})
+      end
+      out.rows = rows
+    else
+      out.rows = rows_of(v.rows, p.inner, path)
+    end
+    return freeze(out, {path = path})
+  end
+  return freeze(v, {path = path})
+end
+P.proxy_value = convert
+
+-- One field's value, read at once from the object's memory.
+local function read_field(r, info, p)
+  local bytes = ue.read(r, p.offset, p.size)
+  return convert(p, P.decode(p, bytes, P.context(), 0, 0, info.address + p.offset), p.name)
+end
+
+-- A call: the return value, then the outputs when there are any.
+local function invoke(r, f, args)
+  local pure = (f.flags & Native) ~= 0 and (f.flags & (Pure | Const)) ~= 0
+  local result, params = P.call_core(pure and ue.call_pure or ue.call, r, f.fn, args, {where = 'unreal.obj'})
+  local value, outs
+  for _, p in ipairs(params.params) do
+    local v = result[p.name]
+    if v ~= nil then
+      if (p.flags & ReturnParm) ~= 0 then
+        value = convert(p, v, f.name)
+      else
+        outs = outs or {}
+        outs[p.name] = convert(p, v, f.name .. '.' .. p.name)
+      end
+    end
+  end
+  if result._left then
+    outs = outs or {}
+    outs._left = result._left
+  end
+  return value, outs
+end
+
+-- p.Fn: a function calling Fn on p's object, p:Fn{...} or p.Fn{...}; kept per proxy.
+local function bind(self, f, key)
+  local meta = getmetatable(self)
+  local method = function(...)
+    local n, a, b = select('#', ...), ...
+    if rawequal(a, self) then n, a, b = n - 1, b, select(3, ...) end
+    if n > 1 or (a ~= nil and type(a) ~= 'table') then
+      error(sformat('unreal.obj: call %s with one table of its inputs by name: p:%s{Name = value}', f.name, f.name), 2)
+    end
+    budget()
+    local ok, value, outs = pcall(P.atomic, invoke, meta.__encode, f, a)
+    if not ok then raise(value) end
+    if outs then return value, outs end
+    return value
+  end
+  meta.__methods[key] = method
+  return method
+end
+
+local function lookup(self, r, key)
+  local info = ue.info(r)  -- stale_ref when the object is gone
+  local class = P.is_struct(r)
+  local entry = type_of(class and r or info.class)
+  local p = field_of(entry, key)
+  if p and not class then return read_field(r, info, p) end
+  local fns = functions_of(entry)
+  local f = fns.by[key] or fns.lower[slower(key)]
+  if f then return bind(self, f, key) end
+  if p then
+    error(sformat("unreal.obj: %s is a %s: its fields' values live in its instances (unreal.find{class = '%s'}); its "
+                  .. 'proxy calls static functions', info.name, info.class_name or 'struct', info.name), 0)
+  end
+  if class then
+    local hint = check.hint(key, fns.names)
+    if hint == '' then hint = '; unreal.functions(x) lists them' end
+    error(sformat('unreal.obj: class %s has no function %s%s', info.name, key, hint), 0)
+  end
+  local names = {}
+  for i, field in ipairs(entry.list) do names[i] = field.name end
+  for _, name in ipairs(fns.names) do names[#names + 1] = name end
+  local hint = check.hint(key, names)
+  if hint == '' then hint = '; unreal.fields(x) and unreal.functions(x) list them' end
+  error(sformat('unreal.obj: %s (%s) has no field or function %s%s', info.name, info.class_name, key, hint), 0)
+end
+
+local function proxy_index(self, key)
+  local meta = getmetatable(self)
+  local method = meta.__methods[key]
+  if method then return method end
+  if type(key) ~= 'string' then
+    error(sformat('unreal.obj: index a proxy by a field or function name, not a %s', type(key)), 2)
+  end
+  budget()
+  local ok, v = pcall(P.atomic, lookup, self, meta.__encode, key)
+  if not ok then raise(v) end
+  return v
+end
+
+local function proxy_newindex(_, key)
+  error(sformat("unreal.obj: a proxy reads only: write the field with unreal.set(obj, '%s', value) under lua_write",
+                tostring(key)), 2)
+end
+
+local function proxy_tostring(self) return tostring(getmetatable(self).__encode) end
+
+local function proxy_eq(a, b)
+  local ma, mb = getmetatable(a), getmetatable(b)
+  return ma ~= nil and mb ~= nil and ma.__proxy ~= nil and mb.__proxy ~= nil and ma.__encode == mb.__encode
+end
+
+local function proxy_pairs(self)
+  local r = getmetatable(self).__encode
+  local info = ue.info(r)
+  if P.is_struct(r) then return next, {}, nil end  -- a class's or struct's proxy holds no values
+  local list, i = type_of(info.class).list, 0
+  return function()
+    i = i + 1
+    local p = list[i]
+    if p then return p.name, self[p.name] end
+  end, self, nil
+end
+
+-- The proxies held, by the ref's text (unique per object, a reused slot too).
+local proxies = setmetatable({}, {__mode = 'v'})
+proxy = function(r)
+  local key = tostring(r)
+  local hit = proxies[key]
+  if hit then return hit end
+  local p = setmetatable({}, {__index = proxy_index, __newindex = proxy_newindex, __tostring = proxy_tostring,
+                              __eq = proxy_eq, __pairs = proxy_pairs, __encode = r, __proxy = true, __methods = {}})
+  proxies[key] = p
+  return p
+end
+P.proxy = proxy
+
+function U.obj(x, how)
+  if x == nil or x == false then
+    if how ~= nil then error('unreal.obj: no object (' .. tostring(how) .. ')', 2) end
+    error('unreal.obj: give a ref, its text, an address, an exact name or a row with one as its ref', 2)
+  end
+  local meta = type(x) == 'table' and getmetatable(x)
+  if meta and meta.__proxy then return x end
+  local ok, r = pcall(function()
+    local ref = U.ref(x)
+    ue.info(ref)
+    return ref
+  end)
+  if not ok then raise(r) end
+  return proxy(r)
+end

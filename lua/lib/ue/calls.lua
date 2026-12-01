@@ -40,7 +40,7 @@ local tconcat = table.concat
 local sformat, spack, ssub, srep, sbyte, schar, slower, smatch =
   string.format, string.pack, string.sub, string.rep, string.byte, string.char, string.lower, string.match
 
-local Parm, OutParm, ConstParm, ReturnParm = 0x80, 0x100, 0x2, 0x400
+local Parm, OutParm, ConstParm, ReturnParm, ReferenceParm = 0x80, 0x100, 0x2, 0x400, 0x8000000
 local CastClass, FunctionStatic = 0x20, 0x2000
 local MaxStructDepth = 4
 local NameCacheMax = 256
@@ -240,8 +240,26 @@ function pack_value(prop, value, name, depth, strings, abs_offset)
   error(sformat('unreal.call: cannot pack %s (%s): only scalars, enums, names, strings, objects and plain structs', name, t), 0)
 end
 
+-- The parameters fn takes from a caller: every one but the return value and
+-- the pure outputs (out, not by reference), which the call only fills.
+local function takes(p)
+  if (p.flags & ReturnParm) ~= 0 then return false end
+  return (p.flags & OutParm) == 0 or (p.flags & ReferenceParm) ~= 0
+end
+P.takes_param = takes
+
+-- 'A (IntProperty), B (StructProperty Vector)' of a parameter list.
+local function described(list)
+  local out = {}
+  for i, p in ipairs(list) do
+    out[i] = p.struct and sformat('%s (%s %s)', p.name, p.type, ue.info(p.struct).name) or sformat('%s (%s)', p.name, p.type)
+  end
+  return #out > 0 and tconcat(out, ', ') or 'none'
+end
+
 -- The block for fn's inputs from args, the parameters, and any FString inputs {[offset] = text}.
-local function block_of(fn, args)
+-- strict (a proxy's call): args by name only, and every input it takes given.
+local function block_of(fn, args, strict)
   local params = ue.params(fn)
   local block = srep('\0', params.parms_size)
   local strings = {}
@@ -251,27 +269,42 @@ local function block_of(fn, args)
   end
   args = args or {}
   if type(args) ~= 'table' then args = {args} end
+  local where = strict and strict.where or 'unreal.call'
   for key in pairs(args) do
     if type(key) == 'string' then
       local known = false
       for _, p in ipairs(inputs) do known = known or p.name == key end
       if not known then
-        local names, plain = {}, {}
-        for i, p in ipairs(inputs) do
-          names[i] = sformat('%s (%s)', p.name, p.type)
-          plain[i] = p.name
+        local plain = {}
+        for i, p in ipairs(inputs) do plain[i] = p.name end
+        if strict then
+          error(sformat('%s: %s takes no input %s%s; its inputs: %s', where, ue.info(fn).name, key, check.hint(key, plain),
+                        described(inputs)), 3)
         end
         error(sformat('unreal.call: %s takes no parameter %s%s; its inputs in order: %s (give them by position, {a, b}, '
-                      .. 'where a name differs)', ue.info(fn).name, key, check.hint(key, plain),
-                      #names > 0 and tconcat(names, ', ') or 'none'), 3)
+                      .. 'where a name differs)', ue.info(fn).name, key, check.hint(key, plain), described(inputs)), 3)
       end
+    elseif strict then
+      error(sformat('%s: %s takes its inputs by name, {Name = value}; its inputs: %s', where, ue.info(fn).name,
+                    described(inputs)), 3)
     elseif mtype(key) ~= 'integer' or key < 1 or key > #inputs then
       error(sformat('unreal.call: %s takes %d inputs', ue.info(fn).name, #inputs), 3)
     end
   end
+  if strict then
+    local missing, given = {}, {}
+    for _, p in ipairs(inputs) do
+      if takes(p) then given[#given + 1] = p end
+      if takes(p) and args[p.name] == nil then missing[#missing + 1] = p end
+    end
+    if #missing > 0 then
+      error(sformat('%s: %s needs every input; missing %s (its inputs: %s; a world context is never filled in: pass the '
+                    .. 'world)', where, ue.info(fn).name, described(missing), described(given)), 3)
+    end
+  end
   for i, p in ipairs(inputs) do
     local v = args[p.name]
-    if v == nil then v = args[i] end
+    if v == nil and not strict then v = args[i] end
     if v ~= nil then
       if p.dim ~= 1 then error(sformat('unreal.call: %s is a static array, which cannot be packed', p.name), 3) end
       local ok, piece = pcall(pack_value, p, v, p.name, 0, strings, p.offset)
@@ -282,12 +315,13 @@ local function block_of(fn, args)
   return block, params, next(strings) and strings or nil
 end
 
-local function call_with(op, x, fn, args)
-  P.enter()
-  local target = U.ref(x)
+-- A call without the entry step (P.enter): target a ref, f a function ref;
+-- the outputs {Name = value, _left}, and with strict (a proxy's call, run
+-- under P.atomic, so nothing in it yields) the parameters too. One value
+-- otherwise, and tail-called, so its errors name the caller's line.
+function P.call_core(op, target, f, args, strict)
   local info = ue.info(target)
-  local f = function_of(target, fn)
-  local block, params, strings = block_of(f, args)
+  local block, params, strings = block_of(f, args, strict)
   if (info.class_cast & CastClass) ~= 0 then target = default_object(info, f, params) end
   local out, left = op(target, f, block, strings)
   local result, ctx = {_left = left}, P.context()
@@ -296,7 +330,14 @@ local function call_with(op, x, fn, args)
       result[p.name] = P.decode(p, ssub(out, p.offset + 1, p.offset + p.size), ctx, 0, 0)
     end
   end
+  if strict then return result, params end
   return result
+end
+
+local function call_with(op, x, fn, args)
+  P.enter()
+  local target = U.ref(x)
+  return P.call_core(op, target, function_of(target, fn), args)
 end
 
 function U.call_pure(x, fn, args) return call_with(ue.call_pure, x, fn, args) end

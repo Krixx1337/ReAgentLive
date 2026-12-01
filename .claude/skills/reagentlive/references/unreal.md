@@ -16,8 +16,9 @@
   first `find{class = 'World'}` row. From it, `unreal.player_controller()`,
   `unreal.pawn()`, `unreal.game_state()` and `unreal.game_mode()` give
   `ref, how`, or `nil, how` naming the step that failed.
-- **Static functions:** `local S = unreal.statics('GameplayStatics')`, then
-  `S.GetPlayerPawn{world, 0}` (call_pure for a pure function, else call).
+- **Static functions:** `local S = unreal.statics('GameplayStatics')` is
+  the class's proxy (below):
+  `S.GetPlayerPawn{WorldContextObject = unreal.world(), PlayerIndex = 0}`.
 - `unreal.fields` rows carry `class_name` (`struct_name`) beside an object
   (struct) property's `class` (`struct`) ref, also on an array's `inner`.
   When a target renames stock fields, `unreal.field(x, {name, owner, class,
@@ -58,6 +59,34 @@
 - `unreal.functions` lists a class chain's functions, then its native
   interfaces' (`interface = true`); those cannot be called on the object:
   call the class's own implementation.
+
+## Proxies
+
+`unreal.obj(x)` (x as `unreal.ref` takes it) reads like the SDK:
+
+```lua
+local pawn = unreal.obj(unreal.pawn())   -- nil from pawn() raises with its how
+local loc = pawn.RootComponent:K2_GetComponentLocation()
+return {hp = pawn.Health, x = loc.X, team = pawn.PlayerState.TeamId}
+```
+
+- A field or function the object lacks raises with the closest names:
+  never nil.
+- Object fields read as proxies (`false` for none); structs as frozen
+  copies (`loc.X = 1` raises: `unreal.set` the whole struct, lua_write);
+  arrays and maps as `unreal.get` shapes them (`{count, rows, next?}`),
+  frozen, 16 elements (`unreal.entries(pawn, 'Field', first, n)` for more).
+  A copy's missing member raises too; `next`, `truncated`, `from`, `addr`
+  and `error` read nil when absent.
+- `p:Fn{Name = value}`: every input by name, none left out; a world
+  context is never filled in, so pass `unreal.world()`. It returns the
+  return value, then a table of the outputs when there are any. Pure or
+  const natives run as `call_pure`; anything else needs lua_write.
+- Reads are live, never cached, and never yield: a read or call starting
+  with too little of the tick left raises `limit` (`rl.yield()`, then read
+  again). Only `unreal.obj` by name may span ticks (a table walk).
+- `unreal.ref(p)` gives the ref for `ue.*` primitives; every `unreal.*`
+  takes a proxy. A result shows a proxy as its ref, a copy as its data.
 
 ## Values
 

@@ -1,6 +1,6 @@
 -- types.lua: refs, objects and types for the ue library (unreal.*).
 -- unreal.ref(x): a ref from a ref, a ref value, its text (ue:Class@0x...#i),
---   an address, an exact name (a miss names those differing only in case;
+--   a proxy (unreal.obj), an address, an exact name (a miss names those differing only in case;
 --   an asset before the Package of its name) or
 --   a row holding one as ref; every unreal.* function takes these. A row
 --   is what find, each and an object field's get give; a name found once is
@@ -30,7 +30,7 @@ local check = check
 check.namespace(U, 'unreal')
 
 local ue, rl = ue, rl
-local type, ipairs, error, pcall, tostring = type, ipairs, error, pcall, tostring
+local type, ipairs, error, pcall, tostring, getmetatable = type, ipairs, error, pcall, tostring, getmetatable
 local mtype = math.type
 local sformat, slower, sfind = string.format, string.lower, string.find
 local tconcat, tinsert = table.concat, table.insert
@@ -42,6 +42,8 @@ function U.ref(x, depth)
   local kind = type(x)
   if kind == 'userdata' then return x end
   if kind == 'table' then
+    local meta = getmetatable(x)
+    if meta and meta.__proxy then return meta.__encode end  -- a proxy (unreal.obj)
     -- A row (find, each, an object field's get: {ref, name, class}) passes on its ref; a ref value is
     -- {ref = {index, serial, address}, kind, class}, whose ref is a list.
     local inner = x.ref
@@ -350,9 +352,27 @@ local last_tick, last_us, dearest = -1, 0, 0
 local function try_yield()
   return (pcall(rl.yield))
 end
+-- Atomic work (a proxy's read or call, P.atomic) never yields: breathe and
+-- enter do nothing on a thread inside it, so the work runs on one tick
+-- under the deadline. Keyed by thread, so a killed call leaves nothing set.
+local atomic_depth = setmetatable({}, {__mode = 'k'})
+local running = coroutine.running
+function P.atomic(fn, ...)
+  local co = running()
+  local depth = atomic_depth[co] or 0
+  atomic_depth[co] = depth + 1
+  local results = table.pack(pcall(fn, ...))
+  atomic_depth[co] = depth > 0 and depth or nil
+  if not results[1] then error(results[2], 0) end
+  return table.unpack(results, 2, results.n)
+end
+local function inside_atomic()
+  return atomic_depth[running()] ~= nil
+end
 -- Waits for a game-thread tick; raises at once (unavailable, the op's own
 -- message) when none ever ran, since then waiting is in vain.
 function P.wait_game()
+  if inside_atomic() then return end  -- its ops raise unavailable off the game thread
   while not rl.on_game_thread() do
     local ok, why = pcall(ue.count)
     if not ok and sfind(tostring(why), 'no engine tick has run yet', 1, true) then error(why, 0) end
@@ -360,6 +380,7 @@ function P.wait_game()
   end
 end
 function P.breathe()
+  if inside_atomic() then return false end
   local tick, now = rl.tick(), rl.time_us()
   if tick ~= last_tick then
     last_tick, dearest = tick, 0
@@ -382,6 +403,7 @@ end
 -- chunk read before the call may be from an earlier frame then. It yields
 -- at most once a call, so a call always makes progress.
 function P.enter(margin)
+  if inside_atomic() then return false end
   if rl.budget_us() < (margin or P.EnterMargin) then
     local game = rl.on_game_thread()
     if try_yield() then

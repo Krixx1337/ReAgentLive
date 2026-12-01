@@ -18,9 +18,9 @@
 --   that failed), as the three below; unreal.pawn(): the controller's Pawn;
 --   unreal.game_state(): the world's GameState;
 --   unreal.game_mode(): the world's AuthorityGameMode (none on a client);
--- unreal.statics(name): a caller for a class's static functions,
---   S.Fn{args} on its default object (call_pure when Fn is pure or const,
---   else call, lua_write); nil, how when no class has that name.
+-- unreal.statics(name): the class's proxy (proxies.lua) for its static
+--   functions, S.Fn{Name = value} on its default object (call_pure when Fn
+--   is pure or const, else lua_write); nil, how when no class has that name.
 -- Every unreal.* call refuses an unknown option key and a missing unreal
 -- name, naming the closest (check.lua).
 -- The walks run the table in batches of ue.objects and yield when the
@@ -41,7 +41,7 @@ local ue, rl = ue, rl
 local type, ipairs, pcall, error, tostring, tonumber = type, ipairs, pcall, error, tostring, tonumber
 local mtype = math.type
 local slower, sfind, smatch, sformat = string.lower, string.find, string.match, string.format
-local setmetatable, tconcat = setmetatable, table.concat
+local tconcat = table.concat
 
 local Batch = 1024
 -- With a name test the batch is smaller: a name the cache lacks costs a
@@ -427,11 +427,9 @@ function U.game_mode()
   return r, how
 end
 
--- A caller for a class's static functions: S.Fn(args) (or S:Fn(args))
--- runs Fn on the class's default object, through call_pure when Fn is a
--- native pure or const function, else through call (lua_write). The class
--- and each function resolve on use.
-local Pure, Const, Native = 0x10000000, 0x40000000, 0x400
+-- A class's proxy (proxies.lua), whose functions are its static ones:
+-- S.Fn{Name = value} runs Fn on the class's default object as a proxy's
+-- call does. The class resolves now, each function on use.
 function U.statics(name)
   local cls, near
   if type(name) == 'string' and not sfind(name, '^ue:') then
@@ -445,21 +443,5 @@ function U.statics(name)
   end
   local info = ue.info(cls)
   if (info.class_cast & 0x20) == 0 then return nil, info.name .. ' is no class (an instance of ' .. info.class_name .. ')' end
-  local S = {}
-  return setmetatable(S, {__index = function(_, fn)
-    if type(fn) ~= 'string' then return nil end
-    local names, found = {}, nil
-    for _, f in ipairs(U.functions(cls)) do
-      if f.name == fn then found = f break end
-      names[#names + 1] = f.name
-    end
-    if not found then error(sformat('unreal.statics: %s has no function %s%s', info.name, fn, check.hint(fn, names)), 2) end
-    local f, flags = found.fn, found.flags
-    local pure = (flags & Native) ~= 0 and (flags & (Pure | Const)) ~= 0
-    return function(a, b)
-      if a == S then a = b end
-      if pure then return U.call_pure(cls, f, a) end
-      return U.call(cls, f, a)
-    end
-  end}), 'class ' .. info.name
+  return P.proxy(cls), 'class ' .. info.name
 end
