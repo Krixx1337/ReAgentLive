@@ -25,6 +25,9 @@
   `S.GetPlayerPawn{WorldContextObject = unreal.world(), PlayerIndex = 0}`.
 - `unreal.fields` rows carry `class_name` (`struct_name`) beside an object
   (struct) property's `class` (`struct`) ref, also on an array's `inner`.
+  A deep class lists every inherited field: `unreal.fields(x, {own =
+  true})` (or `{depth = n}`) keeps the most derived struct's, and its second
+  result `{left_out, from}` counts what was left out.
   When a target renames stock fields, `unreal.field(x, {name, owner, class,
   type, struct, array})` finds the field by name first, else the unique match
   declared by `owner`; `unreal.follow(x, {class, name, owner, getter})`
@@ -172,7 +175,8 @@ The `find` and `each` tools always answer `{rows, more, note?}`.
 Scans span ticks and finish across a loading screen: `unreal.census`
 (instances per class), `unreal.field_find` (fields by name, type or held
 class), `unreal.name_find` (pooled names, with a cursor),
-`unreal.refs` (functions whose bytecode uses a name), `unreal.owner` (the
+`unreal.refs` (functions whose bytecode uses a name; no rows only means no
+script bytecode names it, as its summary's `note` says), `unreal.owner` (the
 object holding an address), `unreal.route` (reference chains to an
 object), `unreal.exec_entries` (native functions' entries).
 The headers in `lua/lib/ue/` (`scans.lua`, `route.lua`, `fields.lua`, `sdk.lua`) say what each returns.

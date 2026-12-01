@@ -177,12 +177,12 @@ end
 -- VersionHits at a time; stops early when fn returns true.
 local function each_hit(pattern, from, to, align, fn)
   while from < to do
-    local hits, done = mem.search{pattern, from = from, to = to, align = align, max = VersionHits}
-    for _, h in ipairs(hits) do
+    local r = mem.search{pattern, from = from, to = to, align = align, max = VersionHits}
+    for _, h in ipairs(r.hits) do
       if fn(h) then return end
     end
-    if done or #hits == 0 then return end
-    from = hits[#hits] + align
+    if r.done then return end
+    from = r.next
   end
 end
 function U.engine_version(image)
@@ -431,9 +431,9 @@ function P.sdk_globals(image)
     local how = 'the 8-aligned slot in ' .. image.name .. "'s writable data holding " .. source .. "'s address"
     local hits, more = {}, false
     for _, s in ipairs(data) do
-      local got, done = mem.search{spack('<I8', addr), from = s.addr, to = s.addr + s.size, align = 8, max = GlobalHits}
-      for _, h in ipairs(got) do hits[#hits + 1] = h - image.base end
-      if not done then more = true end
+      local got = mem.search{spack('<I8', addr), from = s.addr, to = s.addr + s.size, align = 8, max = GlobalHits}
+      for _, h in ipairs(got.hits) do hits[#hits + 1] = h - image.base end
+      if not got.done then more = true end
     end
     if #hits == 1 then
       out[name] = {status = 'found', rva = hits[1], what = what, how = how}

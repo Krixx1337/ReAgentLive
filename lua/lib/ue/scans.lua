@@ -13,7 +13,8 @@
 --   (any case), names no object carries too (tags, rows): rows {index,
 --   name} and the cursor to go on from (nil at the end);
 -- unreal.refs{name or index, max}: the functions whose bytecode uses that
---   name (EX_NameConst): rows {fn, name, owner, offset, count}, more;
+--   name (EX_NameConst): rows {fn, name, owner, offset, count}, more,
+--   {functions, with_bytecode, note?} (note: what no rows means);
 -- unreal.owner{addresses}: per address, the object whose memory holds it:
 --   rows {address, ref, name, class, offset, size, outer?} or {address,
 --   owner = false};
@@ -241,6 +242,17 @@ function U.refs(args)
   local name_of, classes, rows = namer(), {}, {}
   local outer_name = header_namer(name_of)
   local outer_at = ue.layout().object.outer
+  local functions, scripted = 0, 0
+  local function summary()
+    local s = {functions = functions, with_bytecode = scripted}
+    if #rows == 0 then
+      s.note = 'searched only script bytecode (EX_NameConst operands in ' .. scripted .. ' Blueprint/script functions); '
+               .. 'native C++ code, values stored in objects (defaults, assets, data table rows), config and names built at '
+               .. 'run time are not seen, so no rows means no '
+               .. 'script function names it, not that the name is unused'
+    end
+    return s
+  end
   P.enter(P.Margin)
   P.wait_game()
   local first, count = 0, ue.count()
@@ -249,12 +261,14 @@ function U.refs(args)
     for i = 1, #idx do
       local cold = cl[i] >= 0 and classes[cl[i]] == nil
       if cl[i] >= 0 and function_class(cl[i], classes) then
+        functions = functions + 1
         -- The slot must still hold the object the batch saw: a yield lets the game free and reuse it.
         local r = ue.ref(idx[i])
         if r and ue.info(r).address ~= at[i] then r = nil end
         local ok, code = false, nil
         if r then ok, code = pcall(ue.script, r) end
         if r and ok and #code > 0 then
+          scripted = scripted + 1
           local hit, hits = sfind(code, pattern, 1, true), 0
           local offset = hit
           while hit do
@@ -262,7 +276,7 @@ function U.refs(args)
             hit = sfind(code, pattern, hit + 1, true)
           end
           if hits > 0 then
-            if #rows >= max then return rows, true end
+            if #rows >= max then return rows, true, summary() end
             local outer = mem.readable(at[i] + outer_at, 8) and mem.ptr(at[i] + outer_at)
             rows[#rows + 1] = {fn = r, name = name_of(nm[i]), owner = outer_name(outer), offset = offset - 1, count = hits}
           end
@@ -274,7 +288,7 @@ function U.refs(args)
     first = first + Batch
     if P.breathe() then outer_name = header_namer(name_of) end
   end
-  return rows, false
+  return rows, false, summary()
 end
 
 -- unreal.exec_entries{max (100000)}: every native function (FUNC_Native: a

@@ -57,13 +57,20 @@
   their own (noise: drop them); then the action, and `diff.mem(S)` again.
   Start the snap aligned and judge a span by the type the value really
   has. One diff is one moment: confirm a candidate by sampling it.
-- **`mem.search` matches exact bytes:** search while a moving value rests
-  at a known value, or for the bytes a getter returned in the same chunk.
-  Scope it (`from`/`to` of a module or region, `align`, `writable`).
-  Who holds an object: search its address (`string.pack('<I8', addr)`,
-  `align = 8`), then `unreal.owner` on the hits. Hits in the agent's own
-  image are left out: the third result counts them (`own = true` keeps
-  them).
+- **`mem.search` matches exact bytes:** a pattern is raw bytes
+  (`string.pack('<f', 100)`, `'\x48\x8b\x05'`), never hex text and no
+  wildcards; `text = 'Hello'` searches ASCII and UTF-16LE at once
+  (`encoding`). Search while a moving value rests at a known value, or for
+  the bytes a getter returned in the same chunk. Scope it (`from`/`to` of
+  a module or region, `align`, `writable`). Who holds an object: search
+  its address (`string.pack('<I8', addr)`, `align = 8`), then
+  `unreal.owner` on the hits.
+- **Read the whole result, not just `hits`:** `scanned`, `regions` and
+  `not_resident` say what was searched (pages not resident are never read),
+  `note` explains no hits, `skipped` counts hits in the agent's own image
+  (`own = true` keeps them). `done = false` means `max` or `ms` (15 s)
+  stopped it: `stopped` says which; pass `next` as `from` to go on. A
+  whole-process search: narrow it first, or loop on `next`.
 - **Which pages are resident** (a protector's lazily decrypted code, a
   buffer the game touched): `mem.resident(a, n)` gives runs of pages the
   working set holds, nothing faulted in. A resident page's `protect` is

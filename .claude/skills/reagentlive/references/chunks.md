@@ -20,6 +20,9 @@
   compare `rl.tick()` before and after.
 - The library yields only inside its own calls, never in your code: a
   loop of your own runs on until its deadline unless it yields.
+- Call scans at the chunk's top level: inside a `gsub` callback, a
+  `table.sort` comparator, a metamethod or a coroutine of your own they
+  cannot yield, and raise a `limit` naming why before the deadline.
 - A long loop of your own: `if rl.budget_us() < 1000 then rl.yield() end`
   every few dozen steps. The scans (the Unreal reference) are such loops
   already.

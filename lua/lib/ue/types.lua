@@ -7,9 +7,12 @@
 --   cached for the session;
 --   unreal.describe(x): an object's name, class, outer,
 --   path and slot; unreal.type(x): the struct an object's fields come from;
---   unreal.fields(x): every field of its type chain, most derived first, each
---   with owner (the struct declaring it) and, for an object, class or struct
---   property, class_name or struct_name beside the class or struct ref;
+--   unreal.fields(x [, {own, depth}]): every field of its type chain, most
+--   derived first, each with owner (the struct declaring it) and, for an
+--   object, class or struct property, class_name or struct_name beside the
+--   class or struct ref; own (depth 1) or depth n keeps the n most derived
+--   structs' fields and adds {left_out, from}: the inherited fields left out
+--   and the structs they come from;
 --   unreal.derives(x, name): whether a class, struct or object's class is
 --   name or derives from it;
 --   unreal.field(x, {name, owner, type, class, struct, array}): one field of
@@ -36,7 +39,7 @@ check.namespace(U, 'unreal')
 
 local ue, rl = ue, rl
 local type, ipairs, error, pcall, tostring, getmetatable = type, ipairs, error, pcall, tostring, getmetatable
-local mtype, mmin = math.type, math.min
+local mtype, mmin, mmax = math.type, math.min, math.max
 local sformat, slower, sfind = string.format, string.lower, string.find
 local tconcat, tinsert = table.concat, table.insert
 
@@ -183,10 +186,37 @@ local function named(p)
   if p.value then named(p.value) end
 end
 P.prop_names = named
-function U.fields(x)
-  local out = P.members(U.type(x))
-  for i = 1, #out do named(out[i]) end
-  return out
+-- With {own = true} (depth 1) or {depth = n}: only the fields of the n most
+-- derived structs, then a second result {left_out, from} counting the
+-- inherited fields left out and naming the structs they come from.
+local FieldsOptions = {'own:boolean', 'depth:count'}
+function U.fields(x, opts)
+  opts = check.options(opts, FieldsOptions, 'unreal.fields')
+  local t = U.type(x)
+  local depth = opts and (opts.depth or (opts.own and 1))
+  if not depth then
+    local out = P.members(t)
+    for i = 1, #out do named(out[i]) end
+    return out
+  end
+  local out, left, from, level = {}, 0, {}, 0
+  while t and level < 64 do
+    local owner = ue.info(t).name
+    local props = ue.props(t)
+    if level < depth then
+      for _, p in ipairs(props) do
+        p.owner = owner
+        named(p)
+        out[#out + 1] = p
+      end
+    elseif #props > 0 then
+      left = left + #props
+      from[#from + 1] = owner
+    end
+    t = ue.super(t)
+    level = level + 1
+  end
+  return out, {left_out = left, from = from}
 end
 
 local ObjectLike = {
@@ -577,12 +607,27 @@ function P.breathe()
   end
   last_us = now
   local left = rl.budget_us()
-  if (left < P.Margin or left < 2 * dearest) and try_yield() then
-    P.wait_game()
-    last_tick, last_us, dearest = rl.tick(), rl.time_us(), 0
-    return true
+  if left < P.Margin or left < 2 * dearest then
+    if try_yield() then
+      P.wait_game()
+      last_tick, last_us, dearest = rl.tick(), rl.time_us(), 0
+      return true
+    end
+    P.cannot_yield(dearest)
   end
   return false
+end
+-- A scan that must yield and cannot (called inside a C call or a coroutine
+-- of the chunk's own): it runs on under the call's deadline, and just before
+-- that kills it, raises a limit error saying why and what to pass.
+function P.cannot_yield(dearest)
+  if rl.deadline_us() >= mmax(P.Margin, 2 * (dearest or 0)) then return end
+  local _, why = pcall(rl.yield)
+  why = tostring(why):gsub('^rl%.yield: ', ''):gsub('; the chunk runs on under its deadline$', '')
+  rl.limit('unreal: this scan spans ticks but cannot yield here (' .. why
+           .. '): call it at the chunk\'s top level, not inside a gsub callback, a table.sort comparator, a metamethod '
+           .. 'or a coroutine of your own (a whole-table scan takes many ticks); a narrow one may fit one tick with a larger '
+           .. 'deadline_us on the lua_read call (the most one tick holds, such as deadline_us = 50000)', 0)
 end
 -- A library entry point's first step: when less than margin (EnterMargin)
 -- is left of this tick's budget it yields once, so a call that starts late

@@ -66,7 +66,7 @@ The same refusal three times: stop and fix the call, never retry it again.
 |---|---|
 | `compile`, `runtime` | Fix the chunk; the message names the op and its signature, the traceback the line |
 | `stale_ref` | The object is gone or replaced: find it again |
-| `fault` | Unreadable memory: check the address; a backstop fault closed the session (the next call says so) |
+| `fault` | Unreadable memory: check the address. A backstop fault closed the session (the next call says so); its message names the op it hit in (or the last op entered), its traceback the chunk's line, and "inside the agent's own code" means the agent faulted, not your chunk's logic: report it, don't rework the chunk |
 | `unavailable` | Not on the game thread (no engine tick yet, or none for a while: `game_thread` `action="find"`, then `action="arm"` when the host allows; a loading screen pauses it, so call again first), the module not ready, or a layout group off: wait, use core reads, or report the group's reason |
 | `limit` | The deadline, a memory cap, the result's caps or the timeout: narrow the chunk or yield first; raise the limit last |
 | `agent` | Replaced, stalled or gone: rerun. `no agent found`: the target has no agent; injecting the DLL is the user's step, so ask. `the target process N exited`: the game closed or crashed; once the user starts it again with the agent, the next call connects (a notice says so). `reloading`: the server restarted its Python during the call, which may have run: check before rerunning a write. `failed to load`: the server's Python has an error (the message quotes it); after the fix the next call retries |

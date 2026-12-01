@@ -76,8 +76,8 @@
 
 Walk references one address at a time; check each answer first.
 
-1. **A source-path or assert string → its function:** `mem.search` the
-   text inside the module's range (UTF-16 too), then `xrefs` the string's
+1. **A source-path or assert string → its function:** `mem.search{text =
+   ...}` inside the module's range (ASCII and UTF-16), then `xrefs` the string's
    start: `lea` rows with a `function`. A string shared by several classes:
    read each; a hit inside a longer string: `xrefs` that string's start.
 2. **Function → the table slot holding it:** `xrefs` its start, kind
