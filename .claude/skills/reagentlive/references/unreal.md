@@ -9,8 +9,12 @@
   the row's `.ref` (`ue.info(row.ref)`).
 - An exact name resolves to the first object of that name that is no
   `Package` (an asset's package shares its name); give a package path
-  (`/Game/...`) for the package. A name found once is cached for the
-  session and checked on each use.
+  (`/Game/...`) for the package. A path name names one object: the
+  outers' exact names joined by `.` or `:`
+  (`/Script/Pkg.Default__Class`, `/Game/Dir/BP.BP_C`), as the SDK dump's
+  `path` and `unreal.describe(x).path` write it; `find`'s and `each`'s
+  `name`, `class` and `outer` take one too. A name found once is cached
+  for the session and checked on each use.
 - **The game world:** `unreal.world()`, the game engine viewport's world.
   Two live `World` objects are common (a streamed level): don't take the
   first `find{class = 'World'}` row. From it, `unreal.player_controller()`,

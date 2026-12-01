@@ -52,11 +52,12 @@ DESCRIBE_TEXT = ('The agent\'s ops matching filter (a namespace such as "mem", o
                  'module\'s state, the Lua library\'s functions whose name holds filter (library: unreal.*, '
                  'native.*, shape.* and a host\'s own, each {fn (its signature), doc}) and the matching scripts.')
 
-REF_TEXT = ('An object: a ref as results print it ("ue:Class@0x7ff6...#12"), an address ("0x..."), or an '
-            'exact object name.')
+REF_TEXT = ('An object: a ref as results print it ("ue:Class@0x7ff6...#12"), an address ("0x..."), an '
+            'exact object name, or a path name ("/Script/Pkg.Default__Class", the path the SDK dump writes).')
 FIND_TEXT = ('Unreal objects by name text (any case) and/or class (the class or a parent): {rows: [{ref, name, '
              'class, outer}], more, note?}, at most max (200) rows, more true when there were more. exact: the '
-             'whole name, case sensitive. live: no Default__ or archetype objects. A whole-table walk spans ticks.')
+             'whole name, case sensitive. name, class and outer also take a path name ("/Script/Pkg.Name"). live: '
+             'no Default__ or archetype objects. A whole-table walk spans ticks.')
 GET_TEXT = ("An Unreal object's reflected values: every field, one path (\"Health\", \"Stats.Armor\", "
             "\"Items[2].Count\"; object pointers are followed), or a list of paths. Arrays, sets and maps show "
             "their first elements (16; elements raises it) with count and truncated; nonzero leaves out zero fields.")

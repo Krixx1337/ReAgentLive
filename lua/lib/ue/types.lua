@@ -1,7 +1,7 @@
 -- types.lua: refs, objects and types for the ue library (unreal.*).
 -- unreal.ref(x): a ref from a ref, a ref value, its text (ue:Class@0x...#i),
 --   a proxy (unreal.obj), an address, an exact name (a miss names those differing only in case;
---   an asset before the Package of its name) or
+--   an asset before the Package of its name), a path name (/Script/Pkg.Object; outers joined by . or :) or
 --   a row holding one as ref; every unreal.* function takes these. A row
 --   is what find, each and an object field's get give; a name found once is
 --   cached for the session;
@@ -79,9 +79,11 @@ end
 
 -- An object by exact name: the first that is no Package, since a package
 -- shares its asset's name (/Game/Data/DT_X holds DT_X); a Package only when
--- no other object has the name, or for a package path (a name with '/').
+-- no other object has the name. A package path (/Game/Data/DT_X) or a path
+-- name (/Script/Pkg.Object, Outer.Inner: outers joined by . or :, as
+-- describe's path and the SDK dump's) names one object.
 function P.named(text, near)
-  if sfind(text, '/', 1, true) then return P.by_name(text, 'path', nil, near) end
+  if P.is_path(text) then return P.by_name(text, 'path', nil, near) end
   local package  -- the first Package of the name, seen by the same walk
   local hit = P.by_name(text, 'object', function(r, info)
     if info.class_name ~= 'Package' then return true end
@@ -96,6 +98,12 @@ end
 function P.name_hint(text, near)
   local hint = check.hint(text, near)
   if hint ~= '' then return hint end
+  local ok, last, chain = pcall(P.split_path, text)
+  if ok and chain then
+    return sformat('; a path is the exact names of the outers and the object joined by . or : '
+                   .. '(unreal.describe(x).path); '
+                   .. 'unreal.find{name = %q} searches by part', last)
+  end
   return sformat('; names are exact and case-sensitive: unreal.find{name = %q} searches by part', text)
 end
 

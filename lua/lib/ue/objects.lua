@@ -3,7 +3,9 @@
 --   by name text and/or class (or a parent class), as rows {ref, name,
 --   class, outer}, then more (true when max cut them) and a note; first:
 --   stop at max rows (more is then nil); accept(ref, info): keep only the
---   objects it returns true for, before max;
+--   objects it returns true for, before max. A name, class or outer may be
+--   a path name (/Script/Pkg.Object: the outers' exact names joined by . or
+--   :, as describe's path and the SDK dump's path give it);
 -- unreal.each{class, fields, outer, live, max, where}: one row per object
 --   with the chosen fields' values (also takes get's elements, nonzero);
 -- unreal.follow(x, {class, name, owner, getter, index, array}): follow an
@@ -41,7 +43,8 @@ check.namespace(U, 'unreal')
 local ue, rl = ue, rl
 local type, ipairs, pcall, error, tostring, tonumber = type, ipairs, pcall, error, tostring, tonumber
 local mtype = math.type
-local slower, sfind, smatch, sformat = string.lower, string.find, string.match, string.format
+local slower, sfind, smatch, sformat, ssub, sgmatch =
+  string.lower, string.find, string.match, string.format, string.sub, string.gmatch
 local tconcat = table.concat
 
 local Batch = 1024
@@ -58,12 +61,15 @@ local NoClassParents = 'the class group is off, so a class matched by its own na
 
 -- Whether a class (by its slot index) is named want or derives from it; cached per call.
 -- state.note says when the parents could not be read.
+-- want is a lower-case name, or a class's slot (a class given by path).
 local function class_matches(index, want, cache, state)
   local known = cache[index]
   if known ~= nil then return known end
   local match, t, depth = false, ue.ref(index), 0
+  local by_slot = mtype(want) == 'integer'
   while t and depth < 64 do
-    if slower(ue.info(t).name) == want then
+    local info = ue.info(t)
+    if (by_slot and info.index == want) or (not by_slot and slower(info.name) == want) then
       match = true
       break
     end
@@ -87,6 +93,41 @@ end
 
 P.class_matches = class_matches
 P.TemplateFlags = TemplateFlags
+
+-- A path name (/Script/Pkg.Object, /Game/Dir/Asset.Asset_C, Outer:Sub.Inner;
+-- the SDK dump's path, unreal.describe's): its last name and the outer
+-- names before it, outermost first; a name holding no '.' or ':' is no
+-- path (text, nil). An object's name never holds either.
+function P.split_path(text)
+  if not sfind(text, '[.:]') then return text, nil end
+  local parts = {}
+  for part in sgmatch(text, '[^.:]+') do parts[#parts + 1] = part end
+  if #parts < 2 or sfind(text, '[.:]$') or sfind(text, '^[.:]') or sfind(text, '[.:][.:]') then
+    error('unreal: ' .. text .. ' is no path: names joined by . or : (/Script/Pkg.Object)', 0)
+  end
+  local last = parts[#parts]
+  parts[#parts] = nil
+  return last, parts
+end
+
+-- Whether an object's outers are the chain's names, innermost last; a
+-- chain starting with a package path ('/...') must reach the outermost.
+local function chain_matches(info, chain)
+  local up = info.outer
+  for k = #chain, 1, -1 do
+    if not up then return false end
+    local o = ue.info(up)
+    if o.name ~= chain[k] and o.path_name ~= chain[k] then return false end
+    up = o.outer
+  end
+  return up == nil or ssub(chain[1], 1, 1) ~= '/'
+end
+
+-- Whether a text names an object by path: a package path or a path name.
+local function is_path(text)
+  return sfind(text, '[/.:]') ~= nil
+end
+P.is_path = is_path
 
 -- Whether an outer up the object's chain is the outer ref or has text in its name.
 local function outer_matches(info, outer)
@@ -140,9 +181,15 @@ end
 -- game run) is left out.
 local function walk(args)
   local name, exact, live, accept = args.name or args[1], args.exact, args.live, args.accept
+  local chain
+  if name then name, chain = P.split_path(name) end
   local cls = args.class and slower(args.class)
+  if cls and is_path(cls) then
+    cls = ue.info(P.by_name(args.class, 'struct', function(r) return P.is_struct(r) end)
+                  or error('unreal.find: no class at path ' .. args.class, 3)).index
+  end
   local outer = args.outer
-  if outer ~= nil and type(outer) ~= 'string' then outer = U.ref(outer) end
+  if outer ~= nil and (type(outer) ~= 'string' or is_path(outer)) then outer = U.ref(outer) end
   local max = args.max or (exact and 1) or 200
   local stop = exact or args.first
   if not name and not cls and outer == nil then error('unreal.find: give name, class or outer', 3) end
@@ -190,7 +237,8 @@ local function walk(args)
         local r = ue.ref(idx[i])
         local info = r and ue.info(r)
         if info and info.address == at[i] then
-          if outer ~= nil then ok = outer_matches(info, outer) end
+          if chain then ok = chain_matches(info, chain) end
+          if ok and outer ~= nil then ok = outer_matches(info, outer) end
           if ok and accept then ok = accept(r, info) end
           if ok then
             if #rows >= max then return rows, true, state.note end
