@@ -43,8 +43,9 @@ misses; take the suggestion, or `describe` / `unreal.fields` /
   is a copy; write with `unreal.set` (lua_write). `a proxy reads only`:
   the same for `p.Field = v`.
 - `limit` `unreal.obj: N us left of this call's deadline on this tick`:
-  the chunk spent its tick before the read; `rl.yield()` then read again
-  (values read before may differ), or read less per chunk.
+  the chunk spent its deadline on this tick before the read; `rl.yield()`
+  then read again (values read before may differ), or read less per chunk.
+  A call whose `deadline_us` is under 500 never has room: raise it.
 
 ## Error kinds
 

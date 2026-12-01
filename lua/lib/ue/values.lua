@@ -430,6 +430,9 @@ local function soft_path_layout()
   P.soft_path = layout
   return layout or nil
 end
+-- For a proxy's warm-up: the first lookup walks the object table, so it runs
+-- before P.atomic, never inside a read.
+P.soft_layout = soft_path_layout
 
 -- FSoftObjectPtr: a weak pointer, then (after a tag on some engines) the
 -- FSoftObjectPath at the end of the value. Its member offsets come from the

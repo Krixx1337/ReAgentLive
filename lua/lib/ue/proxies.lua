@@ -79,7 +79,8 @@ local function budget()
     -- level 3: budget, the metamethod, the caller.
     rl.limit(sformat("unreal.obj: %d us left of this call's deadline on this tick, under the %d us a proxy read or call "
                      .. 'needs to finish on one tick: rl.yield() first, then read again (values read before it may have '
-                     .. 'changed)', left, P.ProxyMargin), 3)
+                     .. "changed); a call whose deadline_us is under %d us never has room: raise it", left,
+                     P.ProxyMargin, P.ProxyMargin), 3)
   end
 end
 
@@ -195,9 +196,11 @@ local function field_of(entry, key)
 end
 
 -- Builds the types a value of p decodes into (structs, in containers too)
--- before P.atomic, so the read finds them cached.
+-- and a soft reference's path layout before P.atomic, so the read finds
+-- them cached.
 local function warm(p, depth)
   if not p or depth > 8 then return end
+  if Softs[p.type] then P.soft_layout() end
   if p.type == 'StructProperty' and p.struct then
     local entry = type_of(p.struct)
     if not entry.warm then

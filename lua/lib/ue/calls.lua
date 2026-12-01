@@ -244,13 +244,17 @@ end
 -- (under P.atomic) walks neither the name pool nor the object table: name
 -- text as its {index, number}, an object's name as its ref, inside structs
 -- too. The walks breathe, so this runs before P.atomic. args stays as it
--- is; a changed table is a copy. A name the pool lacks stays text (its miss
--- is cached, so the pack raises without a walk); an object name no object
--- has raises as unreal.ref does.
-local function looked_up(prop, v, depth)
+-- is; a changed table is a copy. A name the pool lacks raises here, as the
+-- pack would (its miss cache may be wiped by then, and the pack would walk
+-- again); an object name no object has raises as unreal.ref does. name: the
+-- input's path for messages, as the pack names it.
+local function missing_name(name, v)
+  error(sformat('unreal.call: %s: the name pool has no name %s', name, tostring(v)), 0)
+end
+local function looked_up(prop, v, depth, name)
   local t = prop.type
   if t == 'NameProperty' then
-    if type(v) == 'string' then return U.name_index(v) or v end
+    if type(v) == 'string' then return U.name_index(v) or missing_name(name, v) end
     return v
   end
   if Pointers[t] then
@@ -260,8 +264,7 @@ local function looked_up(prop, v, depth)
   if t ~= 'StructProperty' or not prop.struct or depth >= MaxStructDepth then return v end
   local members = P.members(prop.struct)
   if #members == 1 and members[1].type == 'NameProperty' and type(v) == 'string' then
-    local found = U.name_index(v)
-    return found and {[members[1].name] = found} or v
+    return {[members[1].name] = U.name_index(v) or missing_name(name, v)}
   end
   if type(v) ~= 'table' then return v end
   local out
@@ -269,7 +272,7 @@ local function looked_up(prop, v, depth)
     local key, item = m.name, v[m.name]
     if item == nil then key, item = i, v[i] end
     if item ~= nil then
-      local new = looked_up(m, item, depth + 1)
+      local new = looked_up(m, item, depth + 1, name .. '.' .. m.name)
       if new ~= item then
         if not out then
           out = {}
@@ -289,7 +292,7 @@ function P.call_inputs(fn, args)
     if (p.flags & ReturnParm) == 0 and p.dim == 1 then
       local v = args[p.name]
       if v ~= nil then
-        local new = looked_up(p, v, 0)
+        local new = looked_up(p, v, 0, p.name)
         if new ~= v then
           if not out then
             out = {}
