@@ -10,7 +10,7 @@ from mcp import Client as McpClient
 
 from conftest import error_of
 from fake_agent import Error
-from reagentlive.client.client import Outcome, failed
+from reagentlive.client.client import DEADLINE_HINT, Outcome, failed
 from reagentlive.client import Client
 from reagentlive.log import CallLog
 from reagentlive.mcp import build
@@ -163,6 +163,19 @@ def test_errors_and_overruns_are_strikes_and_three_turn_the_mod_off(fake):
     assert order == [START_CHUNK, STOP_CHUNK, START_CHUNK, STOP_CHUNK, START_CHUNK, STOP_CHUNK]
     assert not forgotten.is_error and doc(forgotten)['state'] == 'stopped'
     assert len(requests_for(fake, STOP_CHUNK)) == 3   # an off mod is only forgotten
+
+
+def test_an_overrun_in_the_first_lap_turns_the_mod_off_and_says_what_belongs_in_on_start(fake):
+    driver(fake, lambda n, request: Error('limit', 'deadline (2000 us)'))   # on_tick walked: unreal.pawn()
+
+    async def body(mcp, tools):
+        return await mcp.call_tool('mod_start', {'name': 'm', 'chunk': MOD}), tools.mods.mods.get('m')
+    started, mod = run_mods(fake, body)
+    error = error_of(started.content[0].text)
+    assert started.is_error and error['kind'] == 'limit' and error['message'].startswith('deadline (2000 us); ')
+    assert 'belong in on_start' in error['message'] and DEADLINE_HINT not in error['message']
+    assert mod is None or mod.state == 'off'
+    assert len(requests_for(fake, MOD)) == 1   # off at once: no restart, no strikes
 
 
 def test_a_stale_ref_or_a_stall_restarts_without_a_strike(fake):

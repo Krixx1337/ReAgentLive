@@ -67,7 +67,9 @@ Use one when a change must hold every tick (a toggle, a value the game
 keeps resetting); a one-off write is `lua_write`. `mod_start` runs Lua
 defining `on_tick()` (optional `on_start()`, `on_stop()`) each tick, at
 most 2 at once; errors restart it, 3 turn it off; `mod_stop` runs
-`on_stop()`. Read [references/tick-mods.md](references/tick-mods.md) first.
+`on_stop()`. Find objects (`unreal.pawn()`, `find`) in `on_start()`;
+`on_tick()` only reads and calls them through proxies. Read
+[references/tick-mods.md](references/tick-mods.md) first.
 
 ## Read this when
 

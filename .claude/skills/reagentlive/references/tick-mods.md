@@ -13,19 +13,30 @@ It writes, so the approval rule for `lua_write` applies (SKILL.md, Rules).
   `mod_list`: state (`running`, `stopping`, `off`), ticks run and skipped
   (counted per lap, about a minute), strikes, last error, uptime. At most 2
   run at once.
-- **Budget and strikes:** `on_tick()` runs only when the tick's share
+- **Budget:** `on_tick()` runs only when the tick's share
   (`rl.budget_us()`) is at least 500 us and at least what the last
   `on_tick()` took, else the tick is skipped: a costly mod gives way while
   the agent's own calls wait. Each tick `on_tick()` may run 2 ms at most
   (its call's deadline); past that the VM kills it. Keep it to a few reads
   and one or two engine calls, and never `rl.yield()` in it.
-  An error or a deadline overrun is a strike and restarts the mod:
+- **Find in `on_start()`, read in `on_tick()`:** library helpers that walk
+  or yield (`unreal.pawn()`, `player_controller()`, `world()`, `find`,
+  `unreal.obj` by name) belong in `on_start()` (full deadline, may yield).
+  Keep the refs as proxies there, and read each field and index each
+  function once (a first meet looks names up and may yield). `on_tick()`
+  then only does proxy reads and calls (`unreal.obj(x).Field`: one tick,
+  never yields). `unreal.pawn()` yields even when warm and takes several
+  ticks cold: in `on_tick()` it overruns the deadline.
+- **Strikes:** an error or a deadline overrun is a strike and restarts the mod:
   `on_stop()` (best effort: a failing one doesn't stop the restart), then
   its text and `on_start()` again. A `stale_ref` (a map
   change) or a stall (no tick for 30 s) restarts it the same way, free; 3
-  strikes turn it off with `on_stop()`. A start that fails is off at once.
-  Find objects again each tick, or when nil: a missing pawn is normal while
-  a map loads.
+  strikes turn it off with `on_stop()`. A failure in the first lap (about
+  1 s) turns the mod off at once, no strikes: start it in a match. A map
+  change gives `stale_ref` on the old refs, and the free restart runs
+  `on_start()` to find them again; one that finds no pawn yet (still
+  loading) is a strike, so a long load can turn the mod off: start it
+  again.
 - **Idempotent start and stop:** a restart reruns the text and `on_start()`
   in the same session, so save originals once (`orig = orig or read()`) and
   let `on_stop()` work when its objects are gone (after a map change).
@@ -38,11 +49,16 @@ It writes, so the approval rule for `lua_write` applies (SKILL.md, Rules).
 ```lua
 -- mod_start{name = 'fly', chunk = <this>}: F toggles flying
 local function mode(move) return string.match(move.MovementMode.name, '[^:]*$') end
-function on_tick()
-  local p = unreal.pawn()
-  if not p then return end                       -- loading: nothing this tick
-  local key = unreal.obj(unreal.player_controller()):IsInputKeyDown{Key = {KeyName = 'F'}}  -- const: a read
-  local move = unreal.obj(p).CharacterMovement
+local F = {Key = {KeyName = 'F'}}
+function on_start()                              -- full deadline: walks and lookups go here
+  pc = unreal.obj(unreal.player_controller())    -- no pawn or controller raises: a strike
+  move = unreal.obj(unreal.pawn()).CharacterMovement
+  pc:IsInputKeyDown(F); mode(move)               -- first meets look names up: warm them here
+  local _ = move.SetMovementMode                 -- indexing a function warms it, no call
+  held, flying = false, false
+end
+function on_tick()                               -- proxy reads and calls only: one tick, no yield
+  local key = pc:IsInputKeyDown(F)               -- const: a read
   if key and not held then
     flying = not flying
     if not flying then move:SetMovementMode{NewMovementMode = 'MOVE_Walking', NewCustomMode = 0} end
@@ -52,9 +68,10 @@ function on_tick()
     move:SetMovementMode{NewMovementMode = 'MOVE_Flying', NewCustomMode = 0}
   end
 end
-function on_stop()
-  local p = flying and unreal.pawn()
-  if p then unreal.obj(p).CharacterMovement:SetMovementMode{NewMovementMode = 'MOVE_Walking', NewCustomMode = 0} end
+function on_stop()                               -- may run after a map change: the refs are gone
+  if flying and move then
+    pcall(function() move:SetMovementMode{NewMovementMode = 'MOVE_Walking', NewCustomMode = 0} end)
+  end
   flying = false
 end
 ```

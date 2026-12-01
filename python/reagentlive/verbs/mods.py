@@ -50,7 +50,7 @@ import time
 from dataclasses import dataclass, field
 
 from .._resources import lua_root
-from ..client.client import MAX_TIMEOUT, Client, Outcome, Source, failed, read_sources
+from ..client.client import DEADLINE_HINT, MAX_TIMEOUT, Client, Outcome, Source, failed, read_sources
 from ..client.connection import CallFailed, Connection
 from ..client.status import StatusError
 
@@ -58,6 +58,8 @@ MAX_MODS = 2              # running at once (ADR: a count cap, not a sum of dead
 MAX_STRIKES = 3           # errors and overruns before a mod turns off
 MIN_BUDGET_US = 500       # the least fair share of a tick on_tick runs with; less skips the tick
 DRIVER_DEADLINE_US = 2000  # the driver's deadline on each tick: above a proxy's 500 us margin, half the 4 ms budget
+OVERRUN_HINT = ('; on_tick ran past its deadline: keep it to proxy reads (unreal.obj(x).Field) and a call or two; '
+                'helpers that walk or yield (unreal.pawn, world, find) belong in on_start')
 FIRST_LAP = 1.0           # seconds: start answers after it
 LAP = 60.0                # seconds per later driver call
 RESTART_DELAY = 0.5       # seconds before a restart, so a mod failing at once never spins
@@ -125,6 +127,15 @@ class _Gone(Exception):
 def _error(outcome: Outcome) -> dict:
     error = outcome.envelope.get('error') or {}
     return {'kind': error.get('kind', 'agent'), 'message': str(error.get('message', ''))}
+
+
+def _overrun_hint(outcome: Outcome):
+    """A driver killed at its deadline: on_tick ran past it. The client's generic hint (yield in a long loop)
+    is wrong in on_tick, so it says what is right there instead."""
+    error = outcome.envelope.get('error')
+    message = str(error.get('message', '')) if isinstance(error, dict) else ''
+    if isinstance(error, dict) and error.get('kind') == 'limit' and message.startswith('deadline ('):
+        error['message'] = message.replace(DEADLINE_HINT, '') + OVERRUN_HINT
 
 
 def _strike(outcome: Outcome) -> bool:
@@ -250,6 +261,7 @@ class Mods:
                 if outcome is None:
                     outcome = await self._call(mod, chunk=DRIVER, args=[MIN_BUDGET_US, int(lap * 1e6)],
                                                deadline_us=DRIVER_DEADLINE_US, timeout=self.cap)
+                    _overrun_hint(outcome)
                 if outcome.ok:
                     value = outcome.envelope.get('value')
                     value = value if isinstance(value, dict) else {}

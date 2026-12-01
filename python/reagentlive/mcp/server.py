@@ -104,10 +104,12 @@ EXPORT_TEXT = {
 MOD_START_TEXT = ('Starts a tick mod: Lua (chunk and/or file) defining on_tick(), and optionally on_start() and '
                   'on_stop(), in its own session through the writing path (it may write: announce it as for '
                   'lua_write). on_tick() runs once a game tick while the tick has room (and gives way to waiting calls '
-                  'when it costs more than its share), at most 2 ms a tick; an error or a deadline overrun is a strike '
-                  'and restarts it (on_stop(), then its text and on_start() again), a stale_ref or a stall restarts it '
-                  'free, 3 strikes turn it off. At most 2 run at once. Answers after the first lap (about 1 s): its '
-                  'row, or the error that stopped it. Mods live in this server and end with it or its connection.')
+                  'when it costs more than its share), at most 2 ms a tick, never yielding: find objects '
+                  '(unreal.pawn(), world(), find()) in on_start() and only read or call them through proxies in '
+                  'on_tick(). An error or a deadline overrun is a strike and restarts it (on_stop(), then its text and '
+                  'on_start() again), a stale_ref or a stall restarts it free, 3 strikes turn it off; a failure in '
+                  'the first lap turns it off at once. At most 2 run at once. Answers after the first lap (about 1 s): '
+                  'its row, or the error that stopped it. Mods live in this server and end with it or its connection.')
 MOD_STOP_TEXT = ("Stops a tick mod: cancels its loop, runs on_stop() with a full deadline and closes its session "
                  '(it finishes even if this request is cancelled); an off mod is only forgotten.')
 MOD_LIST_TEXT = ('The tick mods: state (running, stopping or off), ticks run and skipped (counted per finished lap, about a '
