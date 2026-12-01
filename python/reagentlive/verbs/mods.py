@@ -14,17 +14,23 @@ client runs it again, so no call reaches the cap.
 
 - **Strikes:** an error or an overrun (the VM kills a call past its deadline)
   is a strike: the mod restarts (`on_stop()`, its text, `on_start()`, a fresh
-  driver call). A `stale_ref` (a map change), an `agent` error on a live
+  driver call); that `on_stop()` is best effort (its failure is ignored).
+  A `stale_ref` (a map change), an `agent` error on a live
   connection (a stall: no tick for the client's stall time, as on a long
   loading screen) or the client's in-flight refusal (nothing sent) restarts
   it without one. `MAX_STRIKES` turn it off, its last error kept, after
   `on_stop()` runs.
-- **The connection:** a mod belongs to the connection (generation) its first
-  call used. Once it is gone or replaced (a takeover, a reconnect), the
-  mod's session is too: the mod turns off without `on_stop()`, and no call
-  is sent to the new connection's sessions where it can be avoided.
+- **The connection:** a mod belongs to the connection (the object, not its
+  generation: a reconnect to the same generation is a new connection) its
+  first call used. Once it is gone or replaced (a takeover, a reconnect by
+  any call), the mod's session is too: the mod turns off without
+  `on_stop()`. Before each call it checks its connection is still the
+  client's, alive, and the status header's generation, so nothing is sent
+  to a new connection's sessions where it can be told; a call that races a
+  reconnect can still run once in the new session.
 - **Start:** `start` answers after the first lap. A mod that fails before it
-  ends is off at once (no restarts): the answer is its error.
+  ends is off at once (no restarts): the answer is its error. After
+  `close()`, a start is refused, also one that waited for an old mod.
 - **Stop:** cancel the driver call, then `on_stop()` as a normal call in the
   same session with a full deadline, which closes the session. The stop runs
   as its own task, so a cancelled `mod_stop` still finishes it.
@@ -45,7 +51,8 @@ from dataclasses import dataclass, field
 
 from .._resources import lua_root
 from ..client.client import MAX_TIMEOUT, Client, Outcome, Source, failed, read_sources
-from ..client.connection import CallFailed
+from ..client.connection import CallFailed, Connection
+from ..client.status import StatusError
 
 MAX_MODS = 2              # running at once (ADR: a count cap, not a sum of deadlines)
 MAX_STRIKES = 3           # errors and overruns before a mod turns off
@@ -60,9 +67,9 @@ DRIVER_PATH = lua_root() / 'mod_driver.lua'
 DRIVER = DRIVER_PATH.read_text(encoding='utf-8')
 START_CHUNK = ("if type(on_tick) ~= 'function' then error('mod: the mod defines no on_tick()', 0) end "
                'if on_start ~= nil then on_start() end')
-# A session without on_tick is not the mod's: a new connection's empty session (a takeover, a fault).
-STOP_CHUNK = ("if type(on_tick) ~= 'function' then error('mod: the session holds no mod (it was closed or its "
-              "connection changed): on_stop did not run', 0) end if on_stop ~= nil then on_stop() end")
+# A session without on_tick: the mod's text never loaded there (it failed), or it is not the mod's session.
+STOP_CHUNK = ("if type(on_tick) ~= 'function' then error('mod: no on_tick() in this session: on_stop did not "
+              "run', 0) end if on_stop ~= nil then on_stop() end")
 GONE = ("the mod's connection closed or was replaced (a takeover or a reconnect): its session is gone, "
         'on_stop did not run')
 
@@ -83,7 +90,7 @@ class Mod:
     off_at: float | None = None
     failure: Outcome | None = None  # the outcome that turned it off
     stop_error: dict | None = None  # on_stop's error, when it failed
-    generation: int | None = None   # the connection its session lives on
+    connection: Connection | None = None   # the one its session lives on
     task: asyncio.Task | None = None
     stopper: asyncio.Task | None = None
     started: asyncio.Event = field(default_factory=asyncio.Event)
@@ -137,6 +144,7 @@ class Mods:
         self.first_lap, self.lap = min(first_lap, cap / 2), min(lap, cap / 2)
         self.restart_delay = restart_delay
         self.mods: dict[str, Mod] = {}
+        self.closed = False
 
     def running(self) -> list[str]:
         return sorted(name for name, mod in self.mods.items() if mod.state == 'running')
@@ -155,6 +163,8 @@ class Mods:
                 break
             await asyncio.wait(busy)   # its off cleanup or stop; then check everything again
         # From here to the insert: no await, so no other start or stop runs in between.
+        if self.closed:
+            raise CallFailed('agent', f'mod {name}: the mods closed (the client is closing)')
         running = self.running()
         if len(running) >= MAX_MODS:
             raise CallFailed('limit', f'at most {MAX_MODS} mods run at once ({", ".join(running)} run): '
@@ -165,7 +175,14 @@ class Mods:
         mod = Mod(name, chunk, sources)
         self.mods[name] = mod
         mod.task = asyncio.ensure_future(self._run(mod))
-        await mod.started.wait()
+        started = asyncio.ensure_future(mod.started.wait())
+        try:   # the loop sets started, unless it was cancelled before its first step (close)
+            await asyncio.wait([started, mod.task], return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            started.cancel()
+        if not mod.started.is_set() or self.closed:
+            self._forget(mod)
+            raise CallFailed('agent', f'mod {name}: the mods closed (the client is closing)')
         if mod.state == 'off':
             await asyncio.wait([mod.task])
             self._forget(mod)
@@ -196,7 +213,8 @@ class Mods:
         return [self.mods[name].row() for name in sorted(self.mods)]
 
     async def close(self):
-        """Ends every mod's loop and stop without on_stop (the connection is closing)."""
+        """Ends every mod's loop and stop without on_stop (the connection is closing); later starts are refused."""
+        self.closed = True
         tasks = [task for mod in list(self.mods.values()) for task in mod.busy()]
         for task in tasks:
             task.cancel()
@@ -249,7 +267,8 @@ class Mods:
                 if mod.strikes >= MAX_STRIKES:
                     return await self._off(mod, cleanup=True)
                 mod.restarts += 1
-                # The session survived: undo before on_start saves its originals again.
+                # The session survived: undo before on_start saves its originals again (best effort: its
+                # outcome is not checked; a _Gone still ends the mod).
                 await self._call(mod, chunk=STOP_CHUNK)
                 await asyncio.sleep(self.restart_delay)
                 load = True
@@ -259,23 +278,31 @@ class Mods:
         finally:
             mod.started.set()
 
-    def _alive(self, generation: int) -> bool:
-        connection = self.client.connection
-        return connection is not None and connection.alive and connection.generation == generation
+    def _alive(self, connection: Connection) -> bool:
+        """Still the client's connection, open, and the status header's generation (a takeover shows there
+        before the old connection closes). No header (a takeover writing it) or no view: the call will tell."""
+        if connection is not self.client.connection or not connection.alive:
+            return False
+        view = self.client.view
+        try:
+            header = view.header() if view is not None else None
+        except StatusError:
+            return True
+        return header is None or header.generation == connection.generation
 
     async def _call(self, mod: Mod, **options) -> Outcome:
         """One call in the mod's session. Raises _Gone when its connection is gone or replaced, before
         sending where it can tell (a call then would reach the new connection's empty session)."""
-        if mod.generation is not None and not self._alive(mod.generation):
+        if mod.connection is not None and not self._alive(mod.connection):
             raise _Gone(Outcome(failed(0, 'agent', GONE), 0, None))
         outcome = await self.client.run(session=mod.session, mutating=True, **options)
-        if mod.generation is None:
-            mod.generation = outcome.generation
-        if outcome.generation is None:   # no connection: it failed before sending
+        if outcome.connection is None:   # no connection: it failed before sending
             raise _Gone(outcome)
-        if outcome.generation != mod.generation:   # it ran in the new connection's session, not the mod's
+        if mod.connection is None:
+            mod.connection = outcome.connection
+        if outcome.connection is not mod.connection:   # it ran in the new connection's session, not the mod's
             raise _Gone(Outcome(failed(outcome.request_id, 'agent', GONE), outcome.request_id, outcome.generation))
-        if outcome.error_kind == 'agent' and not self._alive(mod.generation):
+        if outcome.error_kind == 'agent' and not self._alive(mod.connection):
             raise _Gone(outcome)
         return outcome
 

@@ -419,7 +419,7 @@ def test_the_clients_in_flight_refusal_restarts_a_mod_without_a_strike(fake):
                 drivers.append(options)
                 if len(drivers) == 2:   # nothing sent: too many calls in flight on the connection
                     return Outcome(failed(0, 'limit', '256 calls on this connection are not answered yet'), 0,
-                                   client.connection.generation)
+                                   client.connection.generation, connection=client.connection)
             return await real(**options)
         client.run = run
         await mods.start('m', chunk=MOD)
@@ -427,3 +427,86 @@ def test_the_clients_in_flight_refusal_restarts_a_mod_without_a_strike(fake):
         return mods.mods['m'].row()
     row = run_mods(fake, body)
     assert row['state'] == 'running' and row['strikes'] == 0 and row['restarts'] == 1
+
+
+def test_a_drop_and_a_reconnect_by_another_call_during_a_restart_turn_the_mod_off(fake):
+    calls = driver(fake, lambda n, request: Error('runtime', 'boom') if n == 2 else None)
+
+    async def body(mcp, tools):
+        mods, client = tools.mods, tools.mods.client
+        await mods.start('m', chunk=MOD)
+        await until(lambda: requests_for(fake, STOP_CHUNK))   # its restart's on_stop; the restart delay comes next
+        await asyncio.sleep(0.05)
+        fake.drop_all()
+        await until(lambda: not client.connection.alive)
+        sent = len(fake.requests)
+        other = await client.run(chunk='return 1')   # reconnects: the same generation, a new connection
+        await until(lambda: mods.mods['m'].state == 'off')
+        await asyncio.sleep(0.4)   # past the restart delay
+        return other, mods.mods['m'].row(), fake.requests[sent:]
+    other, row, later = run_mods(fake, body, restart_delay=0.2)
+    assert other.ok
+    assert row['state'] == 'off' and row['last_error']['kind'] == 'agent'
+    assert [request for request in later if request.session == 'mod:m'] == []   # nothing into the new session
+    assert len(calls) == 2
+
+
+def test_a_new_generation_in_the_header_turns_the_mod_off_before_it_sends(fake):
+    calls = driver(fake, lambda n, request: Error('runtime', 'boom') if n == 2 else None)
+
+    async def body(mcp, tools):
+        mods = tools.mods
+        await mods.start('m', chunk=MOD)
+        await until(lambda: requests_for(fake, STOP_CHUNK))
+        await asyncio.sleep(0.05)
+        # The next agent is live while the old connection still is: its drop has not reached the client.
+        fake.call(fake._live(fake.generation + 1))
+        sent = len(fake.requests)
+        await until(lambda: mods.mods['m'].state == 'off')
+        await asyncio.sleep(0.4)
+        return mods.mods['m'].row(), fake.requests[sent:]
+    row, later = run_mods(fake, body, restart_delay=0.2)
+    assert row['state'] == 'off' and row['last_error']['kind'] == 'agent'
+    assert [request for request in later if request.session == 'mod:m'] == []   # not even its text
+    assert len(calls) == 2
+
+
+def test_a_start_waiting_on_cleanup_when_the_mods_close_is_refused_and_sends_nothing(fake):
+    first_lap_fails(fake, 'mod:x')
+    stops = slow_stop(fake)
+
+    async def body(mcp, tools):
+        mods = tools.mods
+        old = await off_in_cleanup(mods, stops, 'x')
+        waiting = asyncio.ensure_future(mods.start('x', chunk=MOD))
+        await asyncio.sleep(0.05)   # parked on the old mod's cleanup
+        defines = len(requests_for(fake, MOD))
+        await mods.close()
+        answer = (await asyncio.gather(asyncio.wait_for(waiting, 2), return_exceptions=True))[0]
+        await asyncio.gather(old, return_exceptions=True)
+        await asyncio.sleep(0.2)
+        return answer, len(requests_for(fake, MOD)) - defines, mods.list()
+    answer, defines, after = run_mods(fake, body)
+    assert not isinstance(answer, dict) and getattr(answer, 'kind', None) == 'agent'
+    assert defines == 0 and after == []
+
+
+def test_a_start_whose_loop_is_cancelled_before_its_first_step_answers(fake):
+    driver(fake)
+
+    async def body(mcp, tools):
+        mods = tools.mods
+        start = asyncio.ensure_future(mods.start('x', chunk=MOD))
+        await asyncio.sleep(0)   # start inserted the mod and spawned its loop, which has not run yet
+        assert 'x' in mods.mods
+        await mods.close()
+        return (await asyncio.gather(asyncio.wait_for(start, 2), return_exceptions=True))[0]
+    answer = run_mods(fake, body)
+    assert not isinstance(answer, TimeoutError)
+    assert not isinstance(answer, dict) and getattr(answer, 'kind', None) == 'agent'
+
+
+def test_on_stop_in_a_session_without_on_tick_does_not_blame_the_connection():
+    # A first lap that failed before on_tick existed (a compile error) cleans up in a session without it.
+    message = STOP_CHUNK.split("error('", 1)[1].split("', 0)", 1)[0]
+    assert 'no on_tick' in message and 'connection' not in message

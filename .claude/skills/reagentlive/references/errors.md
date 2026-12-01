@@ -80,5 +80,5 @@ that does not yield then holds one frame of the game that long.
   strikes: the connection dropped or was replaced (a takeover, the game
   closed); `on_stop` did not run.
 - `on_stop_error`: `on_stop` failed, so its undo may not have run: check
-  the values it restores. `the session holds no mod`: the session was
-  closed or its connection changed, so there was nothing to undo there.
+  the values it restores. `no on_tick() in this session`: the mod's text
+  never loaded there (its start failed first), so there was nothing to undo.

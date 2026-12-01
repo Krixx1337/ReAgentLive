@@ -73,6 +73,7 @@ class Outcome:
     sources: list[Source] = field(default_factory=list)
     chunk: str | None = None
     notices: list[str] = field(default_factory=list)
+    connection: Connection | None = field(default=None, repr=False, compare=False)   # the one it was sent on
 
     @property
     def ok(self) -> bool:
@@ -351,7 +352,7 @@ class Client:
                 raise CallFailed('limit', f'the request is {len(encoded)} bytes, past the agent\'s '
                                           f'{REQUEST_BYTES >> 20} MiB')
             connection = await self._connection(deadline)
-            outcome.generation = connection.generation
+            outcome.generation, outcome.connection = connection.generation, connection
             if connection.in_flight() >= RUNS_IN_FLIGHT:
                 raise CallFailed('limit', f'{connection.in_flight()} calls on this connection are not answered yet '
                                           f'({len(connection.abandoned)} given up on); the agent takes at most '

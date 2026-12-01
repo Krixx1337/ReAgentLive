@@ -20,7 +20,8 @@ It writes, so the approval rule for `lua_write` applies (SKILL.md, Rules).
   (its call's deadline); past that the VM kills it. Keep it to a few reads
   and one or two engine calls, and never `rl.yield()` in it.
   An error or a deadline overrun is a strike and restarts the mod:
-  `on_stop()`, then its text and `on_start()` again. A `stale_ref` (a map
+  `on_stop()` (best effort: a failing one doesn't stop the restart), then
+  its text and `on_start()` again. A `stale_ref` (a map
   change) or a stall (no tick for 30 s) restarts it the same way, free; 3
   strikes turn it off with `on_stop()`. A start that fails is off at once.
   Find objects again each tick, or when nil: a missing pawn is normal while
@@ -29,9 +30,10 @@ It writes, so the approval rule for `lua_write` applies (SKILL.md, Rules).
   in the same session, so save originals once (`orig = orig or read()`) and
   let `on_stop()` work when its objects are gone (after a map change).
 - **Lifetime:** the loop lives in the MCP server: mods end when it exits or
-  its connection drops or is replaced (a takeover): no `on_stop` then, and
-  the mod turns `off` with an `agent` error. Never call into a `mod:`
-  session: the call waits behind the lap.
+  its connection drops (even when another call reconnects at once) or is
+  replaced (a takeover): no `on_stop` then, and the mod turns `off` with an
+  `agent` error. Never call into a `mod:` session: the call waits behind
+  the lap.
 
 ```lua
 -- mod_start{name = 'fly', chunk = <this>}: F toggles flying
