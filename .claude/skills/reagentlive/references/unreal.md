@@ -76,17 +76,20 @@ return {hp = pawn.Health, x = loc.X, team = pawn.PlayerState.TeamId}
   copies (`loc.X = 1` raises: `unreal.set` the whole struct, lua_write);
   arrays and maps as `unreal.get` shapes them (`{count, rows, next?}`),
   frozen, 16 elements (`unreal.entries(pawn, 'Field', first, n)` for more).
-  A copy's missing member raises too; `next`, `truncated`, `from`, `addr`
-  and `error` read nil when absent.
+  A copy's missing member raises too; `next`, `truncated`, `from`, `addr`,
+  `error` and a soft reference's `object` (none loaded) read nil when absent.
 - `p:Fn{Name = value}`: every input by name, none left out; a world
   context is never filled in, so pass `unreal.world()`. It returns the
   return value, then a table of the outputs when there are any. Pure or
   const natives run as `call_pure`; anything else needs lua_write.
-- Reads are live, never cached, and never yield: a read or call starting
-  with too little of the tick left raises `limit` (`rl.yield()`, then read
-  again). Only `unreal.obj` by name may span ticks (a table walk).
+- Reads are live, never cached, and never split: a read or call runs on
+  one tick, and one starting with too little of this call's deadline left
+  raises `limit` (`rl.yield()`, then read again). Before it, a type or
+  function met first and a name or object-name input (`Tag = 'Hero'`) are
+  looked up, which may yield; `unreal.obj` by name may too (a table walk).
 - `unreal.ref(p)` gives the ref for `ue.*` primitives; every `unreal.*`
-  takes a proxy. A result shows a proxy as its ref, a copy as its data.
+  takes a proxy. A result shows a proxy as its ref (a map key: its text),
+  a copy as its data.
 
 ## Values
 

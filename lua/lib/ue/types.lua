@@ -44,6 +44,10 @@ function U.ref(x, depth)
   if kind == 'table' then
     local meta = getmetatable(x)
     if meta and meta.__proxy then return meta.__encode end  -- a proxy (unreal.obj)
+    if meta and meta.__frozen then
+      error(sformat('unreal.ref: %s is a frozen copy of a read value, no object: pass the proxy it was read from '
+                    .. '(or an object field, which reads as a proxy)', meta.__frozen.path), 2)
+    end
     -- A row (find, each, an object field's get: {ref, name, class}) passes on its ref; a ref value is
     -- {ref = {index, serial, address}, kind, class}, whose ref is a list.
     local inner = x.ref
@@ -254,7 +258,7 @@ end
 -- {fn, name, owner (the interface), flags, interface = true, offset (the
 -- interface part's in an instance)}. ue.call refuses those: through
 -- ProcessEvent on the object they would run another function. An interface
--- list that does not read lists nothing more.
+-- list that does not read lists nothing more. It breathes between classes.
 function U.functions(x)
   local t, out, depth, chain = U.type(x), {}, 0, {}
   while t and depth < 64 do
@@ -266,6 +270,7 @@ function U.functions(x)
     end
     t = ue.super(t)
     depth = depth + 1
+    P.breathe()
   end
   local seen = {}
   for _, c in ipairs(chain) do
@@ -280,6 +285,7 @@ function U.functions(x)
           f.owner, f.interface, f.offset = owner, true, entry.offset
           out[#out + 1] = f
         end
+        P.breathe()
       end
     end
   end

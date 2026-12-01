@@ -1,18 +1,22 @@
 -- proxies.lua: typed proxies for the ue library (unreal.*).
 -- unreal.obj(x [, how]): a proxy of x (as unreal.ref takes; nil raises with
---   how): p.Field reads a field, p:Fn{Name = v} calls with every input; one
---   tick each, never yields; a miss raises with the closest names.
+--   how): p.Field reads a field, p:Fn{Name = v} calls with every input; the
+--   read or call itself on one tick; a miss raises with the closest names.
 --
 -- unreal.obj(unreal.pawn()) with no pawn raises naming the step that failed.
 -- A proxy's read or call runs whole on one tick: none starts with less
--- than P.ProxyMargin of the tick's budget left (it raises limit: rl.yield()
--- first; what was read before may change then). A gone object raises
+-- than P.ProxyMargin left of this call's own deadline (rl.deadline_us; it
+-- raises limit: rl.yield() first; what was read before may change then).
+-- Before it (not part of it), a type or function list met for the
+-- first time and a call's name or object-name inputs are looked up, and
+-- those walks may yield (kept for the session after). A gone object raises
 -- stale_ref. The proxy is the same table while one is held.
 -- Values: object fields as proxies (false for none); structs as frozen
 -- copies (assigning raises: unreal.set the whole struct under lua_write);
 -- arrays, sets and maps in unreal.get's shape, frozen, object elements as
 -- proxies; the rest as unreal.get decodes it, frozen. A copy raises on a
--- member it lacks, but next, from, truncated, addr and error read nil.
+-- member it lacks, but next, from, truncated, addr, error and a soft
+-- reference's object (none loaded) read nil.
 -- p:Fn{Name = value} (p.Fn{...} too): every input by name, none left out (a
 -- world context is never filled in: pass the world); returns the return
 -- value, then {Name = value} of the outputs and in-out inputs when Fn has
@@ -21,7 +25,7 @@
 -- gives one) Fn is a static function, run on the default object.
 -- p.Field = v raises: write with unreal.set. unreal.ref(p) gives its ref
 -- for ue.* primitives; tostring(p) is the ref's text; pairs(p) reads every
--- field; a proxy in a result encodes as its ref.
+-- field; a proxy in a result encodes as its ref (a map key: the ref's text).
 -- needs: ue
 if not ue then return end
 local U = unreal or {}
@@ -67,13 +71,15 @@ local function raise(err)
   error(text, 3)
 end
 
+-- What this call may still run before its own deadline, not its fair share
+-- of the tick (rl.budget_us), which many calls on one tick make small.
 local function budget()
-  local left = rl.budget_us()
+  local left = rl.deadline_us()
   if left < P.ProxyMargin then
     -- level 3: budget, the metamethod, the caller.
-    rl.limit(sformat("unreal.obj: %d us of this tick's budget left, under the %d us a proxy read or call needs to "
-                     .. 'finish on one tick: rl.yield() first, then read again (values read before it may have changed)',
-                     left, P.ProxyMargin), 3)
+    rl.limit(sformat("unreal.obj: %d us left of this call's deadline on this tick, under the %d us a proxy read or call "
+                     .. 'needs to finish on one tick: rl.yield() first, then read again (values read before it may have '
+                     .. 'changed)', left, P.ProxyMargin), 3)
   end
 end
 
@@ -82,7 +88,7 @@ end
 -- first), except the optional keys of unreal.get's shapes, which read nil;
 -- every copy raises on assignment.
 local Optional = {next = true, from = true, truncated = true, rows_error = true, container_error = true, addr = true,
-                  error = true}
+                  error = true, object = true}
 
 local function is_wrapped(v)
   local meta = getmetatable(v)
@@ -133,32 +139,46 @@ local function freeze(data, info)
 end
 
 -- Per class or struct: its fields by name and any case, and (on first
--- use) its functions, kept per session for TypeCacheMax types.
-local types, typed = {}, 0
+-- use) its functions, kept per session in two generations of TypeCacheMax
+-- types: a full one becomes the old one, and a type used from the old one
+-- moves back, so the types in use stay. Built outside P.atomic (the type
+-- chain breathes), so a cold type may yield but never meets the deadline
+-- inside a read.
+local types, old_types, typed = {}, {}, 0
 local function type_of(t)
   local key = tostring(t)
   local hit = types[key]
   if hit then return hit end
-  local fields, lower, list = {}, {}, {}
-  for _, p in ipairs(P.members(t)) do
-    if fields[p.name] == nil then
-      fields[p.name] = p
-      list[#list + 1] = p
-      local l = slower(p.name)
-      if lower[l] == nil then lower[l] = p end
+  hit = old_types[key]
+  if not hit then
+    local fields, lower, list = {}, {}, {}
+    local s, depth = t, 0
+    while s and depth < 64 do
+      local owner = ue.info(s).name
+      for _, p in ipairs(ue.props(s)) do
+        p.owner = owner
+        if fields[p.name] == nil then
+          fields[p.name] = p
+          list[#list + 1] = p
+          local l = slower(p.name)
+          if lower[l] == nil then lower[l] = p end
+        end
+      end
+      s, depth = ue.super(s), depth + 1
+      P.breathe()
     end
+    hit = {ref = t, name = ue.info(t).name, fields = fields, lower = lower, list = list}
   end
-  local entry = {ref = t, name = ue.info(t).name, fields = fields, lower = lower, list = list}
-  if typed >= TypeCacheMax then types, typed = {}, 0 end
-  types[key], typed = entry, typed + 1
-  return entry
+  if typed >= TypeCacheMax then types, old_types, typed = {}, types, 0 end
+  types[key], typed = hit, typed + 1
+  return hit
 end
 
+-- A failed list (a fault, say) raises and is not kept: the next use reads again.
 local function functions_of(entry)
   if entry.fns then return entry.fns end
   local fns = {by = {}, lower = {}, names = {}}
-  local ok, list = pcall(U.functions, entry.ref)
-  for _, f in ipairs(ok and list or {}) do
+  for _, f in ipairs(U.functions(entry.ref)) do
     if fns.by[f.name] == nil then
       fns.by[f.name] = f
       fns.names[#fns.names + 1] = f.name
@@ -172,6 +192,21 @@ end
 
 local function field_of(entry, key)
   return entry.fields[key] or entry.lower[slower(key)]
+end
+
+-- Builds the types a value of p decodes into (structs, in containers too)
+-- before P.atomic, so the read finds them cached.
+local function warm(p, depth)
+  if not p or depth > 8 then return end
+  if p.type == 'StructProperty' and p.struct then
+    local entry = type_of(p.struct)
+    if not entry.warm then
+      entry.warm = true
+      for _, m in ipairs(entry.list) do warm(m, depth + 1) end
+    end
+  end
+  warm(p.inner, depth + 1)
+  warm(p.value, depth + 1)
 end
 
 local proxy  -- below
@@ -237,8 +272,9 @@ convert = function(p, v, path)
 end
 P.proxy_value = convert
 
--- One field's value, read at once from the object's memory.
-local function read_field(r, info, p)
+-- One field's value, read at once from the object's memory (under P.atomic).
+local function read_field(r, p)
+  local info = ue.info(r)  -- stale_ref when the object is gone
   local bytes = ue.read(r, p.offset, p.size)
   return convert(p, P.decode(p, bytes, P.context(), 0, 0, info.address + p.offset), p.name)
 end
@@ -266,6 +302,14 @@ local function invoke(r, f, args)
   return value, outs
 end
 
+-- A call's inputs with names and object names looked up, and the types its
+-- outputs decode into built (outside P.atomic: these may yield).
+local function prepare(f, args)
+  local ready = P.call_inputs(f.fn, args)
+  for _, p in ipairs(ue.params(f.fn).params) do warm(p, 0) end
+  return ready
+end
+
 -- p.Fn: a function calling Fn on p's object, p:Fn{...} or p.Fn{...}; kept per proxy.
 local function bind(self, f, key)
   local meta = getmetatable(self)
@@ -275,8 +319,12 @@ local function bind(self, f, key)
     if n > 1 or (a ~= nil and type(a) ~= 'table') then
       error(sformat('unreal.obj: call %s with one table of its inputs by name: p:%s{Name = value}', f.name, f.name), 2)
     end
+    -- Names and objects by name, and the result's types, before the atomic
+    -- part: those walks may yield, the pack and call may not.
+    local ready, args = pcall(prepare, f, a)
+    if not ready then raise(args) end
     budget()
-    local ok, value, outs = pcall(P.atomic, invoke, meta.__encode, f, a)
+    local ok, value, outs = pcall(P.atomic, invoke, meta.__encode, f, args)
     if not ok then raise(value) end
     if outs then return value, outs end
     return value
@@ -285,15 +333,37 @@ local function bind(self, f, key)
   return method
 end
 
-local function lookup(self, r, key)
-  local info = ue.info(r)  -- stale_ref when the object is gone
-  local class = P.is_struct(r)
-  local entry = type_of(class and r or info.class)
+-- Whether the proxy's object is a class or struct, and its type entry,
+-- kept on the proxy (an object's class never changes; a reused slot is
+-- another proxy).
+local function shape(meta, info)
+  local class = meta.__class
+  if class == nil then
+    class = P.is_struct(meta.__encode)
+    meta.__class = class
+  end
+  local entry = meta.__type
+  if not entry then
+    entry = type_of(class and meta.__encode or info.class)
+    meta.__type = entry
+  end
+  return class, entry
+end
+
+-- What key names on the proxy's object: a field to read (its types built),
+-- or a bound method; raises on a miss. Outside P.atomic: a cold type or
+-- function list may yield.
+local function lookup(self, meta, key)
+  local info = ue.info(meta.__encode)  -- stale_ref when the object is gone
+  local class, entry = shape(meta, info)
   local p = field_of(entry, key)
-  if p and not class then return read_field(r, info, p) end
+  if p and not class then
+    warm(p, 0)
+    return p
+  end
   local fns = functions_of(entry)
   local f = fns.by[key] or fns.lower[slower(key)]
-  if f then return bind(self, f, key) end
+  if f then return nil, bind(self, f, key) end
   if p then
     error(sformat("unreal.obj: %s is a %s: its fields' values live in its instances (unreal.find{class = '%s'}); its "
                   .. 'proxy calls static functions', info.name, info.class_name or 'struct', info.name), 0)
@@ -318,8 +388,11 @@ local function proxy_index(self, key)
   if type(key) ~= 'string' then
     error(sformat('unreal.obj: index a proxy by a field or function name, not a %s', type(key)), 2)
   end
+  local found, p, method = pcall(lookup, self, meta, key)
+  if not found then raise(p) end
+  if method then return method end
   budget()
-  local ok, v = pcall(P.atomic, lookup, self, meta.__encode, key)
+  local ok, v = pcall(P.atomic, read_field, meta.__encode, p)
   if not ok then raise(v) end
   return v
 end
@@ -337,10 +410,10 @@ local function proxy_eq(a, b)
 end
 
 local function proxy_pairs(self)
-  local r = getmetatable(self).__encode
-  local info = ue.info(r)
-  if P.is_struct(r) then return next, {}, nil end  -- a class's or struct's proxy holds no values
-  local list, i = type_of(info.class).list, 0
+  local meta = getmetatable(self)
+  local class, entry = shape(meta, ue.info(meta.__encode))
+  if class then return next, {}, nil end  -- a class's or struct's proxy holds no values
+  local list, i = entry.list, 0
   return function()
     i = i + 1
     local p = list[i]

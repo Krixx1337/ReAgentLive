@@ -240,6 +240,69 @@ function pack_value(prop, value, name, depth, strings, abs_offset)
   error(sformat('unreal.call: cannot pack %s (%s): only scalars, enums, names, strings, objects and plain structs', name, t), 0)
 end
 
+-- A proxy's inputs with every name and object name looked up, so its pack
+-- (under P.atomic) walks neither the name pool nor the object table: name
+-- text as its {index, number}, an object's name as its ref, inside structs
+-- too. The walks breathe, so this runs before P.atomic. args stays as it
+-- is; a changed table is a copy. A name the pool lacks stays text (its miss
+-- is cached, so the pack raises without a walk); an object name no object
+-- has raises as unreal.ref does.
+local function looked_up(prop, v, depth)
+  local t = prop.type
+  if t == 'NameProperty' then
+    if type(v) == 'string' then return U.name_index(v) or v end
+    return v
+  end
+  if Pointers[t] then
+    if type(v) == 'string' then return U.ref(v) end
+    return v
+  end
+  if t ~= 'StructProperty' or not prop.struct or depth >= MaxStructDepth then return v end
+  local members = P.members(prop.struct)
+  if #members == 1 and members[1].type == 'NameProperty' and type(v) == 'string' then
+    local found = U.name_index(v)
+    return found and {[members[1].name] = found} or v
+  end
+  if type(v) ~= 'table' then return v end
+  local out
+  for i, m in ipairs(members) do
+    local key, item = m.name, v[m.name]
+    if item == nil then key, item = i, v[i] end
+    if item ~= nil then
+      local new = looked_up(m, item, depth + 1)
+      if new ~= item then
+        if not out then
+          out = {}
+          for k, x in pairs(v) do out[k] = x end
+        end
+        out[key] = new
+      end
+    end
+  end
+  return out or v
+end
+
+function P.call_inputs(fn, args)
+  if type(args) ~= 'table' then return args end
+  local out
+  for _, p in ipairs(ue.params(fn).params) do
+    if (p.flags & ReturnParm) == 0 and p.dim == 1 then
+      local v = args[p.name]
+      if v ~= nil then
+        local new = looked_up(p, v, 0)
+        if new ~= v then
+          if not out then
+            out = {}
+            for k, x in pairs(args) do out[k] = x end
+          end
+          out[p.name] = new
+        end
+      end
+    end
+  end
+  return out or args
+end
+
 -- The parameters fn takes from a caller: every one but the return value and
 -- the pure outputs (out, not by reference), which the call only fills.
 local function takes(p)
@@ -317,7 +380,8 @@ end
 
 -- A call without the entry step (P.enter): target a ref, f a function ref;
 -- the outputs {Name = value, _left}, and with strict (a proxy's call, run
--- under P.atomic, so nothing in it yields) the parameters too. One value
+-- under P.atomic, so nothing in it yields; its inputs went through
+-- P.call_inputs first) the parameters too. One value
 -- otherwise, and tail-called, so its errors name the caller's line.
 function P.call_core(op, target, f, args, strict)
   local info = ue.info(target)

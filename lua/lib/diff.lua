@@ -3,7 +3,7 @@
 --   or tables (such as two unreal.get snapshots) and returns {path, before,
 --   after} rows (at most max, default 200) and whether more differed;
 -- diff.snap(addr [, n]): captures n bytes (default 256, max 65536) at addr
---   (an integer, "0x..." text, or a UE object ref when ue is loaded):
+--   (an integer, "0x..." text, or a UE object ref or proxy when ue is loaded):
 --   {addr, n, bytes, tick};
 -- diff.mem(snap [, after_or_opts]): re-reads snap.addr (or compares against a
 --   second snap) and returns changed byte spans {offset, addr, size, before,
@@ -17,8 +17,8 @@ local check = check
 check.namespace(D, 'diff')
 
 local mem, rl, ue = mem, rl, ue
-local type, pairs, ipairs, next, error, tostring, tonumber, pcall =
-  type, pairs, ipairs, next, error, tostring, tonumber, pcall
+local type, pairs, ipairs, next, error, tostring, tonumber, pcall, rawget, getmetatable =
+  type, pairs, ipairs, next, error, tostring, tonumber, pcall, rawget, getmetatable
 local mtype = math.type
 local sbyte, sformat, sfind, ssub, sunpack = string.byte, string.format, string.find, string.sub, string.unpack
 local tsort, tconcat = table.sort, table.concat
@@ -109,7 +109,10 @@ local function resolve_snap(x, n)
     end
     return info.address, n or DefaultSnapBytes
   end
-  if type(x) == 'table' and x.ref ~= nil and ue and ue.info and unreal and unreal.ref then
+  -- A row holding a ref, or a proxy (unreal.obj), which reads no ref field.
+  local meta = type(x) == 'table' and getmetatable(x)
+  if type(x) == 'table' and (rawget(x, 'ref') ~= nil or (meta and meta.__proxy)) and ue and ue.info and unreal
+     and unreal.ref then
     return resolve_snap(unreal.ref(x), n)
   end
   local addr = x

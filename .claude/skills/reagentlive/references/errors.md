@@ -42,9 +42,9 @@ misses; take the suggestion, or `describe` / `unreal.fields` /
 - `unreal.obj: Location is a frozen copy of a Vector struct`: a read value
   is a copy; write with `unreal.set` (lua_write). `a proxy reads only`:
   the same for `p.Field = v`.
-- `limit` `unreal.obj: N us of this tick's budget left`: the chunk spent
-  its tick before the read; `rl.yield()` then read again (values read
-  before may differ), or read less per chunk.
+- `limit` `unreal.obj: N us left of this call's deadline on this tick`:
+  the chunk spent its tick before the read; `rl.yield()` then read again
+  (values read before may differ), or read less per chunk.
 
 ## Error kinds
 
