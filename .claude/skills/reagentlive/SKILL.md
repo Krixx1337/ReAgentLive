@@ -58,7 +58,8 @@ win over this skill.
 4. **A short `lua_read` chunk** over the library (`unreal.*`, `native.*`,
    `shape.*`, `diff.*`) or the primitives (`ue.*`, `mem.*`), inputs in
    `args`; or a shipped script (`describe` with a word of the job) before
-   a chunk of your own.
+   a chunk of your own. In a chunk the typed reads are `unreal.find{...}`,
+   `unreal.get(x, path)` and `unreal.each{...}`: no bare `find` or `get`.
 5. **Shape the result:** return the few fields asked, not whole objects;
    refine a cut result through `last` in a named session.
 

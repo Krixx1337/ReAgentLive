@@ -144,6 +144,18 @@ bool's value says nothing): find the code that reads it.
    Blueprint function's reads are in its bytecode (`script`, `match` the
    field's name).
 
+**A public counterpart:** many scrambled classes are a known public system
+(an engine plugin, a sample project, a widely used framework) under
+renamed fields. When the class, its module (`path`), super class,
+readable function names or asset names match one, fetch that class's
+public header (a code search such as the grep MCP's `searchGitHub`, or the
+web) and pair fields in declaration order: reflection keeps the
+`UPROPERTY` order, so the k-th reflected field is the k-th declared one.
+Check each pair's type, held class or struct and size, and that offsets
+step as the header's members would; a mismatch, an extra field (the game
+added it) or a different engine version breaks the pairing from there on:
+mark those names inferred and confirm them with the readers above.
+
 ## Scans
 
 Every scan and walk (`find`, `each` and the scans below) takes one

@@ -40,6 +40,7 @@ CHEAT_SHEET = """Run Lua 5.5 in the target process; the result comes back as one
 - mem: read(a,n) -> bytes (string.unpack('<I4', s)); u8 u16 u32 u64 i8 i16 i32 i64 f32 f64 (a); ptr(a) (nil if no pointer); cstr(a[,max]) wstr(a[,max]); readable(a[,n]); region(a) (one a tick); regions{from,to,max} -> regions, next (a walk: loop on next); modules() -> [{name, base, size}]; sections(module) -> {base, size, sections = [{name, addr, size, writable, executable}]}. An unreadable read raises fault: pcall it or check readable.
 - rl: emit(row) yield() budget_us() deadline_us() tick() time_us() on_game_thread() bin(s) limit(message, level) describe(filter). A chunk runs on one tick under its deadline; a long loop: if rl.budget_us() < 200 then rl.yield() end (rl.yield continues next tick).
 - No io, os, debug or require. describe lists every op with its signature, including module ops (ue.* when loaded).
+- Library (in every chunk): the typed tools are unreal.find{...}, unreal.get(x, path), unreal.each{...} (no bare find or get); also unreal.*, native.*, shape.*, diff.*: describe (filter "unreal") lists them.
 - Errors: compile/runtime (fix the chunk), stale_ref (find it again), fault (check the address), unavailable (wait, or core ops), limit (narrow it, or raise the limit; the message names which), agent (rerun: replaced, stalled or gone).
 Example: local m = mem.modules()[1]; return {name = m.name, base = m.base, mz = mem.read(m.base, 2)}"""
 
