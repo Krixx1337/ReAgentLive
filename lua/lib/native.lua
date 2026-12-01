@@ -26,7 +26,14 @@
 --   text or native.layout's table): {name = value}, an unnamed field under
 --   its offset ('+0x10'), an [n] field as a list, a u64 past 2^63 as its
 --   decimal text; native.unpack(bytes, layout) decodes bytes already read
---   (ue.read, mem.read).
+--   (ue.read, mem.read);
+-- native.peek(a [, {n, regions, classify}]): what n (8, at most 64) qwords
+--   at a hold, a row each {addr, offset, kind}: module (ptr, module, rva,
+--   section, code), heap (ptr, region {type, protect, alloc_addr}; kind
+--   mapped or image for such a region), value (hex; i32 and f32 pairs, f64,
+--   a float false where implausible) or unreadable; {addr, where, rows,
+--   note?}. Each new region costs a tick (16 at most); regions false: none;
+--   classify(rows, values): the host's own kinds first (unreal.peek).
 -- Example: return native.vtable(obj, {n = 8}).entries
 -- needs: (none)
 local N = native or {}
@@ -346,4 +353,98 @@ function N.decode(a, layout)
   a = address(a, 'native.decode')
   layout = layout_of(layout, 'native.decode')
   return unpack_layout(mem.read(a, layout.size), layout)
+end
+
+-- peek: what a few qwords hold.
+local PeekMax, PeekRegions = 64, 16
+local PeekOptions = {'n:count', 'regions:boolean', 'classify:function'}
+N.PeekMax = PeekMax
+
+-- User-mode and past the null page: worth a readability check.
+local function pointer_shaped(v) return v >= 0x10000 and v < 0x7fffffff0000 end
+N.pointer_shaped = pointer_shaped
+
+-- A float a field plausibly holds: zero, or a finite magnitude in 1e-6..1e9.
+local function plausible(x)
+  if x ~= x then return false end
+  local m = x < 0 and -x or x
+  return x == 0 or (m >= 1e-6 and m <= 1e9)
+end
+
+local function value_row(row, v)
+  row.kind, row.hex = 'value', sformat('0x%x', v)
+  if v == 0 then return end
+  local bytes = string.pack('<i8', v)
+  local lo, hi = sunpack('<i4i4', bytes)
+  local f1, f2 = sunpack('<ff', bytes)
+  local d = sunpack('<d', bytes)
+  row.i32 = {lo, hi}
+  row.f32 = {plausible(f1) and f1 or false, plausible(f2) and f2 or false}
+  if d ~= 0 and plausible(d) then row.f64 = d end
+end
+
+local function qwords(a, n)
+  local values = {}
+  local ok, whole = pcall(mem.read, a, n * 8)
+  for i = 1, n do
+    if ok then
+      values[i] = sunpack('<i8', whole, (i - 1) * 8 + 1)
+    elseif mem.readable(a + (i - 1) * 8, 8) then
+      local got, v = pcall(mem.u64, a + (i - 1) * 8)
+      values[i] = got and v or nil
+    end
+  end
+  return values
+end
+
+function N.peek(a, opts)
+  a = address(a, 'native.peek')
+  opts = check.options(opts, PeekOptions, 'native.peek') or {}
+  local n = opts.n or 8
+  if n > PeekMax then error('native.peek: n is 1 to ' .. PeekMax, 2) end
+  local values, rows = qwords(a, n), {}
+  for i = 1, n do
+    local v, row = values[i], {addr = a + (i - 1) * 8, offset = (i - 1) * 8}
+    if v == nil then
+      row.kind = 'unreadable'
+    else
+      local m = v ~= 0 and N.module(v)
+      if m then
+        row.kind, row.ptr, row.module, row.rva, row.section, row.code = 'module', v, m.name, m.rva, m.section, m.code
+      elseif pointer_shaped(v) and mem.readable(v, 1) then
+        row.kind, row.ptr = 'heap', v
+      else
+        value_row(row, v)
+      end
+    end
+    rows[i] = row
+  end
+  if opts.classify then opts.classify(rows, values) end
+  local note
+  if opts.regions ~= false then
+    local seen, asked, left = {}, 0, 0
+    for _, row in ipairs(rows) do
+      if row.kind == 'heap' then
+        local r
+        for _, s in ipairs(seen) do
+          if row.ptr >= s.base and row.ptr - s.base < s.size then r = s break end
+        end
+        if not r and asked < PeekRegions then
+          asked = asked + 1
+          r = mem.region(row.ptr)   -- waits a tick
+          if r then seen[#seen + 1] = r end
+        elseif not r then
+          left = left + 1
+        end
+        if r then
+          row.region = {type = r.type, protect = r.protect, alloc_addr = r.alloc_addr}
+          if r.type == 'mapped' or r.type == 'image' then row.kind = r.type end
+        end
+      end
+    end
+    if left > 0 then
+      note = sformat('%d heap rows have no region: at most %d regions a call (peek fewer qwords)', left, PeekRegions)
+    end
+  end
+  return {addr = a, where = N.module(a), rows = rows, note = note}
 end

@@ -63,6 +63,14 @@
   `FUObjectArray`), GNames, GWorld, GEngine and ProcessEvent (with its
   vtable slot) as RVAs, or why one is `ambiguous` or `not_found`, and
   EngineVersion (`unreal.engine_version()`: `5.3.2-29314046+++UE5+Release-5.3`).
+- **Assets to files:** `assets_export` (CLI `assets-export`) writes each
+  live object of some classes (`CurveFloat`, `DataTable`, `Texture2D`...)
+  to `<home>/assets/<build key>/<Class>/<path>.json` (non-zero values, a
+  DataTable's rows) with an `index.json`, at most 2000 a call (`match`
+  narrows). Use it instead of a chunk looping `unreal.get` over many
+  objects; grep the files, or diff two builds' folders. A class asked
+  again replaces its folder; the result is counts and failures, never the
+  data.
 - **Read rows of a DataTable:** `unreal.rows(table, {n, first, fields,
   match, nonzero})` gives `{name, row}` pages (32 by default) with `next`;
   pass `next` back as `first`. A page may span ticks (rows with FText

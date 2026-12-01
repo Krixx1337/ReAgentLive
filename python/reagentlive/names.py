@@ -343,6 +343,34 @@ class HostNames:
             return out
         return walk(value, 0), names
 
+    def readable_names(self, value) -> dict[str, str]:
+        """{raw: readable} for every key and text in value that the map names everywhere (a plain entry): what
+        a file of raw values carries beside them (assets_export)."""
+        if self.map is None:
+            return {}
+        self.map.fresh()
+        if not self.map.raw:
+            return {}
+        out: dict[str, str] = {}
+        known = self.map
+
+        def walk(item, depth):
+            if depth > 64:
+                return
+            if isinstance(item, str):
+                readable = known.plain(item)
+                if readable is not None:
+                    out[item] = readable
+            elif isinstance(item, list):
+                for element in item:
+                    walk(element, depth + 1)
+            elif isinstance(item, dict):
+                for key, element in item.items():
+                    walk(key, depth + 1)
+                    walk(element, depth + 1)
+        walk(value, 0)
+        return out
+
     def sdk_row(self, row: dict) -> dict:
         """An SDK file row with `readable` beside its own name (and each param's), or none of them."""
         row.pop('readable', None)

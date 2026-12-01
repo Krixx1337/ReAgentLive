@@ -1,5 +1,5 @@
 """The v2 MCP server: `lua_read`, `lua_write`, `describe`, `status`, the typed reads (`find`, `get`,
-`each`, `read` over the shipped library, and `script`, a function's bytecode decoded) and the code verbs
+`each`, `read`, `peek` over the shipped library, and `script`, a function's bytecode decoded) and the code verbs
 (`disasm`, `xrefs`, `touches`, `disp_scan`, `sig_check`, `sig_bytes`, `labels_sign`, `labels_port`,
 `labels_check`, in the code helper on image snapshots) and the tick mods (`mod_start`, `mod_stop`, `mod_list`,
 which loop in this process) on one client.
@@ -74,6 +74,12 @@ READ_TEXT = ('Raw bytes: n (64) at an address, or of an object at offset (its re
              'a typed layout ("u8 phase, pad 3, f32 duration, f64[3] start": types i8 u8 i16 u16 i32 u32 i64 u64 '
              'f32 f64 ptr, [n] counts, optional names, pad n gaps) decoded into {name: value} (an unnamed field '
              'under "+0x<offset>"), its size read.')
+PEEK_TEXT = ('What n (8, at most 64) qwords at an address (or an object\'s, at offset) hold, a row each {addr, '
+             'offset, kind}: object (a live object: ref, name, class), module (ptr, module, rva, section, code: '
+             'code or data; label where the host\'s checked labels name it), heap (region: type, protect; kind '
+             'mapped or image for such memory), value (hex, i32/f32 pairs, f64, name_hint: a pooled name its low '
+             'half indexes, only a hint) or unreadable. Each new heap region costs a tick (regions false: none); '
+             'owner gives each heap row the object holding it (one object table walk).')
 NATIVE_MEMBER_TEXT = ("Names state reflection does not list (inside padding) for good: appends <owner> <offset> <type> "
                       "<name> to the host's native members file, after checking it against the object's class "
                       'chain (refused when it overlaps a reflected field or ends past the class size). type is one '
@@ -125,6 +131,12 @@ EXPORT_TEXT = {
                  'RVAs, and EngineVersion); '
                  'needs a game-thread tick. Returns the file, counts, unreadable owners and the globals. Writes '
                  'only the local file, never the target.'),
+    'assets_export': ('Writes each live object of the classes (and subclasses; no Default__ or archetypes) to '
+                      'its own JSON file, <home>/assets/<build key>/<Class>/<path>.json (non-zero reflected values, '
+                      "a DataTable's rows; nested object refs left out so builds compare; names: raw to readable "
+                      'when the host\'s names are on), with index.json; a class asked again replaces its folder. '
+                      'match: names holding it; at most max (2000) objects a call. Returns dir, counts per class, '
+                      'skipped classes and failed objects with why, never the data. Writes only local files.'),
 }
 
 MOD_START_TEXT = ('Starts a tick mod: Lua (chunk and/or file) defining on_tick(), and optionally on_start() and '
@@ -200,6 +212,9 @@ def typed_schemas() -> dict:
         'read': (READ_TEXT, schema({'target': target, 'n': {'type': 'integer', 'minimum': 0},
                                     'offset': {'type': 'integer', 'minimum': 0}, 'layout': {'type': 'string'}},
                                    ['target'])),
+        'peek': (PEEK_TEXT, schema({'target': target, 'n': {'type': 'integer', 'minimum': 1, 'maximum': 64},
+                                    'offset': {'type': 'integer', 'minimum': 0}, 'owner': {'type': 'boolean'},
+                                    'regions': {'type': 'boolean'}}, ['target'])),
         'script': (SCRIPT_TEXT, schema({'object': target, 'function': {'type': 'string'}, 'raw': {'type': 'boolean'},
                                         'entry': {'type': 'integer', 'minimum': 0},
                                         'to': {'type': 'integer', 'minimum': 0}, 'match': {'type': 'string'}},
@@ -264,6 +279,17 @@ def export_schemas() -> dict:
                           'description': 'Class, struct or enum names to export.'},
                 'closure': {'type': 'integer', 'minimum': 0,
                             'description': 'Follow super chains and field references N steps (0: super chains only).'},
+                **common,
+            },
+        }),
+        'assets_export': (EXPORT_TEXT['assets_export'], {
+            'type': 'object', 'additionalProperties': False, 'required': ['classes'],
+            'properties': {
+                'classes': {'type': 'array', 'items': {'type': 'string'},
+                            'description': 'Class names (or path names); subclasses count.'},
+                'match': {'type': 'string', 'description': 'Only objects whose name holds it (any case).'},
+                'max': {'type': 'integer', 'minimum': 1, 'maximum': 2000,
+                        'description': 'Objects this call writes at most (2000).'},
                 **common,
             },
         }),
@@ -383,7 +409,7 @@ def check_arguments(schema: dict, arguments: dict) -> str | None:
         kinds = [option['type'] for option in spec['anyOf']] if 'anyOf' in spec else [spec['type']]
         good = any(isinstance(value, TYPES[kind]) and not (kind in ('integer', 'number') and isinstance(value, bool))
                    for kind in kinds)
-        if 'array' in kinds and isinstance(value, list) and key in ('file', 'fields', 'bases', 'status', 'kinds', 'types'):
+        if 'array' in kinds and isinstance(value, list) and key in ('file', 'fields', 'bases', 'status', 'kinds', 'types', 'classes'):
             good = all(isinstance(item, str) for item in value)
         if not good:
             return f'{key} must be {" or ".join(kinds)}, not {type(value).__name__}'
@@ -391,6 +417,8 @@ def check_arguments(schema: dict, arguments: dict) -> str | None:
             return f'{key} must be one of {", ".join(map(str, spec["enum"]))}, not {value!r}'
         if 'minimum' in spec and value < spec['minimum']:
             return f'{key} must be at least {spec["minimum"]}, not {value}'
+        if 'maximum' in spec and value > spec['maximum']:
+            return f'{key} must be at most {spec["maximum"]}, not {value}'
         if 'exclusiveMinimum' in spec and not value > spec['exclusiveMinimum']:
             return f'{key} must be more than {spec["exclusiveMinimum"]}, not {value}'
     return None
@@ -408,6 +436,8 @@ TYPED = {
                                       nonzero=a.get('nonzero', False), **_call(a)),
     'each': lambda tools, a: tools.each(cls=a['class'], fields=a.get('fields'), outer=a.get('outer'),
                                         live=a.get('live', True), max=a.get('max'), **_call(a)),
+    'peek': lambda tools, a: tools.peek(a['target'], a.get('n'), offset=a.get('offset', 0),
+                                        owner=a.get('owner', False), regions=a.get('regions', True), **_call(a)),
     'read': lambda tools, a: tools.read(a['target'], a.get('n'), offset=a.get('offset', 0), layout=a.get('layout'),
                                         **_call(a)),
     'script': lambda tools, a: tools.script(a['object'], a.get('function'), raw=a.get('raw', False),
@@ -482,6 +512,10 @@ def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', p
             return result(await tools.export_layout(
                 arguments['file'], arguments['types'], closure=arguments.get('closure'),
                 timeout=arguments.get('timeout'), max_chars=arguments.get('max_chars')))
+        if name_ == 'assets_export':
+            return result(await tools.assets_export(arguments['classes'], match=arguments.get('match'),
+                                                    max=arguments.get('max'), timeout=arguments.get('timeout'),
+                                                    max_chars=arguments.get('max_chars')))
         if name_ == 'sdk_dump':
             return result(await tools.sdk_dump(timeout=arguments.get('timeout'), functions=arguments.get('functions'),
                                                max_chars=arguments.get('max_chars')))

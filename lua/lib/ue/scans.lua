@@ -20,6 +20,11 @@
 --   owner = false};
 -- unreal.exec_entries{max}: every native function with its exec entry:
 --   rows {exec, name, owner}, more;
+-- unreal.peek(a [, {n, regions, owner}]): native.peek with Unreal kinds: a
+--   pointer to a live object is kind object (object {ref, name, class}); a
+--   value row whose low half is a pooled name index gets name_hint (a hint
+--   only: most small numbers decode to some name); owner: each heap row
+--   also gets owner, unreal.owner's row for it (one table walk);
 -- needs: ue
 if not ue then return end
 local U = unreal or {}
@@ -394,3 +399,56 @@ function U.owner(args)
   return rows
 end
 
+-- peek: native.peek's rows, objects and name hints added on a game-thread
+-- tick before its region lookups (each waits a tick, off the game thread).
+local PeekOptions = {'n:count', 'regions:boolean', 'owner:boolean'}
+function U.peek(a, opts)
+  opts = check.options(opts, PeekOptions, 'unreal.peek') or {}
+  P.enter(P.Margin)
+  local note
+  local function classify(rows, values)
+    local ok, why = pcall(P.wait_game)
+    if not ok then
+      note = 'no objects or name hints: ' .. tostring(why)
+      return
+    end
+    local name = namer()
+    for i, row in ipairs(rows) do
+      local v = values[i]
+      if row.kind == 'heap' and v & 7 == 0 then
+        local found, r = pcall(ue.object, v)
+        if found and r then
+          local info = ue.info(r)
+          row.kind, row.object = 'object', {ref = r, name = info.name, class = info.class_name}
+        end
+      elseif row.kind == 'value' and v ~= 0 then
+        local lo, hi = v & 0xffffffff, (v >> 32) & 0xffffffff
+        if lo > 0 and lo < 0x80000000 and hi < 0x10000 then
+          local found, text
+          if hi == 0 then found, text = pcall(name, lo)
+          else found, text = pcall(ue.name, lo, hi) end
+          if found and text then row.name_hint = text end
+        end
+      end
+      if (i & 7) == 0 then P.breathe() end
+    end
+  end
+  local out = native.peek(a, {n = opts.n, regions = opts.regions, classify = classify})
+  if opts.owner then
+    local list, at = {}, {}
+    for _, row in ipairs(out.rows) do
+      if row.kind == 'heap' or row.kind == 'mapped' then
+        local k = #list + 1
+        list[k], at[k] = row.ptr, row
+      end
+    end
+    if #list > 0 then
+      for i, found in ipairs(U.owner{addresses = list}) do
+        found.address = nil
+        at[i].owner = found.owner == false and false or found
+      end
+    end
+  end
+  if note then out.note = out.note and (out.note .. '; ' .. note) or note end
+  return out
+end

@@ -43,7 +43,9 @@ unconfirmed name.
   other places (a value map's keys, `owner`, `class`) show the readable
   name, and the document's `names` lists each readable name shown with its
   raw one. `sdk_dump` rows carry `readable` beside their own name and
-  parameters'.
+  parameters'. `assets_export` files keep raw values and add `names`
+  (raw to readable) for the names they hold, so a blind run's files and
+  a named run's compare.
 - **Arguments and chunks:** a path step (`get`, `each`, `unreal.get`), a
   proxy field or function, `unreal.field`, a function to call, a class
   filter and an exact object name take either name; the trailing `?` is
@@ -89,7 +91,9 @@ decode one into `{name: value}`; an unnamed field shows under its offset
 The labels files' rows of the running build (module, image size and
 timestamp) that carry a `sig` name the addresses `disasm`, `xrefs`,
 `touches` and `disp_scan` show: `label` beside an `address`, `<key>_label`
-beside any other. A row counts only where `labels_check` finds its
+beside any other. `peek` names a module row's value (`label`) and a
+qword's own address (`addr_label`), snapshotting a module only when a
+file holds a signed row at one of them. A row counts only where `labels_check` finds its
 signature in place; the first answer showing one checks the file once for
 that build (a notice says so), and later calls reuse it. A user name wins
 over a global one, and both over derived kinds.

@@ -5,7 +5,7 @@
     answer = await tools.lua('lua_read', chunk='return mem.modules()[1]')
     answer.text, answer.ok
 
-The typed reads (`find`, `get`, `each`, `read`) are thin wrappers over the shipped
+The typed reads (`find`, `get`, `each`, `read`, `peek`) are thin wrappers over the shipped
 library's `unreal.*` functions (lua/lib/ue/), which every call carries; `script`
 reads a Blueprint function's bytecode in one chunk, decodes it here (kismet.py) and
 names its operands in a second. The code verbs (`code`: disasm, xrefs and the rest)
@@ -21,6 +21,7 @@ import os
 import time
 from dataclasses import dataclass, replace
 
+from .. import assets as assets_module
 from .. import export as export_module
 from .. import identity, kismet, scripts
 from ..budget import DEFAULT_MAX_CHARS, DEFAULT_OPTIONS, Options, render
@@ -87,6 +88,14 @@ for _, f in ipairs(L.fields) do   -- pointers as "0x..." text, as results show a
   end
 end
 return out"""
+# peek: an address, or an object's address plus offset; unreal.peek where the ue module is loaded.
+PEEK_CHUNK = """local target, offset, n, owner, regions = ...
+local a
+if math.type(target) == 'integer' then a = target + offset
+else a = ue.info(unreal.ref(target)).address + offset end
+if ue and unreal then return unreal.peek(a, {n = n, owner = owner, regions = regions}) end
+if owner then error('peek: owner needs the ue module', 0) end
+return native.peek(a, {n = n, regions = regions})"""
 NATIVE_MEMBER_CHUNK = 'local object, offset, text = ...\nreturn unreal._.native_place(object, offset, text)'
 # script: the function and its bytecode (with the class's other scripts for an uber graph, whose events
 # enter it), then the decoded operands' names in one call. Properties are named by pairing each struct's
@@ -320,6 +329,32 @@ class Tools:
         (64) bytes, or a typed layout ('u8 phase, pad 3, f32 duration') decoded into named values."""
         return await self.typed('read', READ_CHUNK, [target, offset, n, layout], **call)
 
+    async def peek(self, target, n: int | None = None, *, offset: int = 0, owner: bool = False,
+                   regions: bool = True, session: str | None = None, timeout: float | None = None,
+                   max_chars: int | None = None) -> Answer:
+        """What n (8) qwords at an address (or an object's, at offset) hold, a row each: object, module (with
+        `label` where the host's checked labels name the value; `addr_label` the qword's own address), heap,
+        value (with name_hint) or unreadable."""
+        outcome = await self.client.run(chunk=PEEK_CHUNK, args=convert_args([target, offset, n, bool(owner),
+                                                                              bool(regions)]),
+                                        session=session, timeout=timeout)
+        value = outcome.envelope.get('value')
+        if outcome.ok and isinstance(value, dict) and self.code.labels and isinstance(value.get('rows'), list):
+            rows = [row for row in value['rows'] if isinstance(row, dict)]
+            wanted = {row.get('addr') for row in rows} | {row.get('ptr') for row in rows if row.get('kind') == 'module'}
+            try:
+                known = await self.code.label_names(wanted, outcome.notices)
+            except CallFailed as error:
+                known = {}
+                outcome.notices.append(f'labels: {error.message}; no names')
+            for row in rows:
+                if row.get('kind') == 'module' and row.get('ptr') in known:
+                    row['label'] = known[row['ptr']]
+                if row.get('addr') in known:
+                    row['addr_label'] = known[row['addr']]
+        return self._answer('peek', outcome, session=session or None, kept=bool(session), max_chars=max_chars,
+                            rename=True)
+
     async def native_member(self, object, offset: int, type: str, name: str, **call) -> Answer:
         """Appends a native member (a name for state reflection does not list) to the host's native members file,
         after checking it on the object's class chain: no overlap with a reflected field, inside the class."""
@@ -463,6 +498,25 @@ class Tools:
                           duration_ms=round((time.monotonic() - started) * 1000, 1))
         plain = replace(self.options, address_keys=frozenset(), address_suffixes=())
         return self._answer('sdk_dump', outcome, session=None, kept=False, max_chars=max_chars, options=plain)
+
+    async def assets_export(self, classes, *, match: str | None = None, max: int | None = None,
+                            timeout: float | None = None, max_chars: int | None = None) -> Answer:
+        """Each live object of the classes to its own JSON file under <home>/assets/<build key>/ (assets.py): a
+        summary back, never the data."""
+        started = time.monotonic()
+        try:
+            value = await assets_module.export_assets(
+                self.client, classes, match=match, max=max or assets_module.MAX_OBJECTS,
+                timeout=assets_module.DEFAULT_TIMEOUT if timeout is None else timeout, names=self.names)
+            envelope = {'ok': True, 'value': value}
+        except CallFailed as error:
+            envelope = failed(0, error.kind, error.message)
+        except OSError as error:
+            envelope = failed(0, 'runtime', f'assets_export: {error}')
+        outcome = Outcome(envelope, 0, self.client.connection.generation if self.client.connection else None,
+                          duration_ms=round((time.monotonic() - started) * 1000, 1))
+        plain = replace(self.options, address_keys=frozenset(), address_suffixes=())
+        return self._answer('assets_export', outcome, session=None, kept=False, max_chars=max_chars, options=plain)
 
     async def close(self):
         """Ends the mods' loops (no on_stop) and the code helper, if one started."""
