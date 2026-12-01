@@ -118,6 +118,25 @@ return {hp = pawn.Health, x = loc.X, team = pawn.PlayerState.TeamId}
   engine cannot make one. Each conversion costs as an engine call does
   (the engine-calls reference).
 
+## What an obfuscated field means
+
+Values and curve names only suggest it (two sizes read like ranges; a
+bool's value says nothing): find the code that reads it.
+
+1. Cheap clues first: neighbour fields with readable names, the field's
+   type and the class, struct or enum it holds, curve and asset names in
+   its value, its owner's `path` in the SDK dump.
+2. Its readers: the owner class's functions (`unreal.functions`), each
+   native one's `ue.params(fn).exec_addr`; `touches` from one of them with
+   the field's offset (`access` `read`) ranks the functions near the
+   class's code that use it. `disp_scan` sweeps the whole module, so a
+   common offset hits unrelated code: narrow it with `bases`, `same_base`
+   or a second offset of the same block.
+3. Read each hit (`disasm` `whole`, or decompile: the static-tool
+   reference): the branch or formula using the field names it. A
+   Blueprint function's reads are in its bytecode (`script`, `match` the
+   field's name).
+
 ## Scans
 
 Every scan and walk (`find`, `each` and the scans below) takes one
