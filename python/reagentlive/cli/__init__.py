@@ -25,7 +25,6 @@ one JSON object per line while it runs. Exit codes: 0 answered, 1 the call faile
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import sys
 
@@ -33,7 +32,9 @@ from ..budget import DEFAULT_MAX_CHARS
 from ..budget.result import refusal
 from ..client.client import DEFAULT_PREFIX, DEFAULT_STALL, DEFAULT_TIMEOUT, Client, convert_args
 from ..code import VERBS as CODE_VERBS
+from .. import runtime
 from ..log import CallLog
+from ..runtime import ParentWatch
 from ..verbs import Tools
 from . import mod_run
 
@@ -270,9 +271,9 @@ def main(argv=None) -> int:
         from ..mcp import build, serve
         project = load_project(args)
         client = Client(args.prefix, args.pid, stall=args.stall)
-        server = build(Tools(client, CallLog(args.log, client='mcp')), read_only=args.read_only, name=args.name,
-                       project=project)
-        anyio.run(serve, server)
+        tools = Tools(client, CallLog(args.log, client='mcp'))
+        server = build(tools, read_only=args.read_only, name=args.name, project=project)
+        anyio.run(serve, server, tools, ParentWatch(), backend_options={'loop_factory': runtime.Loop})
         return 0
     utf8_output()
     if args.command == 'mod':
@@ -283,4 +284,4 @@ def main(argv=None) -> int:
             return 2
     if args.command != 'verb':
         load_project(args)  # its lua/ joins the scripts describe lists
-    return asyncio.run(command(args))
+    return runtime.run(command(args))

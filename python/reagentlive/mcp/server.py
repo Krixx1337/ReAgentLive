@@ -13,12 +13,16 @@ scripts (DIR/lua/) (verbs/project.py). Needs the MCP Python SDK 2 (`mcp>=2`).
 """
 from __future__ import annotations
 
+import os
+
+import anyio
 from mcp import types
 from mcp.server.lowlevel import Server
 
 from ..budget import DEFAULT_MAX_CHARS
 from ..budget.result import refusal
 from ..client.client import DEFAULT_TIMEOUT, MAX_TIMEOUT
+from ..runtime import ParentWatch
 from ..verbs import Tools
 from ..verbs.project import Project
 
@@ -448,7 +452,32 @@ def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', p
                   on_list_tools=list_tools, on_call_tool=call_tool)
 
 
-async def serve(server: Server):
+CLOSE_WAIT = 5.0   # seconds for the mods and the code helper to end when the server exits
+
+
+async def serve(server: Server, tools: Tools | None = None, parent: ParentWatch | None = None):
+    """Serves `server` on stdio until stdin ends or, with `parent`, until the process that started this one
+    exits (its stdin may never end then: a pipe handle another process inherited). Either way the mods and
+    the code helper end first (`tools.close`, bounded by CLOSE_WAIT). A gone parent ends the process at
+    once after that: the SDK's stdin thread may sit in a read that never returns."""
     from mcp.server.stdio import stdio_server
-    async with stdio_server() as (read, write):
-        await server.run(read, write, server.create_initialization_options())
+
+    async def close():
+        if tools is not None:
+            with anyio.move_on_after(CLOSE_WAIT, shield=True):
+                await tools.close()
+
+    async def orphaned():
+        await parent.wait_gone()
+        await close()
+        os._exit(0)
+
+    try:
+        async with anyio.create_task_group() as group:
+            if parent is not None:
+                group.start_soon(orphaned)
+            async with stdio_server() as (read, write):
+                await server.run(read, write, server.create_initialization_options())
+            group.cancel_scope.cancel()
+    finally:
+        await close()
