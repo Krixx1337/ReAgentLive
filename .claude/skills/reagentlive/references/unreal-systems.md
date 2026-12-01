@@ -24,12 +24,23 @@
 - "Why can't I do X?": find the action's definition asset (`name_find`
   its name) and decode its blocking or required tag containers; then find
   which effect grants that tag.
-- A tag the game defines in native code leads to the code sending it:
-  `mem.search` the tag text in the image, `xrefs` the string's start (one
-  `lea` in a start-up function that registers it), `disasm` there: the
-  `lea rcx, [rip+…]` before the registration call is the tag's global;
-  its `xrefs` `load` rows are the code using the tag. Try this before
-  `touches` when the system raises tagged events or cues.
+- **From a native tag to the code using it.** Native tags are globals: a
+  start-up function `lea`s the tag's text, registers it and stores the
+  result (a name or tag struct) into a global; code that tests, adds or
+  sends the tag loads that global. Try this before `touches` when the
+  system raises tagged events or cues:
+  1. `mem.search{text = '<Tag.Full.Name>'}` over the main module (a
+     `name_find` hit only proves the name is pooled, not where code
+     names it); take a hit that starts the string.
+  2. `xrefs` that address: a `lea` row whose `function` is the start-up
+     initialiser (often one long function registering many tags).
+  3. `disasm` around that row: after the registration call, a
+     RIP-relative store (`mov [rip+…], …`) writes the tag's global;
+     `lea rcx, [rip+…]` before the call can be the same global.
+  4. `xrefs` the global (add `loose` when it returns little): `load`
+     and `lea` rows are the consumers; `disasm` `whole` each.
+  5. Check the global live: `mem.u32` at it is the tag's pooled name
+     index; `ue.name(index)` must print the tag text.
 
 ## Attributes and effects
 
@@ -80,6 +91,11 @@
   around the offset it names.
 - **Which Blueprints read a name or tag:** `unreal.refs{name = ...}`, then
   `script` on each hit.
+- **Which Blueprints call a function:** `unreal.refs{fn = ...}` (a ref,
+  `Class:Fn`, or a bare name for every function of that name): `direct`
+  counts calls on its address, `by_name` virtual calls by its name (any
+  class's function of that name). `refs{name}` never finds calls.
+  Native callers: `xrefs` on its `exec_addr`.
 - With an SDK dump, a function's `CallFunc_*` locals name every call it
   makes: grep the dump's parameter structs for a `CallFunc_*_ReturnValue`
   to list every Blueprint that makes one.

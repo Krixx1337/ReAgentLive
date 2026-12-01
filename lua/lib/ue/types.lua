@@ -1,6 +1,6 @@
 -- types.lua: refs, objects and types for the ue library (unreal.*).
 -- unreal.ref(x): a ref from a ref, a ref value, its text (ue:Class@0x...#i),
---   a proxy (unreal.obj), an address, an exact name (a miss names those differing only in case;
+--   a proxy (unreal.obj), an address (an integer or "0x..." text), an exact name (a miss names those differing only in case;
 --   an asset before the Package of its name), a path name (/Script/Pkg.Object; outers joined by . or :) or
 --   a row holding one as ref; every unreal.* function takes these. A row
 --   is what find, each and an object field's get give; a name found once is
@@ -71,6 +71,7 @@ function U.ref(x, depth)
   end
   if kind == 'string' then
     if sfind(x, '^ue:[^@%s]*@0[xX]%x+#%d') then return ue.ref(x) end  -- a ref's printed text
+    if sfind(x, '^0[xX]%x+$') then return U.ref(tonumber(x), (depth or 0) + 1) end  -- an address as text
     local near = {}
     local hit = P.named(x, near)
     if not hit then error('unreal.ref: no object named ' .. x .. P.name_hint(x, near), 2) end

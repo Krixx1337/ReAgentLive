@@ -84,7 +84,7 @@ most 2 at once; errors restart it, 3 turn it off; `mod_stop` runs
 | write a chunk: `args`, ticks, yields, the deadline, a long loop, a script file | [references/chunks.md](references/chunks.md) |
 | shape a result, hand a ref on, get a digest or `truncated`, or keep state in a session | [references/results-and-sessions.md](references/results-and-sessions.md) |
 | read Unreal objects, fields, FText, functions, find which class has a field or what an obfuscated one means, which virtuals a class overrides, or run a scan (`field_find`, `census`, `name_find`, `refs`, `owner`, `route`, `exec_entries`), or dump or grep the SDK (`sdk_dump`) or assets (`assets_export`) | [references/unreal.md](references/unreal.md) |
-| ask about tags, attributes, "why can't I do X", replication, a native interface getter, Blueprint or anim logic | [references/unreal-systems.md](references/unreal-systems.md) |
+| ask about tags (from a native tag to the code using it), attributes, "why can't I do X", replication, a native interface getter, Blueprint or anim logic, or which Blueprints call a function | [references/unreal-systems.md](references/unreal-systems.md) |
 | meet a new Unreal game, `prologue: "unchecked"`, or a layout group off | [references/unreal-new-engine.md](references/unreal-new-engine.md) |
 | read a native object: a module, vtable, RTTI, its inner tables, a pointer chain, or what a global's qwords hold (`peek`) | [references/native-objects.md](references/native-objects.md) |
 | need state no reflected field shows: padding, an unreflected object or container, a memory search, which bytes react | [references/hidden-state.md](references/hidden-state.md) |

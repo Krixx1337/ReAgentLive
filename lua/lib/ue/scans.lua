@@ -12,9 +12,11 @@
 -- unreal.name_find{text, max, exact, cursor}: pooled names holding text
 --   (any case), names no object carries too (tags, rows): rows {index,
 --   name} and the cursor to go on from (nil at the end);
--- unreal.refs{name or index, max}: the functions whose bytecode uses that
---   name (EX_NameConst): rows {fn, name, owner, offset, count}, more,
---   {functions, with_bytecode, note?} (note: what no rows means);
+-- unreal.refs{name or index or fn, max}: the functions whose bytecode uses
+--   that name (EX_NameConst), or calls function fn (direct by its address,
+--   by_name through a virtual call by its name): rows {fn, name, owner,
+--   offset, count, direct?, by_name?}, more, {functions, with_bytecode,
+--   calls? (the functions fn named), note?} (note: what no rows means);
 -- unreal.owner{addresses}: per address, the object whose memory holds it:
 --   rows {address, ref, name, class, offset, size, outer?} or {address,
 --   owner = false};
@@ -35,7 +37,7 @@ local check = check
 check.namespace(U, 'unreal')
 
 local ue, mem = ue, mem
-local type, ipairs, error, pcall, tostring = type, ipairs, error, pcall, tostring
+local type, ipairs, pairs, error, pcall, tostring = type, ipairs, pairs, error, pcall, tostring
 local mtype, mmin, mmax = math.type, math.min, math.max
 local slower, sfind, spack, smatch = string.lower, string.find, string.pack, string.match
 local tsort = table.sort
@@ -229,35 +231,14 @@ local function header_namer(name_of)
   end
 end
 
--- unreal.refs{name or index, max (512)}: functions whose bytecode holds
--- the name (its text, or its pooled index: a name_find row's) as an
--- EX_NameConst operand.
-local RefsOptions = {'name:string', 'index:index', 'max:count'}
-function U.refs(args)
-  args = check.options(args, RefsOptions, 'unreal.refs') or {}
-  local index = args.index
-  if (args.name == nil) == (index == nil) then error('unreal.refs: give {name = ...} or {index = ...}, one of them', 2) end
-  if args.name then
-    local found = U.name_index(args.name)
-    if not found then error('unreal.refs: the name pool has no name ' .. args.name, 2) end
-    index = found.index
-  end
-  local pattern = NameConst .. spack('<i4', index)
-  local max = args.max or 512
-  local name_of, classes, rows = namer(), {}, {}
-  local outer_name = header_namer(name_of)
-  local outer_at = ue.layout().object.outer
+-- Every function object in the table, in slot order: visit(r, i, name index, address, code) per function
+-- (code: its bytecode, '' for a native one, nil when unreadable; with want_code only); visit returning true
+-- stops the walk. Returns {functions, with_bytecode}. Spans ticks: yielded() runs after each yield (a cache
+-- by address goes stale: the game may free and reuse an address).
+local function each_function(visit, want_code, yielded)
+  yielded = yielded or function() end
+  local classes = {}
   local functions, scripted = 0, 0
-  local function summary()
-    local s = {functions = functions, with_bytecode = scripted}
-    if #rows == 0 then
-      s.note = 'searched only script bytecode (EX_NameConst operands in ' .. scripted .. ' Blueprint/script functions); '
-               .. 'native C++ code, values stored in objects (defaults, assets, data table rows), config and names built at '
-               .. 'run time are not seen, so no rows means no '
-               .. 'script function names it, not that the name is unused'
-    end
-    return s
-  end
   P.enter(P.Margin)
   P.wait_game()
   local first, count = 0, ue.count()
@@ -270,30 +251,157 @@ function U.refs(args)
         -- The slot must still hold the object the batch saw: a yield lets the game free and reuse it.
         local r = ue.ref(idx[i])
         if r and ue.info(r).address ~= at[i] then r = nil end
-        local ok, code = false, nil
-        if r then ok, code = pcall(ue.script, r) end
-        if r and ok and #code > 0 then
-          scripted = scripted + 1
-          local hit, hits = sfind(code, pattern, 1, true), 0
-          local offset = hit
-          while hit do
-            hits = hits + 1
-            hit = sfind(code, pattern, hit + 1, true)
+        if r then
+          local code
+          if want_code then
+            local ok, bytes = pcall(ue.script, r)
+            code = ok and bytes or nil
+            if code and #code > 0 then scripted = scripted + 1 end
           end
-          if hits > 0 then
-            if #rows >= max then return rows, true, summary() end
-            local outer = mem.readable(at[i] + outer_at, 8) and mem.ptr(at[i] + outer_at)
-            rows[#rows + 1] = {fn = r, name = name_of(nm[i]), owner = outer_name(outer), offset = offset - 1, count = hits}
-          end
+          if visit(r, i, nm[i], at[i], code) then return {functions = functions, with_bytecode = scripted} end
         end
-        if P.breathe() then outer_name = header_namer(name_of) end
+        if P.breathe() then yielded() end
       end
-      if (cold or (i & 63) == 0) and P.breathe() then outer_name = header_namer(name_of) end
+      if (cold or (i & 63) == 0) and P.breathe() then yielded() end
     end
     first = first + Batch
-    if P.breathe() then outer_name = header_namer(name_of) end
+    if P.breathe() then yielded() end
   end
-  return rows, false, summary()
+  return {functions = functions, with_bytecode = scripted}
+end
+
+-- The pooled name indexes a text stands for: its own, else the raw names a host's readable name maps to.
+local function name_indexes(text)
+  local found = U.name_index(text)
+  if found then return {found.index} end
+  local out = {}
+  for _, raw in ipairs(P.alias_any and P.alias_any(text) or {}) do
+    local hit = U.name_index(raw)
+    if hit then out[#out + 1] = hit.index end
+  end
+  return #out > 0 and out or nil
+end
+
+-- The functions refs{fn} looks for: {addresses = {[address] = true}, indexes = {name index...}, names}.
+local function call_targets(fn)
+  local refs = {}
+  local text = type(fn) == 'string' and fn or nil
+  local bare = text and not sfind(text, '^ue:') and not sfind(text, '^0[xX]%x+$') and not sfind(text, '[.:/]')
+  if bare then
+    local indexes = name_indexes(text)
+    if not indexes then error('unreal.refs: no function named ' .. text .. ' (the name pool has no such name)', 3) end
+    local wanted = {}
+    for _, index in ipairs(indexes) do wanted[index] = true end
+    each_function(function(r, _, name) if wanted[name] then refs[#refs + 1] = r end end, false)
+    if #refs == 0 then error('unreal.refs: no function named ' .. text .. ' (the name exists, no function has it)', 3) end
+  else
+    local ok, r = pcall(U.ref, fn)
+    if not ok then error('unreal.refs: fn: ' .. tostring(r), 3) end
+    local class_name = ue.info(r).class_name
+    if not smatch(class_name or '', 'Function$') then
+      error('unreal.refs: fn is a ' .. tostring(class_name) .. ', not a function', 3)
+    end
+    refs[1] = r
+  end
+  local addresses, indexes, names, seen = {}, {}, {}, {}
+  for _, r in ipairs(refs) do
+    local info = ue.info(r)
+    addresses[info.address] = true
+    names[#names + 1] = (info.outer and ue.info(info.outer).name .. ':' or '') .. info.name
+    local found = U.name_index(info.name)
+    if found and not seen[found.index] then seen[found.index], indexes[#indexes + 1] = true, found.index end
+  end
+  return {addresses = addresses, indexes = indexes, names = names, refs = refs}
+end
+
+-- unreal.refs{name or index or fn, max (512)}: functions whose bytecode
+-- holds the name (its text, a host's readable name, or its pooled index: a
+-- name_find row's) as an EX_NameConst operand; or, with fn (a function: a
+-- ref, its text, an address, a path Class:Fn, or a bare name for every
+-- function of that name), the functions whose bytecode calls it: direct
+-- (EX_FinalFunction, EX_LocalFinalFunction, EX_CallMath on its address)
+-- or by_name (EX_VirtualFunction, EX_LocalVirtualFunction on its name: any
+-- class's function of that name). Matches are raw bytes after the opcode.
+local RefsOptions = {'name:string', 'index:index', 'fn', 'max:count'}
+local FinalFunction, LocalFinalFunction, CallMath = '\x1c', '\x46', '\x68'
+local VirtualFunction, LocalVirtualFunction = '\x1b', '\x45'
+local function count_of(code, pattern)
+  local hit, hits = sfind(code, pattern, 1, true), 0
+  local first = hit
+  while hit do
+    hits = hits + 1
+    hit = sfind(code, pattern, hit + 1, true)
+  end
+  return hits, first
+end
+function U.refs(args)
+  args = check.options(args, RefsOptions, 'unreal.refs') or {}
+  local given = (args.name ~= nil and 1 or 0) + (args.index ~= nil and 1 or 0) + (args.fn ~= nil and 1 or 0)
+  if given ~= 1 then error('unreal.refs: give {name = ...}, {index = ...} or {fn = ...}, one of them', 2) end
+  local direct, by_name = {}, {}   -- the patterns: direct calls (on an address), by name (a name index)
+  local targets
+  if args.fn ~= nil then
+    targets = call_targets(args.fn)
+    for address in pairs(targets.addresses) do
+      local p = spack('<I8', address)
+      direct[#direct + 1] = FinalFunction .. p
+      direct[#direct + 1] = LocalFinalFunction .. p
+      direct[#direct + 1] = CallMath .. p
+    end
+    for _, index in ipairs(targets.indexes) do
+      local p = spack('<i4', index)
+      by_name[#by_name + 1] = VirtualFunction .. p
+      by_name[#by_name + 1] = LocalVirtualFunction .. p
+    end
+  else
+    local indexes = args.index and {args.index} or name_indexes(args.name)
+    if not indexes then
+      error('unreal.refs: the name pool has no name ' .. args.name .. ' (nor does the host\'s names map); '
+            .. 'unreal.name_find{text = ...} searches by part', 2)
+    end
+    for _, index in ipairs(indexes) do by_name[#by_name + 1] = NameConst .. spack('<i4', index) end
+  end
+  local max = args.max or 512
+  local name_of, rows = namer(), {}
+  local outer_name = header_namer(name_of)
+  local outer_at = ue.layout().object.outer
+  local cut = false
+  local seen = each_function(function(r, _, name, address, code)
+    if not code or #code == 0 then return false end
+    local hits_direct, hits_name, first = 0, 0, nil
+    for _, pattern in ipairs(direct) do
+      local n, at = count_of(code, pattern)
+      hits_direct = hits_direct + n
+      if at and (not first or at < first) then first = at end
+    end
+    for _, pattern in ipairs(by_name) do
+      local n, at = count_of(code, pattern)
+      hits_name = hits_name + n
+      if at and (not first or at < first) then first = at end
+    end
+    if hits_direct + hits_name == 0 then return false end
+    if #rows >= max then cut = true return true end
+    local outer = mem.readable(address + outer_at, 8) and mem.ptr(address + outer_at)
+    local row = {fn = r, name = name_of(name), owner = outer_name(outer), offset = first - 1,
+                 count = hits_direct + hits_name}
+    if targets then row.direct, row.by_name = hits_direct, hits_name end
+    rows[#rows + 1] = row
+    return false
+  end, true, function() outer_name = header_namer(name_of) end)
+  if targets then seen.calls = targets.names end
+  if #rows == 0 then
+    if targets then
+      seen.note = 'searched only script bytecode (calls in ' .. seen.with_bytecode .. ' Blueprint/script functions); '
+                  .. 'native C++ callers (xrefs on its exec address: ue.params(fn).exec_addr), delegates bound to it and '
+                  .. 'calls by a name built at run time are not seen, so no rows means no script function calls it'
+    else
+      seen.note = 'searched only script bytecode (EX_NameConst operands in ' .. seen.with_bytecode .. ' Blueprint/script functions); '
+                  .. 'native C++ code, values stored in objects (defaults, assets, data table rows), config and names built at '
+                  .. 'run time are not seen, so no rows means no '
+                  .. 'script function names it, not that the name is unused; a function\'s script callers: refs{fn = ...}'
+    end
+  end
+  return rows, cut, seen
 end
 
 -- unreal.exec_entries{max (100000)}: every native function (FUNC_Native: a

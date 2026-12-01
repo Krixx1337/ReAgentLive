@@ -2,7 +2,8 @@
 -- (unreal.*). The client sends the part of the host's names map a call
 -- mentions and the whole native members file ahead of the call (its
 -- prelude); a host that supplies neither changes nothing here.
--- Readable names: a path step, a field or function on a proxy,
+-- Readable names: a path step, a field or function on a proxy, unreal.refs'
+--   name and fn,
 --   unreal.field's name, a function name to call, a class filter
 --   (unreal.find{class}, each) and an exact object name take a readable
 --   name where reflection holds the raw one; an entry naming an owner, a
@@ -85,6 +86,16 @@ function P.alias_raws(want)
   for _, e in ipairs(entries) do
     if not e.owners and not e.type and not e.size then out[#out + 1] = e.raw end
   end
+  return #out > 0 and out or nil
+end
+
+-- Every raw name a readable one stands for, whatever owner, type or size it names (a name constant, a
+-- function by name), or nil.
+function P.alias_any(want)
+  local entries = type(want) == 'string' and P.aliases[bare(want)]
+  if not entries then return nil end
+  local out = {}
+  for _, e in ipairs(entries) do out[#out + 1] = e.raw end
   return #out > 0 and out or nil
 end
 

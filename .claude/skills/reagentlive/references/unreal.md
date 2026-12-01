@@ -157,9 +157,10 @@ bool's value says nothing): find the code that reads it.
 2. Its readers: the owner class's functions (`unreal.functions`), each
    native one's `ue.params(fn).exec_addr`; `touches` from one of them with
    the field's offset (`access` `read`) ranks the functions near the
-   class's code that use it. `disp_scan` sweeps the whole module, so a
-   common offset hits unrelated code: narrow it with `bases`, `same_base`
-   or a second offset of the same block.
+   class's code that use it. `disp_scan` sweeps the whole module (reads,
+   writes and `lea` unless `access` says), so a common offset hits
+   unrelated code: narrow it with `bases`, `same_base` or a second offset
+   of the same block (the code-tools reference).
 3. Read each hit (`disasm` `whole`, or decompile: the static-tool
    reference): the branch or formula using the field names it. A
    Blueprint function's reads are in its bytecode (`script`, `match` the
@@ -189,8 +190,9 @@ The `find` and `each` tools always answer `{rows, more, note?}`.
 Scans span ticks and finish across a loading screen: `unreal.census`
 (instances per class), `unreal.field_find` (fields by name, type or held
 class), `unreal.name_find` (pooled names, with a cursor),
-`unreal.refs` (functions whose bytecode uses a name; no rows only means no
-script bytecode names it, as its summary's `note` says), `unreal.owner` (the
+`unreal.refs` (functions whose bytecode uses a name, `refs{name}`, or
+calls a function, `refs{fn}`; no rows only means no script bytecode does,
+as its summary's `note` says), `unreal.owner` (the
 object holding an address), `unreal.route` (reference chains to an
 object), `unreal.exec_entries` (native functions' entries).
 The headers in `lua/lib/ue/` (`scans.lua`, `route.lua`, `fields.lua`, `sdk.lua`) say what each returns.
