@@ -61,6 +61,13 @@
   at a known value, or for the bytes a getter returned in the same chunk.
   Scope it (`from`/`to` of a module or region, `align`, `writable`).
   Who holds an object: search its address (`string.pack('<I8', addr)`,
-  `align = 8`), then `unreal.owner` on the hits.
+  `align = 8`), then `unreal.owner` on the hits. Hits in the agent's own
+  image are left out: the third result counts them (`own = true` keeps
+  them).
+- **Which pages are resident** (a protector's lazily decrypted code, a
+  buffer the game touched): `mem.resident(a, n)` gives runs of pages the
+  working set holds, nothing faulted in. A resident page's `protect` is
+  its page-table entry's now (per page: a written copy-on-write page reads
+  `rw-`); `mem.region` gives the region's view.
 - Heap hits that change between two searches a second apart are per-frame
   temporaries: never a place to read from later.
