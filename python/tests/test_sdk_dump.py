@@ -246,6 +246,39 @@ def test_one_state_dumps_to_one_file_and_a_failed_write_leaves_the_old_one(fake,
     assert sorted(os.listdir(home / 'sdk')) == [os.path.basename(path)]   # the temp file is gone
 
 
+def test_a_page_killed_at_its_deadline_is_read_again_a_bounded_number_of_times(fake, home):
+    types, enums = _world()
+    pages = _serve(fake, types, enums)
+    serve_page = fake.handlers[export.SDK_PAGE_CHUNK]
+    kills = {2: 2}   # page from slot 2: killed twice, then read
+
+    async def stalls(request, conn):
+        after = request.args[0]
+        if kills.get(after):
+            kills[after] -= 1
+            pages.append((after, None))
+            return Error('limit', 'deadline (4000 us)')
+        return await serve_page(request, conn)
+    fake.on(export.SDK_PAGE_CHUNK, stalls)
+    summary = _dump(fake)
+    assert summary['pages'] == 3 and summary['retried'] == 2 and summary['types'] == 4
+    assert [after for after, _ in pages] == [0, 2, 2, 2, 4]
+
+    kills[2] = export.SDK_PAGE_RETRIES + 1   # one more than the retries: the error stands
+    with pytest.raises(CallFailed, match=r'deadline \(4000 us\)') as info:
+        _dump(fake)
+    assert info.value.kind == 'limit'
+
+    async def too_big(request, conn):
+        pages.append((request.args[0], 'big'))
+        return Error('limit', 'result is 17000000 bytes, past max_bytes')
+    fake.on(export.SDK_PAGE_CHUNK, too_big)
+    del pages[:]
+    with pytest.raises(CallFailed, match='max_bytes'):
+        _dump(fake)
+    assert pages == [(0, 'big')]   # only a deadline kill is retried
+
+
 def test_no_game_thread_tick_is_a_clear_error(fake, home):
     async def key(request, conn):
         return KEY

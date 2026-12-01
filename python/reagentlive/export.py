@@ -39,6 +39,7 @@ DEFAULT_SDK_TIMEOUT = 120.0   # seconds per page
 SDK_PAGE_ROWS = 4000          # rows (owners, fields, enums) a page holds, whole owners only
 SDK_TICK_WAIT = 10.0          # how long the dump waits for a game-thread tick
 SDK_UNREADABLE_SHOWN = 20     # unreadable owners named in the result (all are counted)
+SDK_PAGE_RETRIES = 3          # times a page killed at its tick deadline is read again (pages are pure reads)
 
 MODULE_KEY_CHUNK = """local m = ...
 local mods = mem.modules()
@@ -681,6 +682,13 @@ def _no_tick(probe, waited: float):
     return CallFailed(error.get('kind', 'agent'), message)
 
 
+def _deadline_killed(outcome) -> bool:
+    """Whether a page call died at its tick deadline (a stall in the game, not the walk); other limits stand."""
+    error = outcome.envelope.get('error') or {}
+    return (not outcome.ok and error.get('kind') == 'limit'
+            and str(error.get('message', '')).startswith('deadline ('))
+
+
 async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: int = SDK_PAGE_ROWS) -> dict:
     """Walks every loaded class, script struct and enum into this build's SDK file (`sdk_path`), merged with
     the rows already there: a type or enum seen again replaces its rows (a type's fields with it), one not
@@ -698,11 +706,16 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
     new_types: dict[str, tuple[dict, list[dict]]] = {}
     new_enums: dict[str, dict] = {}
     unreadable: set[str] = set()
-    after, pages = 0, 0
+    after, pages, retried, tries = 0, 0, 0, 0
     while after is not None:
-        page = _check_outcome(await client.run(chunk=SDK_PAGE_CHUNK, args=[after, page_rows], timeout=timeout,
-                                               max_bytes=EXPORT_MAX_BYTES)) or {}
-        pages += 1
+        outcome = await client.run(chunk=SDK_PAGE_CHUNK, args=[after, page_rows], timeout=timeout,
+                                   max_bytes=EXPORT_MAX_BYTES)
+        if _deadline_killed(outcome) and tries < SDK_PAGE_RETRIES:
+            tries += 1                  # a random stall at the wrong moment: read the same page again
+            retried += 1
+            continue
+        page = _check_outcome(outcome) or {}
+        pages, tries = pages + 1, 0
         for item in page.get('types') or []:
             new_types[item['path']] = _sdk_type_rows(item)
         for item in page.get('enums') or []:
@@ -748,6 +761,7 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
         'kept': len((old_paths - new_paths) & final_paths),
         'unreadable': len(unreadable),
         'pages': pages,
+        'retried': retried,
         'elapsed_s': round(time.monotonic() - started, 2),
     }
     removed = len(old_paths - final_paths)
