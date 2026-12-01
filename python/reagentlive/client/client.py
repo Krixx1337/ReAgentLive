@@ -226,21 +226,38 @@ class Client:
         self.sessions: set[str] = set()          # named on the current connection
         self.lost_sessions: dict[str, str] = {}  # named on an earlier connection, not since: why it is gone
         self._connect_lock: asyncio.Lock | None = None
+        self.exited: int | None = None    # the target process that exited, until another agent is found
+        self.switched: str | None = None  # the notice for the first call that reaches that new agent
         self._next = secrets.randbelow(0xFFFF0000) + 1   # unique across reconnects; joins the DLL log
 
     # Finding the agent
     def _status(self) -> StatusView:
-        """The status view, found again when its process is gone (with no pid pinned)."""
+        """The status view, found again when its process is gone (with no pid pinned). Until another agent is
+        found, failures say the last target exited; the first call that reaches a new one carries a notice."""
         if self.view is not None and not self.view.process_alive():
+            gone = self.view.pid
             self.view.close()
             self.view = None
+            self.exited = gone
+            why = f'the target process {gone} exited'
+            self.lost_sessions.update(dict.fromkeys(self.sessions, why))
+            self.sessions = set()
+            if self.connection is not None:
+                self.connection.abort(why)
             if self.pid is not None:
-                raise CallFailed('agent', f'the target process {self.pid} exited')
+                raise CallFailed('agent', f'{why} (this client is pinned to it: --pid)')
         if self.view is None:
             try:
                 self.view = status_module.find(self.prefix, self.pid)
             except StatusError as error:
+                if self.exited is not None:
+                    raise CallFailed('agent', f'the target process {self.exited} exited, so its agent, sessions and '
+                                              f'mods are gone; {error}') from None
                 raise CallFailed('agent', str(error)) from None
+            if self.exited is not None:
+                self.switched = (f'connected to the agent in process {self.view.pid}: the earlier target, process '
+                                 f'{self.exited}, exited, so its sessions and mods are gone')
+                self.exited = None
         return self.view
 
     def header(self):
@@ -256,6 +273,8 @@ class Client:
         if self._connect_lock is None:
             self._connect_lock = asyncio.Lock()
         async with self._connect_lock:
+            if self.view is not None:
+                self._status()   # a target that exited: say so now, not after a send into its closed pipe
             current = self.connection
             if current is not None and current.alive:
                 header = self.view.header() if self.view is not None else None
@@ -307,7 +326,7 @@ class Client:
         try:
             view = self.view
             if view is not None and not view.process_alive():
-                return f'{why}: the target process exited'
+                return f'{why}: the target process {view.pid} exited'
             header = view.header() if view is not None else None
         except (StatusError, CallFailed):
             return why
@@ -361,6 +380,9 @@ class Client:
             if session and session in self.lost_sessions and session not in self.sessions:
                 outcome.notices.append(f'session {session} is new: {self.lost_sessions[session]}, so its globals '
                                        'and `last` are gone')
+            if self.switched is not None:
+                outcome.notices.append(self.switched)
+                self.switched = None
             request_id = outcome.request_id = self._request_id()
             if session:
                 self.sessions.add(session)
