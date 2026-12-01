@@ -26,11 +26,10 @@ U._ = P
 local check = check
 check.namespace(U, 'unreal')
 
-local ue, mem, rl = ue, mem, rl
-local type, ipairs, pairs, error, pcall, tostring = type, ipairs, pairs, error, pcall, tostring
+local ue, mem = ue, mem
+local type, ipairs, error, pcall, tostring = type, ipairs, error, pcall, tostring
 local mtype, mmin, mmax = math.type, math.min, math.max
-local sformat, slower, sfind, spack, sunpack, ssub, smatch =
-  string.format, string.lower, string.find, string.pack, string.unpack, string.sub, string.match
+local slower, sfind, spack, smatch = string.lower, string.find, string.pack, string.match
 local tsort = table.sort
 
 local Batch = 1024
