@@ -32,7 +32,8 @@ import os
 import time
 from dataclasses import dataclass, replace
 
-from ..budget import DEFAULT_MAX_CHARS, DEFAULT_OPTIONS, Options, render
+from ..budget import DEFAULT_MAX_CHARS, DEFAULT_OPTIONS, Options, display, render
+from ..budget.render import dumps
 from ..client.client import Client, Outcome, failed
 from ..client.connection import CallFailed
 from ..client.snapshot import CopyFailed, SnapshotCache, copy_range
@@ -49,6 +50,7 @@ VERBS = tuple(TIMEOUTS)
 MAIN_DEFAULT = {'disp-scan', 'sig-check', 'labels-sign', 'labels-port', 'labels-check'}
 PATH_KEYS = (('file',), ('save', 'file'), ('save', 'labels'))
 XREFS_LIMIT = 64          # xrefs rows per page by default (view.limit; 0: all)
+DISASM_ROOM = 1000        # characters a disasm page leaves under max_chars for the status, notices and keys
 # How each verb narrows a result too big for max_chars (the digest's way on: these tools keep no session).
 HINT = 'narrow the arguments'
 HINTS = {'disasm': 'give a smaller count, or page with view {cursor: next_cursor}',
@@ -230,6 +232,57 @@ def explain_stop(value: dict, snapshots: list, live, notices: list[str]):
                        f'(lua_read mem.region({page:#x}) shows its protection)')
 
 
+def explain_walk(value: dict, args: dict, notices: list[str]):
+    """A `whole` the helper had to walk (no exception-table entry holds the address): unless the address starts
+    the unlisted piece holding it, it may be mid-function and the walk run on into the next function. The
+    notice goes first, before a snapshot's; a page asked with view.cursor gets none."""
+    view = args.get('view')
+    if value.get('bounds') != 'walk' or (isinstance(view, dict) and 'cursor' in view):
+        return
+    address = _number(value.get('address'))
+    piece = value.get('piece') if isinstance(value.get('piece'), dict) else {}
+    if address is None or _number(piece.get('start')) == address:
+        return
+    notices.insert(0, f'disasm whole walked from {address:#x} (bounds walk): no exception-table entry holds it, so '
+                      f'the listing may start mid-function and run on into the next one. bounds pdata needs an '
+                      f'address inside a function the exception table lists; else start at a known start (a call '
+                      f'target, an xrefs hit) or give a small count')
+
+
+def fit_disasm(value: dict, max_chars: int, options: Options, notices: list[str]) -> dict:
+    """A disasm listing past max_chars as a page: the first rows that fit (and the strings they use), next_cursor
+    at the first row left out, rows_total, and a notice saying how to list the rest with view. Within the budget,
+    or when not one row fits (the digest stands for it then): unchanged."""
+    rows = value.get('rows')
+    if not max_chars or not isinstance(rows, list) or len(dumps(display(value, options))) <= max_chars:
+        return value
+    room = max(max_chars - DISASM_ROOM, 0)
+
+    def page(n: int) -> dict:
+        kept = {row.get('address') for row in rows[:n] if isinstance(row, dict)}
+        out = dict(value, rows=rows[:n], rows_total=len(rows))
+        if isinstance(value.get('strings'), list):
+            out['strings'] = [s for s in value['strings']
+                              if isinstance(s, dict) and kept & set(s.get('at') or [])]
+        if n < len(rows) and isinstance(rows[n], dict) and rows[n].get('address') is not None:
+            out['next_cursor'] = rows[n]['address']
+        return out
+    lo, hi = 0, len(rows)   # the most rows whose page fits the room
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if len(dumps(display(page(mid), options))) <= room:
+            lo = mid
+        else:
+            hi = mid - 1
+    if lo == 0:
+        return value
+    out = page(lo)
+    if 'next_cursor' in out:
+        notices.append(f'disasm: {lo} of {len(rows)} instructions fit max_chars {max_chars}; view {{cursor: '
+                       f'"{out["next_cursor"]}"}} with the same arguments lists the rest, or give a smaller count')
+    return out
+
+
 class CodeTools:
     """The code verbs for one client: a helper process and the snapshot cache."""
 
@@ -326,6 +379,10 @@ class CodeTools:
                                          TIMEOUTS[verb] if timeout is None else timeout)
             if page is not None and answer.get('ok'):
                 answer['value'] = _page(answer.get('value'), *page)
+            if verb == 'disasm' and answer.get('ok') and isinstance(answer.get('value'), dict):
+                explain_walk(answer['value'], args, notices)
+                answer['value'] = fit_disasm(answer['value'], self.max_chars if max_chars is None else max_chars,
+                                             self.options, notices)
             envelope = {'ok': bool(answer.get('ok'))}
             if answer.get('ok'):
                 envelope['value'] = answer.get('value')

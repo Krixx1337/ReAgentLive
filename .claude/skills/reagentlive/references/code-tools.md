@@ -42,9 +42,12 @@
 - `whole` from any address inside a function the exception table lists
   starts at that entry's exact start (`bounds` `pdata`). Where it has no
   entry (a leaf, or a packed image that leaves functions out) it walks
-  from the address you give (`bounds` `walk`): give the function's start
-  (the byte after the previous `ret` and its padding) and check the first
-  rows decode as a prologue.
+  from the address you give (`bounds` `walk`, and a notice says it may
+  run on into the next function): give the function's start (the byte
+  after the previous `ret` and its padding) and check the first rows
+  decode as a prologue.
+- A listing past `max_chars` keeps the instructions that fit and gives
+  `next_cursor`: `view {cursor}` with the same arguments lists the rest.
 - `touches` needs an address in a native function of the same class.
   Copies and constructors rank first when offsets are common: `access`
   `read` finds the code that consumes the block. `unlisted` rows are code

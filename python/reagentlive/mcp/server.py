@@ -77,7 +77,8 @@ CODE_TEXT = {
     'disasm': 'Instructions at addr (count, default 24), or the whole function (whole: from the exception-table entry '
               'holding addr, bounds "pdata"; without one a walk from addr, bounds "walk"); save {file, callees, labels} '
               'with whole writes it and its read-only data for a static tool; jumps steps through up to 3 direct '
-              'jumps; view {cursor} continues at next_cursor. Keep count small.',
+              'jumps; view {cursor} continues at next_cursor (also where max_chars cut the listing). Keep count '
+              'small; whole from an address no exception-table entry holds walks (a notice says so).',
     'xrefs': 'What points at addr: rel32 fields and stored pointers in a module (the one holding addr, or module), '
              'each with its function; loose adds unverified hits; kinds counts every hit. view {limit (64; 0 all), '
              'cursor} pages the rows (next_cursor, total_rows). The module\'s writable sections are read live.',
@@ -205,7 +206,9 @@ def code_schemas() -> dict:
                                                        'snapshot.'},
               'timeout': {'type': 'number', 'exclusiveMinimum': 0,
                           'description': "Seconds for the helper's answer (default per verb; labels_sign none)."},
-              'max_chars': {'type': 'integer', 'minimum': 0}}
+              'max_chars': {'type': 'integer', 'minimum': 0,
+                            'description': f'Result budget (default {DEFAULT_MAX_CHARS}; 0 none): past it disasm '
+                                           'lists the instructions that fit with next_cursor, the others a digest.'}}
     shapes = {
         'disasm': ({'addr': address, 'count': number, 'whole': flag, 'save': obj, 'jumps': flag, 'meta': flag,
                     'view': obj}, ['addr']),
