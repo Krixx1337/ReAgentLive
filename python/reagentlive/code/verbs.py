@@ -24,11 +24,18 @@ Per call:
 
 Per-verb timeouts (`TIMEOUTS`) bound the helper's answer, not the streaming;
 `labels-sign` is unbounded, as its frozen loop runs to its end.
+
+With the host's labels files (`labels`, from its names config: names.py), `disasm`, `xrefs`, `touches` and
+`disp-scan` name the addresses they show: beside each "0x..." value a label names, `label` (for `address`)
+or `<key>_label`. Only this build's signed rows (module, image size and timestamp of a snapshot the call
+read) whose signature `labels-check` finds where the row says: the first answer showing one checks the
+file for that build in one helper pass, kept per build and file version.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, replace
 
@@ -50,6 +57,9 @@ VERBS = tuple(TIMEOUTS)
 MAIN_DEFAULT = {'disp-scan', 'sig-check', 'labels-sign', 'labels-port', 'labels-check'}
 PATH_KEYS = (('file',), ('save', 'file'), ('save', 'labels'))
 XREFS_LIMIT = 64          # xrefs rows per page by default (view.limit; 0: all)
+LABELLED = frozenset({'disasm', 'xrefs', 'touches', 'disp-scan'})   # the verbs whose addresses get label names
+LABEL_RANKS = {'user': 0, 'global': 1, 'exec': 2, 'interface': 3}
+_HEX_TEXT = re.compile(r'0x[0-9a-fA-F]{1,16}')
 DISASM_ROOM = 1000        # characters a disasm page leaves under max_chars for the status, notices and keys
 # How each verb narrows a result too big for max_chars (the digest's way on: these tools keep no session).
 HINT = 'narrow the arguments'
@@ -249,6 +259,24 @@ def explain_walk(value: dict, args: dict, notices: list[str]):
                       f'target, an xrefs hit) or give a small count')
 
 
+def labelled(value, known: dict[int, str], depth: int = 0):
+    """value with a label name beside each "0x..." value known names: `label` for `address`, else `<key>_label`."""
+    if depth > 16:
+        return value
+    if isinstance(value, list):
+        return [labelled(item, known, depth + 1) for item in value]
+    if not isinstance(value, dict):
+        return value
+    out = {}
+    for key, item in value.items():
+        out[key] = labelled(item, known, depth + 1)
+        if isinstance(item, str) and _HEX_TEXT.fullmatch(item) and int(item, 16) in known:
+            name = 'label' if key == 'address' else f'{key}_label'
+            if name not in value:
+                out[name] = known[int(item, 16)]
+    return out
+
+
 def fit_disasm(value: dict, max_chars: int, options: Options, notices: list[str]) -> dict:
     """A disasm listing past max_chars as a page: the first rows that fit (and the strings they use), next_cursor
     at the first row left out, rows_total, and a notice saying how to list the rest with view. Within the budget,
@@ -296,6 +324,9 @@ class CodeTools:
         # (for chunk values, whose addresses arrive as integers) would only turn counts into addresses:
         # xrefs' kinds.pointer, a count of pointer hits, under a key that names an address.
         self.max_chars, self.options = max_chars, replace(options, address_keys=frozenset(), address_suffixes=())
+        self.labels: list[str] = []      # the host's labels files (names.HostNames.labels), when names are on
+        self.checked: dict[tuple, dict[int, tuple[str, str]]] = {}   # (file, version, build) -> {rva: (name, kind)}
+        self.last_snapshots: list = []   # the snapshots the last request read
 
     async def _value(self, chunk: str, args=None):
         outcome = await self.client.run(chunk=chunk, args=args or [], timeout=30)
@@ -364,7 +395,63 @@ class CodeTools:
             return await self._request(verb, args, live, notices, timeout, False)
         if verb == 'disasm' and answer.get('ok') and isinstance(answer.get('value'), dict):
             explain_stop(answer['value'], list(snapshots.values()), live_used, notices)
+        self.last_snapshots = list(snapshots.values())
         return answer
+
+    async def _known(self, value, snapshots: list, notices: list[str]) -> dict[int, str]:
+        """The label names of the addresses value shows: this build's signed rows labels-check finds in place."""
+        shown = set()
+
+        def collect(item, depth=0):
+            if isinstance(item, str) and _HEX_TEXT.fullmatch(item):
+                shown.add(int(item, 16))
+            elif depth < 16 and isinstance(item, list):
+                for element in item:
+                    collect(element, depth + 1)
+            elif depth < 16 and isinstance(item, dict):
+                for element in item.values():
+                    collect(element, depth + 1)
+        collect(value)
+        best: dict[int, tuple[int, str]] = {}
+        for path in self.labels:
+            try:
+                info = os.stat(path)
+                with open(path, encoding='utf-8') as handle:
+                    rows = [json.loads(line) for line in handle if line.strip()]
+            except (OSError, ValueError):
+                continue
+            for snap in snapshots:
+                rvas = set()
+                for row in rows:
+                    if isinstance(row, dict) and 'sig' in row and isinstance(row.get('module'), str) and \
+                            row['module'].lower() == snap.module.lower() and row.get('module_size') == snap.size \
+                            and row.get('timestamp') == snap.timestamp and _number(row.get('rva')) is not None:
+                        rvas.add(_number(row['rva']))
+                if not any(snap.base + rva in shown for rva in rvas):
+                    continue
+                key = (path, info.st_mtime_ns, info.st_size, snap.key)
+                checked = self.checked.get(key)
+                if checked is None:
+                    answer = await self._request('labels-check', {'file': path, 'module': snap.module}, None, [],
+                                                 TIMEOUTS['labels-check'])
+                    checked = {}
+                    result = answer.get('value') if answer.get('ok') else None
+                    for row in (result or {}).get('rows') or []:
+                        if isinstance(row, dict) and row.get('status') == 'ok' and _number(row.get('rva')) is not None:
+                            checked[_number(row['rva'])] = (str(row.get('name')), str(row.get('kind')))
+                    self.checked[key] = checked
+                    if result is None:
+                        notices.append(f'labels: {path} did not check for {snap.module} '
+                                       f'({(answer.get("error") or {}).get("message", "")}); no names from it')
+                    else:
+                        notices.append(f'labels: {path} checked once for this build of {snap.module}: '
+                                       f'{len(checked)} names in place')
+                for rva, (name, kind) in checked.items():
+                    address = snap.base + rva
+                    rank = LABEL_RANKS.get(kind, len(LABEL_RANKS))
+                    if address in shown and (address not in best or rank < best[address][0]):
+                        best[address] = (rank, name)
+        return {address: name for address, (_, name) in best.items()}
 
     async def call(self, verb: str, args: dict | None = None, *, live=None, timeout: float | None = None,
                    max_chars: int | None = None) -> Answer:
@@ -379,6 +466,10 @@ class CodeTools:
                                          TIMEOUTS[verb] if timeout is None else timeout)
             if page is not None and answer.get('ok'):
                 answer['value'] = _page(answer.get('value'), *page)
+            if verb in LABELLED and self.labels and answer.get('ok') and answer.get('value') is not None:
+                known = await self._known(answer['value'], self.last_snapshots, notices)
+                if known:
+                    answer['value'] = labelled(answer['value'], known)
             if verb == 'disasm' and answer.get('ok') and isinstance(answer.get('value'), dict):
                 explain_walk(answer['value'], args, notices)
                 answer['value'] = fit_disasm(answer['value'], self.max_chars if max_chars is None else max_chars,

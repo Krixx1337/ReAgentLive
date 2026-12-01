@@ -63,9 +63,31 @@ FIND_CHUNK = ('local options = ...\nlocal rows, more, note = unreal.find(options
 GET_CHUNK = 'local object, paths, options = ...\nreturn unreal.get(object, paths, options)'
 EACH_CHUNK = ('local options = ...\nlocal rows, more, note = unreal.each(options)\n'
               'return {rows = rows, more = more == true, note = note}')
-READ_CHUNK = """local target, offset, n = ...
-if math.type(target) == 'integer' then return rl.bin(mem.read(target + offset, n)) end
-return rl.bin(ue.read(unreal.ref(target), offset, n))"""
+READ_CHUNK = """local target, offset, n, layout = ...
+local L
+if layout then
+  local ok, parsed = pcall(native.layout, layout)
+  if not ok then error('read: ' .. tostring(parsed):gsub('^native%.layout: ', ''), 0) end
+  L = parsed
+  if n and n ~= L.size then error(string.format('read: the layout is %d bytes, n is %d: leave n out', L.size, n), 0) end
+  n = L.size
+end
+n = n or 64
+local bytes
+if math.type(target) == 'integer' then bytes = mem.read(target + offset, n)
+else bytes = ue.read(unreal.ref(target), offset, n) end
+if not L then return rl.bin(bytes) end
+local out = native.unpack(bytes, L)
+for _, f in ipairs(L.fields) do   -- pointers as "0x..." text, as results show addresses
+  local key = f.name or string.format('+0x%x', f.offset)
+  if f.type == 'ptr' then
+    local v = out[key]
+    if f.array then for i, p in ipairs(v) do v[i] = string.format('0x%x', p) end
+    else out[key] = string.format('0x%x', v) end
+  end
+end
+return out"""
+NATIVE_MEMBER_CHUNK = 'local object, offset, text = ...\nreturn unreal._.native_place(object, offset, text)'
 # script: the function and its bytecode (with the class's other scripts for an uber graph, whose events
 # enter it), then the decoded operands' names in one call. Properties are named by pairing each struct's
 # property chain (ChildProperties, then each FField's Next) with ue.props, which lists the same chain in
@@ -192,6 +214,14 @@ class Tools:
         self.mods = Mods(client)
         self.loaded: identity.Loaded | None = None   # the Python this process loaded (status's `code`)
         self.reload = 'off'                          # 'auto' under the reloading front (mcp/front.py)
+        self.names = None                            # the host's names (names.HostNames), when on
+
+    def use_names(self, host):
+        """Turns the host's names on (a names.HostNames) or off (None): the prelude every call carries, the
+        renaming of chunk results, the SDK file's readable names and the code tools' labels."""
+        self.names = host
+        self.client.prelude = host.prelude if host is not None else None
+        self.code.labels = host.labels if host is not None else []
 
     def code_report(self) -> dict | None:
         """Which code runs: version, hashes of the loaded Python and of the Lua library the next call sends, and
@@ -220,10 +250,13 @@ class Tools:
         return self._json({'mods_running': len(self.mods.running()), 'code': self.code_report()})
 
     def _answer(self, tool: str, outcome: Outcome, *, session: str | None, kept: bool, max_chars: int | None,
-                options: Options | None = None, **extra) -> Answer:
+                options: Options | None = None, rename: bool = False, **extra) -> Answer:
+        names = None
+        if rename and self.names is not None and outcome.envelope.get('value') is not None:
+            outcome.envelope['value'], names = self.names.rename(outcome.envelope['value'])
         rendered = render(outcome.envelope, max_chars=self.max_chars if max_chars is None else max_chars,
                           session=session if kept else None, options=self.options if options is None else options,
-                          notices=outcome.notices)
+                          notices=outcome.notices, names=names)
         record = self.log.record(tool, outcome, rendered, session=session, target=self._target(), **extra)
         return Answer(rendered.text, rendered.ok, record)
 
@@ -238,7 +271,7 @@ class Tools:
                                         mutating=mutating, timeout=timeout, deadline_us=deadline_us,
                                         max_rows=max_rows, max_bytes=max_bytes)
         return self._answer(tool, outcome, session=session or None, kept=bool(session) and not close,
-                            max_chars=max_chars)
+                            max_chars=max_chars, rename=True)
 
     async def host_verb(self, verb, paths: list[str], arguments: dict, *, session: str | None = None,
                         timeout: float | None = None, max_chars: int | None = None,
@@ -249,13 +282,15 @@ class Tools:
         outcome = await self.client.run(file=list(paths), args=convert_args(list(args)), session=session,
                                         mutating=verb.mutating, timeout=timeout,
                                         deadline_us=deadline_us or verb.deadline_us)
-        return self._answer(verb.name, outcome, session=session or None, kept=bool(session), max_chars=max_chars)
+        return self._answer(verb.name, outcome, session=session or None, kept=bool(session), max_chars=max_chars,
+                            rename=True)
 
     async def typed(self, tool: str, chunk: str, args: list, *, session: str | None = None,
                     timeout: float | None = None, max_chars: int | None = None) -> Answer:
         """One typed read: a fixed chunk over the library."""
         outcome = await self.client.run(chunk=chunk, args=convert_args(args), session=session, timeout=timeout)
-        return self._answer(tool, outcome, session=session or None, kept=bool(session), max_chars=max_chars)
+        return self._answer(tool, outcome, session=session or None, kept=bool(session), max_chars=max_chars,
+                            rename=True)
 
     async def find(self, *, name: str | None = None, cls: str | None = None, outer=None, exact: bool = False,
                    live: bool = False, max: int | None = None, **call) -> Answer:
@@ -279,9 +314,32 @@ class Tools:
                                                  ('live', live), ('max', max)) if value is not None}
         return await self.typed('each', EACH_CHUNK, [options], **call)
 
-    async def read(self, target, n: int = 64, *, offset: int = 0, **call) -> Answer:
-        """Raw bytes at an address, or of an object (a ref, its text or a name) at offset, its ref checked."""
-        return await self.typed('read', READ_CHUNK, [target, offset, n], **call)
+    async def read(self, target, n: int | None = None, *, offset: int = 0, layout: str | None = None,
+                   **call) -> Answer:
+        """Raw bytes at an address, or of an object (a ref, its text or a name) at offset, its ref checked: n
+        (64) bytes, or a typed layout ('u8 phase, pad 3, f32 duration') decoded into named values."""
+        return await self.typed('read', READ_CHUNK, [target, offset, n, layout], **call)
+
+    async def native_member(self, object, offset: int, type: str, name: str, **call) -> Answer:
+        """Appends a native member (a name for state reflection does not list) to the host's native members file,
+        after checking it on the object's class chain: no overlap with a reflected field, inside the class."""
+        native = self.names.native if self.names is not None else None
+        if native is None:
+            return self._refused('native_member', CallFailed('unavailable', 'native_member: the host config names no '
+                                                                            'native members file (names.native)'))
+        outcome = await self.client.run(chunk=NATIVE_MEMBER_CHUNK, args=convert_args([object, offset,
+                                                                                     f'{type} {name}']),
+                                        session=call.get('session'), timeout=call.get('timeout'))
+        placed = outcome.envelope.get('value')
+        if outcome.ok and isinstance(placed, dict):
+            try:
+                line = native.append(str(placed['owner']), int(placed['offset']), str(placed['type']),
+                                     str(placed['name']), int(placed['timestamp']))
+            except (OSError, KeyError, ValueError) as error:
+                return self._refused('native_member', CallFailed('runtime', f'native_member: {error}'))
+            outcome.envelope['value'] = {'line': line, 'file': native.path, 'owner': placed['owner']}
+        return self._answer('native_member', outcome, session=None, kept=False, max_chars=call.get('max_chars'),
+                            rename=True)
 
     async def script(self, object, function: str | None = None, *, raw: bool = False, entry: int | None = None,
                      to: int | None = None, match: str | None = None, session: str | None = None,
@@ -396,7 +454,8 @@ class Tools:
         try:
             value = await export_module.dump_sdk(
                 self.client, timeout=export_module.DEFAULT_SDK_TIMEOUT if timeout is None else timeout,
-                functions=export_module.SDK_FUNCTIONS if functions is None else functions)
+                functions=export_module.SDK_FUNCTIONS if functions is None else functions,
+                names=self.names.sdk_row if self.names is not None else None)
             envelope = {'ok': True, 'value': value}
         except CallFailed as error:
             envelope = failed(0, error.kind, error.message)
@@ -518,6 +577,8 @@ class Tools:
         report['connected'] = bool(connection and connection.alive)
         report['sessions'] = sorted(self.client.sessions)
         report['code'] = self.code_report()
+        if self.names is not None:
+            report['names'] = self.names.status()
         report = {key: value for key, value in report.items() if value is not None}
         text = json.dumps(report, sort_keys=True, ensure_ascii=False, separators=(',', ':'), default=repr)
         return Answer(text, True)

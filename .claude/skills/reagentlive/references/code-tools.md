@@ -9,6 +9,10 @@
   from the target. `xrefs` reads the module's writable data live itself;
   its `kinds` counts every hit and `view {limit, cursor}` pages the rows
   (64 by default, `next_cursor`, `total_rows`).
+- A host with labels files names known addresses: `label` beside an
+  `address`, `target_label` beside a call or jump target (signed names
+  checked in place for this build only). A labelled function is already
+  known: read it, don't rediscover it.
 - A function's native code: its exec address is `ue.params(fn).exec_addr`
   (`fn` from `unreal.functions(x)` or `ue.funcs(class)` rows); pass it as
   `disasm` `addr` (`whole` for the function). It needs only the layout's

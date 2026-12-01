@@ -134,6 +134,12 @@ return {hp = pawn.Health, x = loc.X, team = pawn.PlayerState.TeamId}
 
 ## What an obfuscated field means
 
+**Readable names first:** a host with a names map shows readable names
+(rows' `name` with `raw` beside it, other places listed in the
+document's `names`) and takes either name in paths, proxies, class
+filters and chunks. Names off (a blind test): nothing is shown; work from
+the clues below.
+
 Values and curve names only suggest it (two sizes read like ranges; a
 bool's value says nothing): find the code that reads it.
 

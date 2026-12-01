@@ -107,6 +107,12 @@ local function function_of(x, fn)
     end
   end
   if any then return any end
+  local list = {}
+  for _, f in ipairs(U.functions(x)) do
+    if not owner or f.owner == owner then list[#list + 1] = f end
+  end
+  local alias = P.alias_find(list, name)
+  if alias then return alias.fn end
   error(sformat('unreal.call: no function %s on the class chain of %s%s', fn, ue.info(U.ref(x)).name,
                 check.hint(name, names)), 3)
 end

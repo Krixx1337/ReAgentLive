@@ -218,6 +218,9 @@ class Client:
                  write_stall: float | None = None, library: str | None = LIBRARY_ROOT):
         self.prefix, self.pid = prefix, pid
         self.library_root = library
+        # The host's prelude (names.HostNames.prelude): Lua text a call carries after the library, from the
+        # texts it runs (chunk, files, args), or None.
+        self.prelude = None
         self.library_loaded: dict[str, str] = {}   # session -> the library hash it ran on this connection
         self.stall, self.connect_wait, self.cancel_grace, self.poll = stall, connect_wait, cancel_grace, poll
         self.write_stall = stall if write_stall is None else write_stall   # no write completed: not reading
@@ -361,6 +364,10 @@ class Client:
             library_hash = text_hash(''.join(source.hash for source in library))
             if library and session and self.library_loaded.get(session) == library_hash:
                 library = []
+            if self.prelude is not None:
+                text = self.prelude([chunk or ''] + [source.text for source in outcome.sources] + list(args or []))
+                if text:
+                    library = library + [Source('names', 'names', text, text_hash(text))]
             body = run_body(chunk=chunk, files=[(source.name, source.text) for source in library + outcome.sources],
                             args=list(args or []), session=session or None, close=close, mutating=mutating,
                             keep_last=keep_last, deadline_us=deadline_us, max_bytes=max_bytes, max_rows=max_rows)

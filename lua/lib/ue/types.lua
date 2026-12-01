@@ -93,11 +93,18 @@ end
 function P.named(text, near)
   if P.is_path(text) then return P.by_name(text, 'path', nil, near) end
   local package  -- the first Package of the name, seen by the same walk
-  local hit = P.by_name(text, 'object', function(r, info)
+  local function accept(r, info)
     if info.class_name ~= 'Package' then return true end
     package = package or r
     return false
-  end, near)
+  end
+  local hit = P.by_name(text, 'object', accept, near)
+  if not hit and not package then  -- a readable name the host supplied for a raw one
+    for _, raw in ipairs(P.alias_raws(text) or {}) do
+      hit = P.by_name(raw, 'object', accept)
+      if hit or package then break end
+    end
+  end
   return hit or package
 end
 
@@ -120,6 +127,10 @@ function U.struct(name)
   local near = {}
   local hit = type(name) == 'string' and P.by_name(name, 'struct', function(r) return P.is_struct(r) end, near)
   if hit then return hit end
+  for _, raw in ipairs(type(name) == 'string' and P.alias_raws(name) or {}) do
+    hit = P.by_name(raw, 'struct', function(r) return P.is_struct(r) end)
+    if hit then return hit end
+  end
   if type(name) ~= 'string' then error('unreal.struct: give a class or struct name', 2) end
   error('unreal.struct: no class or struct named ' .. name .. P.name_hint(name, near), 2)
 end
@@ -197,13 +208,14 @@ function U.fields(x, opts)
   if not depth then
     local out = P.members(t)
     for i = 1, #out do named(out[i]) end
-    return out
+    return P.with_natives(out, t)
   end
-  local out, left, from, level = {}, 0, {}, 0
+  local out, left, from, level, kept = {}, 0, {}, 0, {}
   while t and level < 64 do
     local owner = ue.info(t).name
     local props = ue.props(t)
     if level < depth then
+      kept[owner] = true
       for _, p in ipairs(props) do
         p.owner = owner
         named(p)
@@ -216,7 +228,18 @@ function U.fields(x, opts)
     t = ue.super(t)
     level = level + 1
   end
-  return out, {left_out = left, from = from}
+  return P.with_natives(out, U.type(x), kept), {left_out = left, from = from}
+end
+
+-- Field rows with the host's native members of t appended (only those of the owners kept, when given).
+function P.with_natives(out, t, kept)
+  for _, row in ipairs(P.native_members(t)) do
+    if not kept or kept[row.owner] then
+      row.m = nil
+      out[#out + 1] = row
+    end
+  end
+  return out
 end
 
 local ObjectLike = {
@@ -278,6 +301,8 @@ function U.field(x, opts)
       if slower(p.name) == want and fits(p) then return p, 'name', {p} end
       if (i & 15) == 0 then P.breathe() end
     end
+    local alias = P.alias_find(fields, name)
+    if alias and fits(alias) then return alias, 'readable name', {alias} end
   end
   local found = {}
   for i, p in ipairs(fields) do
@@ -552,6 +577,8 @@ function P.member(t, name, memo)
   for _, p in ipairs(list) do
     if slower(p.name) == want then return p end
   end
+  local alias = P.alias_find(list, name)
+  if alias then return alias end
   return nil, P.field_list(list)
 end
 

@@ -61,15 +61,17 @@ local NoClassParents = 'the class group is off, so a class matched by its own na
 
 -- Whether a class (by its slot index) is named want or derives from it; cached per call.
 -- state.note says when the parents could not be read.
--- want is a lower-case name, or a class's slot (a class given by path).
+-- want is a lower-case name, a set of them (a readable name and the raw ones it stands for), or a class's
+-- slot (a class given by path).
 local function class_matches(index, want, cache, state)
   local known = cache[index]
   if known ~= nil then return known end
   local match, t, depth = false, ue.ref(index), 0
-  local by_slot = mtype(want) == 'integer'
+  local by_slot, by_set = mtype(want) == 'integer', type(want) == 'table'
   while t and depth < 64 do
     local info = ue.info(t)
-    if (by_slot and info.index == want) or (not by_slot and slower(info.name) == want) then
+    if (by_slot and info.index == want) or (by_set and want[slower(info.name)])
+       or (not by_slot and not by_set and slower(info.name) == want) then
       match = true
       break
     end
@@ -187,6 +189,13 @@ local function walk(args)
   if cls and is_path(cls) then
     cls = ue.info(P.by_name(args.class, 'struct', function(r) return P.is_struct(r) end)
                   or error('unreal.find: no class at path ' .. args.class, 3)).index
+  elseif cls then
+    local raws = P.alias_raws(args.class)   -- a readable class name the host supplied: it or its raw names
+    if raws then
+      local set = {[cls] = true}
+      for _, raw in ipairs(raws) do set[slower(raw)] = true end
+      cls = set
+    end
   end
   local outer = args.outer
   if outer ~= nil and (type(outer) ~= 'string' or is_path(outer)) then outer = U.ref(outer) end

@@ -181,7 +181,7 @@ def load_project(args):
     from ..mcp.server import tool_list
     from ..verbs.project import ProjectError, load
     try:
-        return load(args.project, frozenset(tool.name for tool in tool_list(False)) | {'reload', '__state'})
+        return load(args.project, frozenset(tool.name for tool in tool_list(False, native=True)) | {'reload', '__state'})
     except ProjectError as error:
         usage(str(error))
         raise SystemExit(2)
@@ -190,6 +190,8 @@ def load_project(args):
 async def command(args) -> int:
     async with Client(args.prefix, args.pid, stall=args.stall) as client:
         tools = Tools(client, CallLog(args.log, client='cli'))
+        project = getattr(args, 'loaded_project', None)
+        tools.use_names(project.names if project else None)
         try:
             return await _command(args, tools, client)
         finally:
@@ -198,7 +200,7 @@ async def command(args) -> int:
 
 async def _command(args, tools, client) -> int:
     if args.command == 'verb':
-        project = load_project(args)
+        project = args.loaded_project
         verb = project.verbs.get(args.name) if project else None
         if verb is None:
             known = ', '.join(project.verbs) if project and project.verbs else 'none (give --project)'
@@ -298,6 +300,7 @@ def main(argv=None) -> int:
             lost_sessions(client)
         tools = Tools(client, CallLog(args.log, client='mcp'))
         tools.loaded, tools.reload = identity.Loaded(args.project), 'auto' if args.worker else 'off'
+        tools.use_names(project.names if project else None)
         server = build(tools, read_only=args.read_only, name=args.name, project=project, worker=args.worker)
         anyio.run(functools.partial(serve, server, tools, ParentWatch(), worker=args.worker),
                   backend_options={'loop_factory': runtime.Loop})
@@ -309,6 +312,5 @@ def main(argv=None) -> int:
         except ValueError as error:
             usage(str(error))
             return 2
-    if args.command != 'verb':
-        load_project(args)  # its lua/ joins the scripts describe lists
+    args.loaded_project = load_project(args)  # its lua/ joins the scripts describe lists
     return runtime.run(command(args))

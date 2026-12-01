@@ -70,7 +70,16 @@ SCRIPT_TEXT = ("A Blueprint function's bytecode as statements with offsets, its 
                "or an object or class with function its name (Owner:Name picks one). entry: one event from that "
                "offset; to: statements before it; match: text or op containing it. raw: the bytes. An unknown "
                "opcode stops the decode (stopped).")
-READ_TEXT = 'Raw bytes: n (64) at an address, or of an object at offset (its ref checked first), as hex.'
+READ_TEXT = ('Raw bytes: n (64) at an address, or of an object at offset (its ref checked first), as hex; or layout, '
+             'a typed layout ("u8 phase, pad 3, f32 duration, f64[3] start": types i8 u8 i16 u16 i32 u32 i64 u64 '
+             'f32 f64 ptr, [n] counts, optional names, pad n gaps) decoded into {name: value} (an unnamed field '
+             'under "+0x<offset>"), its size read.')
+NATIVE_MEMBER_TEXT = ("Names state reflection does not list (inside padding) for good: appends <owner> <offset> <type> "
+                      "<name> to the host's native members file, after checking it against the object's class "
+                      'chain (refused when it overlaps a reflected field or ends past the class size). type is one '
+                      'typed-layout field ("f64[3]"), name a trailing "?" when unconfirmed. get and unreal.fields then '
+                      'show it as {native: true, ...} on that class; a later line for the same owner and offset '
+                      'replaces it; stale: labelled under another build. Writes only the local file, never the target.')
 
 CODE_NOTE = (' Runs in the code helper on a snapshot of the module (copied once per build, then reused) and live '
              'ranges: live [[address, length], ...] reads those bytes from the target instead (code changed at run '
@@ -189,7 +198,8 @@ def typed_schemas() -> dict:
                                     'outer': target, 'live': {'type': 'boolean'},
                                     'max': {'type': 'integer', 'minimum': 1}}, ['class'])),
         'read': (READ_TEXT, schema({'target': target, 'n': {'type': 'integer', 'minimum': 0},
-                                    'offset': {'type': 'integer', 'minimum': 0}}, ['target'])),
+                                    'offset': {'type': 'integer', 'minimum': 0}, 'layout': {'type': 'string'}},
+                                   ['target'])),
         'script': (SCRIPT_TEXT, schema({'object': target, 'function': {'type': 'string'}, 'raw': {'type': 'boolean'},
                                         'entry': {'type': 'integer', 'minimum': 0},
                                         'to': {'type': 'integer', 'minimum': 0}, 'match': {'type': 'string'}},
@@ -311,7 +321,21 @@ def mod_schemas() -> dict:
     }
 
 
-def tool_list(read_only: bool) -> list[types.Tool]:
+def native_member_schema() -> dict:
+    return {'type': 'object', 'additionalProperties': False, 'required': ['object', 'offset', 'type', 'name'],
+            'properties': {
+                'object': {'anyOf': [{'type': 'string'}, {'type': 'integer'}, {'type': 'object'}],
+                           'description': REF_TEXT + ' Its class chain decides the owner.'},
+                'offset': {'anyOf': [{'type': 'integer'}, {'type': 'string'}],
+                           'description': "The member's offset in the object (0x538)."},
+                'type': {'type': 'string', 'description': 'One typed-layout field: "f32", "f64[3]", "ptr".'},
+                'name': {'type': 'string', 'description': 'Letters, digits and _; a trailing ? marks it unconfirmed.'},
+                'timeout': {'type': 'number', 'exclusiveMinimum': 0},
+                'max_chars': {'type': 'integer', 'minimum': 0}}}
+
+
+def tool_list(read_only: bool, native: bool = False) -> list[types.Tool]:
+    """The tools; `native`: the host names a native members file (native_member)."""
     read = types.ToolAnnotations(read_only_hint=True, destructive_hint=False)
     tools = [types.Tool(name='lua_read', description=CHEAT_SHEET, input_schema=chunk_schema(), annotations=read)]
     if not read_only:
@@ -333,6 +357,9 @@ def tool_list(read_only: bool) -> list[types.Tool]:
             annotations = read if name == 'mod_list' else types.ToolAnnotations(read_only_hint=False,
                                                                                  destructive_hint=True)
             tools.append(types.Tool(name=name, description=description, input_schema=schema, annotations=annotations))
+    if native:
+        tools.append(types.Tool(name='native_member', description=NATIVE_MEMBER_TEXT,
+                                input_schema=native_member_schema(), annotations=file_write))
     tools.append(types.Tool(name='game_thread', description=GAME_THREAD_TEXT, input_schema=game_thread_schema(),
                             annotations=types.ToolAnnotations(read_only_hint=False, destructive_hint=False)))
     tools.append(types.Tool(name='status', description=STATUS_TEXT,
@@ -381,7 +408,8 @@ TYPED = {
                                       nonzero=a.get('nonzero', False), **_call(a)),
     'each': lambda tools, a: tools.each(cls=a['class'], fields=a.get('fields'), outer=a.get('outer'),
                                         live=a.get('live', True), max=a.get('max'), **_call(a)),
-    'read': lambda tools, a: tools.read(a['target'], a.get('n', 64), offset=a.get('offset', 0), **_call(a)),
+    'read': lambda tools, a: tools.read(a['target'], a.get('n'), offset=a.get('offset', 0), layout=a.get('layout'),
+                                        **_call(a)),
     'script': lambda tools, a: tools.script(a['object'], a.get('function'), raw=a.get('raw', False),
                                             entry=a.get('entry'), to=a.get('to'), match=a.get('match'), **_call(a)),
 }
@@ -392,7 +420,7 @@ def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', p
     """The server. `worker`: run under the reloading front (front.py), which calls the unlisted `__state`
     (running mods and the code identity) and lists its own `reload`."""
     hosted = host_tools(project, read_only)
-    listed = tool_list(read_only) + hosted
+    listed = tool_list(read_only, native=tools.names is not None and tools.names.native is not None) + hosted
     verbs = {tool.name: project.verbs[tool.name] for tool in hosted}
     schemas = {tool.name: tool.input_schema for tool in listed}
 
@@ -433,6 +461,10 @@ def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', p
             return result(await tools.mod_stop(arguments['name']))
         if name_ == 'mod_list':
             return result(tools.mod_list())
+        if name_ == 'native_member':
+            return result(await tools.native_member(arguments['object'], arguments['offset'], arguments['type'],
+                                                    arguments['name'], timeout=arguments.get('timeout'),
+                                                    max_chars=arguments.get('max_chars')))
         if name_ in TYPED:
             return result(await TYPED[name_](tools, arguments))
         if name_ in verbs:

@@ -113,7 +113,7 @@ def test_the_typed_reads_call_the_library_with_converted_args(fake):
     assert seen[0][2] and all(name.startswith('lib/') for name in seen[0][2])   # the library goes along
     assert seen[1][1] == [{'ref': [12, 0, 0x7ff600001000], 'kind': 'ue', 'class': 'Actor'}, ['Health', 'Stats.Armor'], {}]
     assert seen[2][1] == [{'class': 'Actor', 'fields': ['Health'], 'live': True}]
-    assert seen[3][1] == [0x7ff600001000, 0, 8]
+    assert seen[3][1] == [0x7ff600001000, 0, 8, None]
     assert missing.is_error and 'get needs object' in text(missing) and len(seen) == 4
 
 

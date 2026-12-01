@@ -8,7 +8,8 @@ partial}`. A failed call whose rows were emitted before the error carries them
 as `value` beside `error`.
 
 The document: with nothing to say beside the value, the value as it is. Else a
-map whose first keys are `status` (one line), `notices` (a list) and `error`,
+map whose first keys are `status` (one line), `notices` (a list), `names` (the
+host's readable names shown, readable to raw) and `error`,
 then the value: a map's own keys, or `result` for anything else (a list, a
 scalar, an empty map, a failed call's partial rows, a map with one of these keys itself), or
 `digest` for a cut value. A map value holding one of the keys is always under
@@ -22,7 +23,7 @@ from .digest import digest
 from .render import DEFAULT_OPTIONS, Options, display, dumps
 
 DEFAULT_MAX_CHARS = 25000
-RESERVED = frozenset({'status', 'notices', 'error', 'result', 'digest'})
+RESERVED = frozenset({'status', 'notices', 'names', 'error', 'result', 'digest'})
 
 
 @dataclass(frozen=True)
@@ -88,16 +89,20 @@ def document(head: dict, data, has_value: bool, wrap: bool = False):
 
 
 def render(envelope: dict, *, max_chars: int = DEFAULT_MAX_CHARS, session: str | None = None,
-           options: Options = DEFAULT_OPTIONS, notices=(), more: str | None = None) -> Rendered:
+           options: Options = DEFAULT_OPTIONS, notices=(), more: str | None = None,
+           names: dict | None = None) -> Rendered:
     """What the LLM reads for one call. `max_chars` 0 means no budget. `session` is the
     session the call named, None for an ephemeral one (its value is not kept). `notices`:
     lines the frontend adds (a snapshot copied, a live read). `more`: for a tool that keeps
-    no session, how its own arguments narrow the result (the digest's way on)."""
+    no session, how its own arguments narrow the result (the digest's way on). `names`: the host's readable
+    names the value shows outside a row's own `name`, readable to raw (names.py)."""
     ok = bool(envelope.get('ok'))
     error = None if ok else (envelope.get('error') or {})
     head: dict = {}
     if notices:
         head['notices'] = list(notices)
+    if names:
+        head['names'] = dict(sorted(names.items()))
     if error is not None:
         head['error'] = error_body(error)
     has_value = 'value' in envelope and (ok or envelope.get('value') is not None)

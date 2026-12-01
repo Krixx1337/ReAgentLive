@@ -192,7 +192,7 @@ local function functions_of(entry)
 end
 
 local function field_of(entry, key)
-  return entry.fields[key] or entry.lower[slower(key)]
+  return entry.fields[key] or entry.lower[slower(key)] or P.alias_find(entry.list, key)
 end
 
 -- Builds the types a value of p decodes into (structs, in containers too)
@@ -366,6 +366,11 @@ local function lookup(self, meta, key)
   end
   local fns = functions_of(entry)
   local f = fns.by[key] or fns.lower[slower(key)]
+  if not f then
+    local list = {}
+    for i, name in ipairs(fns.names) do list[i] = fns.by[name] end
+    f = P.alias_find(list, key)
+  end
   if f then return nil, bind(self, f, key) end
   if p then
     error(sformat("unreal.obj: %s is a %s: its fields' values live in its instances (unreal.find{class = '%s'}); its "

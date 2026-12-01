@@ -696,6 +696,10 @@ function P.resolve_at(t, base, path, memo, holder, holder_base, ctx)
     if ctx then keep_ref(ctx, t) end
     local found, known = P.member(t, step.name, memo)
     if not found then
+      local row = P.native_member(t, step.name, memo)
+      if row then return P.native_step(row, step, i == #steps, base, holder, holder_base) end
+    end
+    if not found then
       error(sformat('unreal.get: no field %s in %s%s (fields by class: %s)', step.name, ue.info(t).name,
                     check.hint(step.name, P.member_names(t, memo)), known), 3)
     end
@@ -749,7 +753,27 @@ function P.resolve_at(t, base, path, memo, holder, holder_base, ctx)
   end
 end
 
+-- A path ending at a host-named native member: a prop standing for it (one element with an index).
+function P.native_step(row, step, last, base, holder, holder_base)
+  if row.refused then error(sformat('unreal.get: native member %s is refused: %s', row.name, row.refused), 4) end
+  if not last then error(sformat('unreal.get: %s is a native member: nothing below it', row.name), 4) end
+  local field, index = row.m.field, step.index
+  local size = field.size
+  if index ~= nil then
+    if not field.array then error(sformat('unreal.get: native member %s is no array', row.name), 4) end
+    if index >= field.count then error(sformat('unreal.get: %s has %d elements', row.name, field.count), 4) end
+    size = field.size // field.count
+  end
+  local at = base + row.offset + (index or 0) * size
+  return {native = row, index = index, size = size}, at, holder, holder_base
+end
+
 local function value_at(prop, at, holder, base, ctx)
+  if prop.native then
+    local bytes = holder and ue.read(holder, at - base, prop.size) or mem.read(at, prop.size)
+    if prop.index ~= nil then return P.native_value(prop.native, bytes, 1, 0) end
+    return P.native_value(prop.native, bytes, 1)
+  end
   local bytes
   if holder then bytes = ue.read(holder, at - base, prop.size) else bytes = mem.read(at, prop.size) end
   return decode(prop, bytes, ctx, 0, 0, at)
@@ -842,6 +866,16 @@ function U.get(x, path, opts)
       local v = decode(m, ssub(bytes, m.offset + 1, m.offset + m.size), ctx, 0, 0, base + m.offset)
       if not (nonzero and zero(v)) and v ~= nil then out[key] = v end
     end
+  end
+  for _, row in ipairs(P.native_members(t, ctx.memo)) do
+    local key = row.name
+    if out[key] ~= nil then key = key .. '@' .. row.offset end
+    local shown = {native = true, offset = row.offset, type = row.type, stale = row.stale, refused = row.refused}
+    if not row.refused then
+      local ok, v = pcall(function() return P.native_value(row, ue.read(r, row.offset, row.size), 1) end)
+      if ok then shown.value = v else shown.error = tostring(v) end
+    end
+    out[key] = shown
   end
   return out
 end

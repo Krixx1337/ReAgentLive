@@ -3,6 +3,7 @@
     DIR/verbs.py   VERBS: a list of HostVerb, each one MCP tool and one CLI command
                    (`python -m reagentlive verb <name> key=value ...`)
     DIR/lua/       the project's scripts: `describe` lists them beside the shipped ones
+    reagentlive.json  in DIR or the nearest folder above it: its `names` section (names.py), when on
 
 A host verb runs project Lua files in order (a project library first, say; the shipped library goes along,
 as with every call) with the arguments its
@@ -20,6 +21,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Callable
 
+from .. import names as names_module
 from .. import scripts
 
 # The most a host verb's call holds one tick unless the verb or the call says otherwise (the agent's cap,
@@ -60,6 +62,7 @@ class ProjectError(Exception):
 class Project:
     folder: str
     verbs: dict[str, HostVerb]
+    names: names_module.HostNames | None = None   # the host config's names, when on (names.py)
 
     def path(self, verb: HostVerb) -> list[str]:
         return [os.path.join(self.folder, name) for name in files_of(verb)]
@@ -103,7 +106,11 @@ def load(folder: str, reserved: frozenset = frozenset()) -> Project:
     lua = os.path.join(folder, 'lua')
     if os.path.isdir(lua):
         scripts.add_folder(lua)
-    return Project(folder, verbs)
+    try:
+        names = names_module.load(folder)
+    except names_module.NamesError as error:
+        raise ProjectError(str(error)) from None
+    return Project(folder, verbs, names)
 
 
 __all__ = ['COMMON', 'HOST_DEADLINE_US', 'HostVerb', 'Project', 'ProjectError', 'load']

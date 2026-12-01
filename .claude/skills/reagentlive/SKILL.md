@@ -1,6 +1,6 @@
 ---
 name: reagentlive
-description: Read and change a running game or app through a ReAgentLive agent - Lua chunks run inside the process over the MCP tools lua_read, lua_write, describe and status, the typed reads find, get, each, read and script for Unreal objects, fields, names, bytecode and raw memory, plus scans, engine calls, text, diffs and native objects in the shipped library and starter scripts, the code tools disasm, xrefs, touches, disp_scan, sig_check, sig_bytes and labels tools on image snapshots, export_labels / export_layout for IDA, sdk_dump for a per-build SDK file, and tick mods (mod_start, mod_stop, mod_list) that run Lua every game tick.
+description: Read and change a running game or app through a ReAgentLive agent - Lua chunks run inside the process over the MCP tools lua_read, lua_write, describe and status, the typed reads find, get, each, read and script for Unreal objects, fields, names, bytecode and raw memory, plus scans, engine calls, text, diffs and native objects in the shipped library and starter scripts, the code tools disasm, xrefs, touches, disp_scan, sig_check, sig_bytes and labels tools on image snapshots, export_labels / export_layout for IDA, sdk_dump for a per-build SDK file, native_member for a host's native members file, and tick mods (mod_start, mod_stop, mod_list) that run Lua every game tick.
 ---
 
 # ReAgentLive

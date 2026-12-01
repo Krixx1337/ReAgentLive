@@ -797,11 +797,13 @@ def _deadline_killed(outcome) -> bool:
 
 
 async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: int = SDK_PAGE_ROWS,
-                   functions: bool = SDK_FUNCTIONS) -> dict:
+                   functions: bool = SDK_FUNCTIONS, names=None) -> dict:
     """Walks every loaded class, script struct and enum into this build's SDK file (`sdk_path`), merged with
     the rows already there: a type or enum seen again replaces its rows (a type's fields with it, and its
     functions when they were walked and read), one not seen is kept, a new one is added. Rows are sorted by
-    path (fields by offset, functions by name): one state, one file. functions: each class's own functions."""
+    path (fields by offset, functions by name): one state, one file. functions: each class's own functions.
+    names: the host's names (names.HostNames.sdk_row) giving each row its `readable` name; without it no row
+    keeps one."""
     started = time.monotonic()
     key = _check_outcome(await client.run(chunk=MODULE_KEY_CHUNK, args=[None], timeout=min(timeout, 30.0)))
     module, size, timestamp = key['module'], int(key['size']), int(key['timestamp'])
@@ -879,6 +881,22 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
     _enum_sizes(fields, enums)
     if new_globals:
         globals_row = new_globals   # the newest wins whole
+
+    def plain(row: dict) -> dict:
+        if names is not None:
+            return names(row)
+        row.pop('readable', None)
+        for param in row.get('params') or []:
+            if isinstance(param, dict):
+                param.pop('readable', None)
+        return row
+    for rows in (types, enums):
+        for row in rows.values():
+            plain(row)
+    for owned in (fields, functions_):
+        for rows in owned.values():
+            for row in rows.values():
+                plain(row)
 
     lines = [_dumps(globals_row)] if globals_row else []
     for type_path in sorted(types):
