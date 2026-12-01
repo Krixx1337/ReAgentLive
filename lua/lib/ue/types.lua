@@ -239,7 +239,7 @@ function U.field(x, opts)
   local found = {}
   for i, p in ipairs(fields) do
     if fits(p) and (not owner or p.owner == owner) then found[#found + 1] = p end
-    if (i & 15) == 0 then P.breathe() end
+    if cls_name or (i & 15) == 0 then P.breathe() end   -- U.derives walks a held class's parents
   end
   if #found == 1 then return found[1], 'type: ' .. found[1].owner .. '.' .. found[1].name, found end
   local what = cls_name or struct_name or kind or name or 'matching'

@@ -127,6 +127,7 @@ function U.census(args)
     local idx, cl, _, _, fl, at = ue.objects(first, Batch)
     for i = 1, #idx do
       local c = cl[i]
+      local cold = want and c >= 0 and classes[c] == nil   -- a class new to this call walks its parents
       if c >= 0 and (fl[i] & TemplateFlags) == 0 and (not want or P.class_matches(c, want, classes, state)) then
         local k = number[c]
         if not k then
@@ -146,7 +147,7 @@ function U.census(args)
           store[o - 1], store[o] = idx[i], at[i]
         end
       end
-      if (i & 63) == 0 then P.breathe() end
+      if cold or (i & 63) == 0 then P.breathe() end
     end
     first = first + Batch
     P.breathe()
@@ -245,6 +246,7 @@ function U.refs(name, args)
   while first < count do
     local idx, cl, nm, _, _, at = ue.objects(first, Batch)
     for i = 1, #idx do
+      local cold = cl[i] >= 0 and classes[cl[i]] == nil
       if cl[i] >= 0 and function_class(cl[i], classes) then
         -- The slot must still hold the object the batch saw: a yield lets the game free and reuse it.
         local r = ue.ref(idx[i])
@@ -266,7 +268,7 @@ function U.refs(name, args)
         end
         if P.breathe() then outer_name = header_namer(name_of) end
       end
-      if (i & 63) == 0 and P.breathe() then outer_name = header_namer(name_of) end
+      if (cold or (i & 63) == 0) and P.breathe() then outer_name = header_namer(name_of) end
     end
     first = first + Batch
     if P.breathe() then outer_name = header_namer(name_of) end
@@ -296,6 +298,7 @@ function U.exec_entries(args)
         local r = ue.ref(idx[i])
         if not r or ue.info(r).address ~= a then a = nil end
       end
+      local cold = cl[i] >= 0 and classes[cl[i]] == nil
       if a and cl[i] >= 0 and function_class(cl[i], classes) then
         if mem.readable(a + flags_at, 4) and (mem.u32(a + flags_at) & FunctionNative) ~= 0 and mem.readable(a + exec_at, 8) then
           local exec = mem.u64(a + exec_at)
@@ -306,7 +309,7 @@ function U.exec_entries(args)
           end
         end
       end
-      if (i & 63) == 0 and P.breathe() then
+      if (cold or (i & 63) == 0) and P.breathe() then
         moved, outer_name = true, header_namer(name_of)
       end
     end
@@ -705,6 +708,7 @@ function U.field_find(args)
     local idx, cl, _, _, _, at = ue.objects(first, Batch)
     for i = 1, #idx do
       local slot, c = idx[i], cl[i]
+      local cold = c >= 0 and classes[c] == nil   -- a class new to this call walks its parents (twice)
       if c >= 0 and (P.class_matches(c, 'class', classes, state) or P.class_matches(c, 'scriptstruct', scripts, state))
          and (not owner or P.class_matches(slot, owner, owners, state)) then
         -- The slot must still hold the object the batch saw: a yield lets the game free and reuse it.
@@ -729,7 +733,7 @@ function U.field_find(args)
         end
         P.breathe()
       end
-      if (i & 63) == 0 then P.breathe() end
+      if cold or (i & 63) == 0 then P.breathe() end
     end
     first = first + Batch
     P.breathe()
@@ -808,6 +812,7 @@ function P.sdk_page(after, max)
         return {types = types, enums = enums, unreadable = unreadable, after = slot}
       end
       local kind
+      local cold = c >= 0 and classes[c] == nil   -- a class new to this call walks its parents (up to 3 times)
       if c >= 0 then
         if P.class_matches(c, 'class', classes, state) then kind = 'class'
         elseif P.class_matches(c, 'scriptstruct', scripts, state) then kind = 'struct'
@@ -850,7 +855,7 @@ function P.sdk_page(after, max)
         end
         P.breathe()
       end
-      if (i & 63) == 0 then P.breathe() end
+      if cold or (i & 63) == 0 then P.breathe() end
     end
     first = first + Batch
     P.breathe()
