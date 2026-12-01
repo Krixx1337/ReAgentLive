@@ -220,6 +220,12 @@ class Mods:
             self._forget(mod)
         return mod.row(), mod.stop_error is None
 
+    async def stop_all(self):
+        """Stops every running mod as `stop` does (on_stop runs), all at once."""
+        names = self.running()
+        if names:
+            await asyncio.gather(*(self.stop(name) for name in names), return_exceptions=True)
+
     def list(self) -> list[dict]:
         return [self.mods[name].row() for name in sorted(self.mods)]
 

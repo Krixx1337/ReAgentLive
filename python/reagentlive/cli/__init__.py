@@ -26,13 +26,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
 from ..budget import DEFAULT_MAX_CHARS
 from ..budget.result import refusal
-from ..client.client import DEFAULT_PREFIX, DEFAULT_STALL, DEFAULT_TIMEOUT, Client, convert_args
+from ..client.client import DROPPED, DEFAULT_PREFIX, DEFAULT_STALL, DEFAULT_TIMEOUT, Client, convert_args
 from ..code import VERBS as CODE_VERBS
-from .. import runtime
+from .. import identity, runtime
 from ..log import CallLog
 from ..runtime import ParentWatch
 from ..verbs import Tools
@@ -159,6 +160,10 @@ def parser() -> argparse.ArgumentParser:
     mcp = commands.add_parser('mcp', parents=[common], help='serve the MCP tools on stdio')
     mcp.add_argument('--read-only', action='store_true', help='serve no lua_write')
     mcp.add_argument('--name', default='reagentlive', help='the server name clients show')
+    mcp.add_argument('--no-reload', action='store_true',
+                     help='serve in one process: a change to the Python needs a server restart (default: a front '
+                          'process restarts the tools when their Python changes, or on the reload tool)')
+    mcp.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)   # started by the front
     return top
 
 
@@ -174,7 +179,7 @@ def load_project(args):
     from ..mcp.server import tool_list
     from ..verbs.project import ProjectError, load
     try:
-        return load(args.project, frozenset(tool.name for tool in tool_list(False)))
+        return load(args.project, frozenset(tool.name for tool in tool_list(False)) | {'reload', '__state'})
     except ProjectError as error:
         usage(str(error))
         raise SystemExit(2)
@@ -263,17 +268,37 @@ def utf8_output():
             stream.reconfigure(encoding='utf-8', errors='backslashreplace')
 
 
+def lost_sessions(client: Client):
+    """A worker the front restarted: the sessions its client named before (REAGENTLIVE_LOST_SESSIONS), so the
+    first call naming one says it is new and why."""
+    try:
+        lost = json.loads(os.environ.get('REAGENTLIVE_LOST_SESSIONS') or '{}')
+        client.lost_sessions.update(dict.fromkeys(lost.get('sessions') or [], str(lost.get('why') or DROPPED)))
+    except (ValueError, AttributeError, TypeError):
+        pass
+
+
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
     args = parser().parse_args(argv)
     if args.command == 'mcp':
+        project = load_project(args)
+        if not args.worker and not args.no_reload:
+            from ..mcp import front
+            return front.main(argv, args.project)
+        import functools
+
         import anyio
 
         from ..mcp import build, serve
-        project = load_project(args)
         client = Client(args.prefix, args.pid, stall=args.stall)
+        if args.worker:
+            lost_sessions(client)
         tools = Tools(client, CallLog(args.log, client='mcp'))
-        server = build(tools, read_only=args.read_only, name=args.name, project=project)
-        anyio.run(serve, server, tools, ParentWatch(), backend_options={'loop_factory': runtime.Loop})
+        tools.loaded, tools.reload = identity.Loaded(args.project), 'auto' if args.worker else 'off'
+        server = build(tools, read_only=args.read_only, name=args.name, project=project, worker=args.worker)
+        anyio.run(functools.partial(serve, server, tools, ParentWatch(), worker=args.worker),
+                  backend_options={'loop_factory': runtime.Loop})
         return 0
     utf8_output()
     if args.command == 'mod':

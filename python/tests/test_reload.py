@@ -1,0 +1,153 @@
+"""The reloading front (mcp/front.py): a change to the Python reaches the next call without restarting the
+front, list_changed when the tools change, calls cut by a reload, calls during one, sessions, mods, a worker
+that fails to load, and --no-reload."""
+import asyncio
+import json
+import textwrap
+import time
+
+import pytest
+
+from reagentlive.verbs.mods import DRIVER, STOP_CHUNK
+from stdio_server import Server
+
+VERBS = '''\
+from reagentlive.verbs.project import HostVerb
+VERBS = [HostVerb('probe', 'Answers its version.', 'lua/probe.lua', args=lambda a: [{version!r}]){extra}]
+'''
+EXTRA = ",\n         HostVerb('added', 'A verb added while the server ran.', 'lua/probe.lua')"
+
+
+def write_verbs(project, version: str, extra: bool = False):
+    (project / 'verbs.py').write_text(VERBS.format(version=version, extra=EXTRA if extra else ''), encoding='utf-8')
+
+
+@pytest.fixture
+def project(tmp_path):
+    (tmp_path / 'lua').mkdir()
+    (tmp_path / 'lua' / 'probe.lua').write_text('-- probe.lua: echoes.\nreturn ...\n', encoding='utf-8')
+    write_verbs(tmp_path, 'v1')
+    return tmp_path
+
+
+@pytest.fixture
+def server_of():
+    started = []
+
+    def start(*args):
+        server = Server(*args)
+        started.append(server)
+        server.initialize()
+        return server
+    yield start
+    for server in started:
+        server.kill()
+
+
+def wait_for(condition, timeout=20.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        value = condition()
+        if value:
+            return value
+        time.sleep(0.2)
+    return condition()
+
+
+def test_a_change_reaches_the_next_call_and_list_changed_is_sent(server_of, fake, project):
+    server = server_of('--prefix', fake.prefix, '--project', str(project))
+    front = server.process.pid
+    assert 'reload' in server.tools() and 'added' not in server.tools()
+    assert server.call('probe') == (True, '["v1"]')
+    write_verbs(project, 'v2', extra=True)
+    assert server.wait_notification('notifications/tools/list_changed')
+    assert 'added' in server.tools()
+    assert server.call('probe') == (True, '["v2"]')
+    assert server.process.pid == front and server.process.poll() is None
+    ok, text = server.call('status')
+    assert ok and json.loads(text)['code']['stale'] is False
+
+
+def test_a_call_cut_by_reload_fails_clearly_and_one_during_it_waits(server_of, fake):
+    async def slow(request, conn):
+        await asyncio.sleep(3)
+        return 'late'
+    fake.on('return "slow"', slow)
+    server = server_of('--prefix', fake.prefix)
+    cut = server.request('tools/call', {'name': 'lua_read', 'arguments': {'chunk': 'return "slow"'}})
+    wait_for(lambda: any(request.chunk == 'return "slow"' for request in fake.requests))
+    reload = server.request('tools/call', {'name': 'reload', 'arguments': {}})
+    waits = server.request('tools/call', {'name': 'lua_read', 'arguments': {'chunk': 'return ...', 'args': [7]}})
+    ok, text = server.text_of(server.answer(cut))
+    assert not ok and 'reloading' in json.loads(text)['error']['message']
+    ok, text = server.text_of(server.answer(reload))
+    assert ok and json.loads(text)['reloaded'] is True
+    assert server.text_of(server.answer(waits)) == (True, '[7]')
+
+
+def test_sessions_after_reload_say_they_are_new(server_of, fake):
+    server = server_of('--prefix', fake.prefix)
+    assert server.call('lua_read', {'chunk': 'return ...', 'args': [1], 'session': 's'})[0]
+    assert server.call('reload')[0]
+    ok, text = server.call('lua_read', {'chunk': 'return ...', 'args': [2], 'session': 's'})
+    assert ok
+    notices = json.loads(text)['notices']
+    assert any('session s is new' in notice and 'reloaded' in notice for notice in notices)
+
+
+def test_running_mods_hold_off_the_automatic_reload_and_reload_stops_them(server_of, fake, project):
+    async def lap(request, conn):
+        await asyncio.sleep(0.3)
+        return {'ticks': 1, 'skipped': 0}
+    fake.on(DRIVER, lap)
+    server = server_of('--prefix', fake.prefix, '--project', str(project))
+    ok, text = server.call('mod_start', {'name': 'm', 'chunk': 'function on_tick() end'})
+    assert ok and json.loads(text)['state'] == 'running', text
+    write_verbs(project, 'v2')
+    code = wait_for(lambda: json.loads(server.call('status')[1])['code'].get('stale') and
+                    json.loads(server.call('status')[1])['code'], 10)
+    assert code['stale'] is True and 'mods run' in code['note']
+    time.sleep(2.5)   # past the settle time: still the old code, the mod still running
+    assert server.call('probe') == (True, '["v1"]')
+    assert json.loads(server.call('mod_list')[1])['mods'][0]['state'] == 'running'
+    assert server.call('reload')[0]
+    assert any(request.chunk == STOP_CHUNK for request in fake.requests)   # on_stop ran
+    assert server.call('probe') == (True, '["v2"]')
+    assert json.loads(server.call('mod_list')[1])['mods'] == []
+
+
+def test_a_worker_that_fails_to_load_says_why_and_recovers(server_of, fake, project):
+    server = server_of('--prefix', fake.prefix, '--project', str(project))
+    (project / 'verbs.py').write_text('VERBS = [\n', encoding='utf-8')   # a syntax error
+    ok, text = server.call('reload')
+    assert not ok and 'failed to load' in text and 'SyntaxError' in text, text
+    ok, text = server.call('lua_read', {'chunk': 'return 1'})
+    assert not ok and 'failed to load' in text
+    write_verbs(project, 'v3')
+    assert server.call('probe', timeout=30) == (True, '["v3"]')
+
+
+def test_no_reload_serves_in_one_process(server_of, fake):
+    server = server_of('--prefix', fake.prefix, '--no-reload')
+    assert 'reload' not in server.tools()
+    code = json.loads(server.call('status')[1])['code']
+    assert code['reload'] == 'off' and code['stale'] is False
+
+
+def test_front_idles_and_ends_its_worker_with_stdin(server_of, fake):
+    server = server_of('--prefix', fake.prefix)
+    assert server.call('lua_read', {'chunk': 'return ...', 'args': [1]})[0]
+    assert server.cpu_over(2.0) < 0.2
+    server.process.stdin.close()
+    assert server.exited_within(10.0), ''.join(server.stderr)
+    assert wait_for(lambda: not fake.conns, 5), 'the worker kept its connection'
+
+
+@pytest.mark.parametrize('broken', [textwrap.dedent('VERBS = [1]')])
+def test_a_broken_project_at_start_still_stops_the_server(project, broken):
+    (project / 'verbs.py').write_text(broken, encoding='utf-8')
+    server = Server('--prefix', 'rltest-nobody', '--project', str(project))
+    try:
+        assert server.exited_within(20.0) and server.process.returncode == 2
+    finally:
+        server.kill()

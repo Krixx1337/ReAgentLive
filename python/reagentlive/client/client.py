@@ -49,6 +49,7 @@ POLL = 0.25                   # how often a waiting call looks at the tick count
 REQUEST_BYTES = 8 << 20       # the agent's longest request
 SOURCE_NAME_SHOWN = 56        # Lua shows a chunk name in a message up to LUA_IDSIZE (60) less its own marks
 SESSION_BYTES = 63            # the agent's longest session name
+DROPPED = 'its earlier connection closed (a takeover or a dropped connection)'
 _HEX = re.compile(r'-?0[xX][0-9a-fA-F]{1,16}')
 _ESCAPED_HEX = re.compile(r"'-?0[xX][0-9a-fA-F]{1,16}")
 
@@ -223,7 +224,7 @@ class Client:
         self.view: StatusView | None = None
         self.connection: Connection | None = None
         self.sessions: set[str] = set()          # named on the current connection
-        self.lost_sessions: set[str] = set()     # named on an earlier one, not since
+        self.lost_sessions: dict[str, str] = {}  # named on an earlier connection, not since: why it is gone
         self._connect_lock: asyncio.Lock | None = None
         self._next = secrets.randbelow(0xFFFF0000) + 1   # unique across reconnects; joins the DLL log
 
@@ -291,7 +292,7 @@ class Client:
                 else:
                     connection.transport = transport   # connection_made comes a loop turn later
                     if self.connection is not None:
-                        self.lost_sessions |= self.sessions
+                        self.lost_sessions.update(dict.fromkeys(self.sessions, DROPPED))
                     self.sessions = set()
                     self.library_loaded = {}
                     self.connection = connection
@@ -358,12 +359,12 @@ class Client:
                                           f'({len(connection.abandoned)} given up on); the agent takes at most '
                                           f'{RUNS_IN_FLIGHT}: wait for them')
             if session and session in self.lost_sessions and session not in self.sessions:
-                outcome.notices.append(f'session {session} is new: its earlier connection closed (a takeover or '
-                                       'a dropped connection), so its globals and `last` are gone')
+                outcome.notices.append(f'session {session} is new: {self.lost_sessions[session]}, so its globals '
+                                       'and `last` are gone')
             request_id = outcome.request_id = self._request_id()
             if session:
                 self.sessions.add(session)
-                self.lost_sessions.discard(session)
+                self.lost_sessions.pop(session, None)
             envelope, size = await self._exchange(connection, request_id, frames(RUN, request_id, encoded),
                                                   deadline, timeout)
             outcome.envelope, outcome.bytes = envelope, size
@@ -377,7 +378,7 @@ class Client:
         finally:
             if session and close:
                 self.sessions.discard(session)
-                self.lost_sessions.discard(session)
+                self.lost_sessions.pop(session, None)
                 self.library_loaded.pop(session, None)
             outcome.duration_ms = round((time.monotonic() - started) * 1000, 1)
         return outcome

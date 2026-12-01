@@ -19,6 +19,16 @@
   `python -m reagentlive game-thread arm`) follows the host notes, else the
   user's call (SKILL.md, Rules); `action="off"` restores the table.
 
+## The server's code
+
+`status` `code`: `version`, `python` and `lua` hashes, and `stale` when
+the Python on disk differs from what runs (`stale_files`). `reload: auto`
+reloads by itself once no call runs; running tick mods hold it off
+(`note`): `mod_stop` them or call `reload`, which stops them (`on_stop`
+runs) and ends named sessions. `reload: off` (`--no-reload`): the user
+restarts the server. `front_stale`: the user restarts the MCP client. Lua
+is read per call, never stale.
+
 ## "Did you mean"
 
 The library names the closest names (any case, edit distance) when a name
@@ -59,7 +69,7 @@ The same refusal three times: stop and fix the call, never retry it again.
 | `fault` | Unreadable memory: check the address; a backstop fault closed the session (the next call says so) |
 | `unavailable` | Not on the game thread (no engine tick yet, or none for a while: `game_thread` `action="find"`, then `action="arm"` when the host allows; a loading screen pauses it, so call again first), the module not ready, or a layout group off: wait, use core reads, or report the group's reason |
 | `limit` | The deadline, a memory cap, the result's caps or the timeout: narrow the chunk or yield first; raise the limit last |
-| `agent` | Replaced, stalled or gone: rerun. `no agent found`: the target has no agent; injecting the DLL is the user's step, so ask |
+| `agent` | Replaced, stalled or gone: rerun. `no agent found`: the target has no agent; injecting the DLL is the user's step, so ask. `reloading`: the server restarted its Python during the call, which may have run: check before rerunning a write. `failed to load`: the server's Python has an error (the message quotes it); after the fix the next call retries |
 | `helper` | The code helper crashed or timed out; it restarts on the next call: rerun, or narrow the call |
 
 `deadline (N us)`: the chunk held one tick that long. Yield in your own

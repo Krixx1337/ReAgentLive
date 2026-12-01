@@ -49,6 +49,8 @@ class Server:
         self.messages: queue.Queue = queue.Queue()
         self.next_id = 0
         self.stderr = []
+        self.notifications: list = []
+        self.answers: dict = {}
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._read_stderr, daemon=True).start()
 
@@ -68,32 +70,58 @@ class Server:
         self.process.stdin.write((json.dumps(message) + '\n').encode())
         self.process.stdin.flush()
 
-    def rpc(self, method: str, params: dict | None = None, timeout: float = 20.0) -> dict:
+    def request(self, method: str, params: dict | None = None) -> int:
+        """Sends a request without waiting; `answer(id)` waits for it."""
         self.next_id += 1
-        wanted = self.next_id
-        self.send({'jsonrpc': '2.0', 'id': wanted, 'method': method, **({'params': params} if params else {})})
+        self.send({'jsonrpc': '2.0', 'id': self.next_id, 'method': method, **({'params': params} if params else {})})
+        return self.next_id
+
+    def answer(self, wanted: int, timeout: float = 20.0) -> dict:
+        if wanted in self.answers:
+            return self.answers.pop(wanted)
         end = time.monotonic() + timeout
         while True:
             message = self.messages.get(timeout=max(end - time.monotonic(), 0.01))
             if message is None:
                 raise RuntimeError('the server closed its stdout: ' + ''.join(self.stderr)[-2000:])
-            if message.get('id') == wanted:
+            if 'id' not in message:
+                self.notifications.append(message)
+            elif message['id'] == wanted:
                 return message
-            self.notifications.append(message)
+            else:
+                self.answers[message['id']] = message
 
-    notifications: list
+    def rpc(self, method: str, params: dict | None = None, timeout: float = 20.0) -> dict:
+        return self.answer(self.request(method, params), timeout)
+
+    def text_of(self, answer: dict) -> tuple[bool, str]:
+        result = answer['result']
+        return not result.get('isError', False), result['content'][0]['text']
+
+    def wait_notification(self, method: str, timeout: float = 20.0) -> bool:
+        """Reads messages until a notification `method` arrives (answers are kept for `answer`)."""
+        end = time.monotonic() + timeout
+        while not any(note.get('method') == method for note in self.notifications):
+            try:
+                message = self.messages.get(timeout=max(end - time.monotonic(), 0.01))
+            except queue.Empty:
+                return False
+            if message is None:
+                return False
+            if 'id' in message:
+                self.answers[message['id']] = message
+            else:
+                self.notifications.append(message)
+        return True
 
     def initialize(self):
-        self.notifications = []
         answer = self.rpc('initialize', {'protocolVersion': '2025-06-18', 'capabilities': {},
                                          'clientInfo': {'name': 'test', 'version': '1'}})
         self.send({'jsonrpc': '2.0', 'method': 'notifications/initialized'})
         return answer
 
     def call(self, name: str, arguments: dict | None = None, timeout: float = 20.0) -> tuple[bool, str]:
-        answer = self.rpc('tools/call', {'name': name, 'arguments': arguments or {}}, timeout)
-        result = answer['result']
-        return not result.get('isError', False), result['content'][0]['text']
+        return self.text_of(self.rpc('tools/call', {'name': name, 'arguments': arguments or {}}, timeout))
 
     def tools(self) -> list[str]:
         return [tool['name'] for tool in self.rpc('tools/list')['result']['tools']]

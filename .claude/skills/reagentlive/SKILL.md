@@ -11,7 +11,8 @@ same with writes and changing engine calls allowed), `describe`, `status`,
 the typed reads `find`, `get`, `each`, `read` and `script` (a function's
 bytecode, decoded), the code tools on snapshots, `export_labels` /
 `export_layout` for IDA, `sdk_dump` (every loaded type into a per-build
-SDK file to grep), and tick mods (`mod_start`, `mod_stop`, `mod_list`). A host started with `--project` adds its own verbs as
+SDK file to grep), tick mods (`mod_start`, `mod_stop`, `mod_list`) and
+`reload` (the server's Python, after a change: `status` `code`). A host started with `--project` adds its own verbs as
 tools (their descriptions say what each does); prefer one over a chunk when it
 answers. The project's host notes
 win over this skill.
@@ -89,5 +90,5 @@ most 2 at once; errors restart it, 3 turn it off; `mod_stop` runs
 | decompile live functions in IDA (saves, `rl.fetch`, the workspace database) | [references/static-tool.md](references/static-tool.md) |
 | make or check a byte signature (`sig_check`, `sig_bytes`), or sign or port a labels file | [references/signatures.md](references/signatures.md) |
 | write, start or debug a tick mod (`mod_start`, `mod_list`) | [references/tick-mods.md](references/tick-mods.md) |
-| read `status`, see an error kind, or a module or the tick is off | [references/errors.md](references/errors.md) |
+| read `status`, see an error kind, a module or the tick is off, or check a Python fix is live | [references/errors.md](references/errors.md) |
 | finish a task with friction (a refusal, a wrong turn, a correction), or edit this skill | [references/improving.md](references/improving.md) |

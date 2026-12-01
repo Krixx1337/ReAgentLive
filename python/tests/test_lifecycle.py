@@ -82,7 +82,7 @@ def server_of():
 
 
 def test_idle_without_agent(server_of):
-    server = server_of('--prefix', 'rltest-nobody')
+    server = server_of('--no-reload', '--prefix', 'rltest-nobody')
     assert server.cpu_over(IDLE_SECONDS) < IDLE_CPU
     ok, text = server.call('lua_read', {'chunk': 'return 1'})
     assert not ok and '"agent"' in text
@@ -93,7 +93,7 @@ def test_idle_after_agent_vanishes(server_of):
     from fake_agent import FakeAgent
     fake = FakeAgent()
     try:
-        server = server_of('--prefix', fake.prefix)
+        server = server_of('--no-reload', '--prefix', fake.prefix)
         assert server.call('lua_read', {'chunk': 'return ...', 'args': [1], 'session': 's'})[0]
         assert server.cpu_over(IDLE_SECONDS / 2) < IDLE_CPU
     finally:
@@ -105,7 +105,7 @@ def test_idle_after_agent_vanishes(server_of):
 
 
 def test_idle_after_connection_drops(server_of, fake):
-    server = server_of('--prefix', fake.prefix)
+    server = server_of('--no-reload', '--prefix', fake.prefix)
     assert server.call('lua_read', {'chunk': 'return ...', 'args': [1], 'session': 's'})[0]
     fake.drop_all()
     assert server.cpu_over(IDLE_SECONDS) < IDLE_CPU
@@ -114,7 +114,7 @@ def test_idle_after_connection_drops(server_of, fake):
 
 
 def test_exits_when_stdin_ends(server_of, fake):
-    server = server_of('--prefix', fake.prefix)
+    server = server_of('--no-reload', '--prefix', fake.prefix)
     assert server.call('lua_read', {'chunk': 'return ...', 'args': [1], 'session': 's'})[0]
     server.process.stdin.close()
     assert server.exited_within(5.0), ''.join(server.stderr)

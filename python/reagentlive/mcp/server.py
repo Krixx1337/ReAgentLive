@@ -4,7 +4,10 @@
 `labels_check`, in the code helper on image snapshots) and the tick mods (`mod_start`, `mod_stop`, `mod_list`,
 which loop in this process) on one client.
 
-    python -m reagentlive mcp [--read-only] [--pid N] [--prefix P] [--project DIR]
+    python -m reagentlive mcp [--read-only] [--pid N] [--prefix P] [--project DIR] [--no-reload]
+
+By default a front process (front.py) owns stdio and runs this server as its worker, restarting it when
+its Python changes; `--no-reload` serves here in one process.
 
 `lua_write` is `lua_read` with the run request's `mutating` bit set, so a
 harness can allow one and prompt on the other; `--read-only` serves no
@@ -17,7 +20,7 @@ import os
 
 import anyio
 from mcp import types
-from mcp.server.lowlevel import Server
+from mcp.server.lowlevel import NotificationOptions, Server
 
 from ..budget import DEFAULT_MAX_CHARS
 from ..budget.result import refusal
@@ -374,7 +377,10 @@ TYPED = {
 }
 
 
-def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', project: Project | None = None) -> Server:
+def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', project: Project | None = None,
+          worker: bool = False) -> Server:
+    """The server. `worker`: run under the reloading front (front.py), which calls the unlisted `__state`
+    (running mods and the code identity) and lists its own `reload`."""
     hosted = host_tools(project, read_only)
     listed = tool_list(read_only) + hosted
     verbs = {tool.name: project.verbs[tool.name] for tool in hosted}
@@ -392,6 +398,8 @@ def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', p
 
     async def call_tool(ctx, params):
         name_, arguments = params.name, dict(params.arguments or {})
+        if worker and name_ == '__state':
+            return result(tools.worker_state())
         if name_ not in schemas:
             extra = (' (this server is read-only)' if read_only and (name_ == 'lua_write' or name_ in mod_schemas())
                      else '')
@@ -455,15 +463,19 @@ def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', p
 CLOSE_WAIT = 5.0   # seconds for the mods and the code helper to end when the server exits
 
 
-async def serve(server: Server, tools: Tools | None = None, parent: ParentWatch | None = None):
+async def serve(server: Server, tools: Tools | None = None, parent: ParentWatch | None = None, *,
+                worker: bool = False):
     """Serves `server` on stdio until stdin ends or, with `parent`, until the process that started this one
-    exits (its stdin may never end then: a pipe handle another process inherited). Either way the mods and
-    the code helper end first (`tools.close`, bounded by CLOSE_WAIT). A gone parent ends the process at
-    once after that: the SDK's stdin thread may sit in a read that never returns."""
+    exits (its stdin may never end then: a pipe handle another process inherited). Either way running mods
+    stop first (on_stop runs while the connection lives), then the code helper, bounded by CLOSE_WAIT. A gone
+    parent ends the process at once after that: the SDK's stdin thread may sit in a read that never returns.
+    `worker`: serving the front, so the tool list may change between workers (listChanged)."""
     from mcp.server.stdio import stdio_server
 
     async def close():
         if tools is not None:
+            with anyio.move_on_after(CLOSE_WAIT, shield=True):
+                await tools.mods.stop_all()
             with anyio.move_on_after(CLOSE_WAIT, shield=True):
                 await tools.close()
 
@@ -477,7 +489,8 @@ async def serve(server: Server, tools: Tools | None = None, parent: ParentWatch 
             if parent is not None:
                 group.start_soon(orphaned)
             async with stdio_server() as (read, write):
-                await server.run(read, write, server.create_initialization_options())
+                options = server.create_initialization_options(NotificationOptions(tools_changed=worker))
+                await server.run(read, write, options)
             group.cancel_scope.cancel()
     finally:
         await close()

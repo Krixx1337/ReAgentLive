@@ -17,11 +17,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from dataclasses import dataclass, replace
 
 from .. import export as export_module
-from .. import kismet, scripts
+from .. import identity, kismet, scripts
 from ..budget import DEFAULT_MAX_CHARS, DEFAULT_OPTIONS, Options, render
 from ..client.client import Client, Outcome, convert_args, failed
 from ..client.connection import CallFailed
@@ -188,6 +189,34 @@ class Tools:
         self.max_chars, self.options = max_chars, options
         self.code = CodeTools(client, self.log, max_chars=max_chars, options=options)
         self.mods = Mods(client)
+        self.loaded: identity.Loaded | None = None   # the Python this process loaded (status's `code`)
+        self.reload = 'off'                          # 'auto' under the reloading front (mcp/front.py)
+
+    def code_report(self) -> dict | None:
+        """Which code runs: version, hashes of the loaded Python and of the Lua library the next call sends, and
+        whether the Python on disk differs (stale) with what happens about it."""
+        if self.loaded is None:
+            return None
+        out = self.loaded.report()
+        out['reload'] = self.reload
+        if out['stale']:
+            if self.reload == 'off':
+                out['note'] = 'restart the MCP server to load the changed Python (it runs with --no-reload)'
+            elif self.mods.running():
+                out['note'] = ('the reload waits while tick mods run: mod_stop them, or call reload (it stops '
+                               'them, on_stop runs)')
+            else:
+                out['note'] = 'reloads once no call runs (or call reload)'
+        front = os.environ.get('REAGENTLIVE_FRONT')
+        if self.reload == 'auto' and front and front != identity.digest(identity.snapshot(
+                [identity.PACKAGE / name for name in identity.FRONT_FILES])):
+            out['front_stale'] = True
+            out['front_note'] = "the server's front process changed: restart the MCP client to load it"
+        return out
+
+    def worker_state(self) -> Answer:
+        """The front's `__state`: running mods (a reload waits for them) and the code identity."""
+        return self._json({'mods_running': len(self.mods.running()), 'code': self.code_report()})
 
     def _answer(self, tool: str, outcome: Outcome, *, session: str | None, kept: bool, max_chars: int | None,
                 options: Options | None = None, **extra) -> Answer:
@@ -447,7 +476,13 @@ class Tools:
         except (CallFailed, StatusError) as error:
             text = error.message if isinstance(error, CallFailed) else str(error)
             outcome = Outcome(failed(0, 'agent', text), 0, None)
-            return self._answer('status', outcome, session=None, kept=False, max_chars=0)
+            answer = self._answer('status', outcome, session=None, kept=False, max_chars=0)
+            code = self.code_report()
+            if code is not None:
+                document = json.loads(answer.text)
+                document['code'] = code
+                answer.text = json.dumps(document, ensure_ascii=False, separators=(',', ':'))
+            return answer
         first, started = view.tick(), time.monotonic()
         report = {'pid': view.pid, 'section': view.name}
         if header is None:
@@ -479,6 +514,7 @@ class Tools:
         connection = self.client.connection
         report['connected'] = bool(connection and connection.alive)
         report['sessions'] = sorted(self.client.sessions)
+        report['code'] = self.code_report()
         report = {key: value for key, value in report.items() if value is not None}
         text = json.dumps(report, sort_keys=True, ensure_ascii=False, separators=(',', ':'), default=repr)
         return Answer(text, True)
