@@ -31,5 +31,6 @@
 6. `sig_check` with `expect` after every attempt and act on what it
    reports: mismatches, where it diverges or turns unique (the extra bytes
    must be ones you would keep fixed), a fixed field holding an address
-   (wildcard it). Try several candidates in one `file`.
+   (wildcard it). Try several candidates in one `file`, each line with a
+   `name` the result echoes. A pattern holds up to 1024 bytes.
 7. Prefer the shortest unique pattern, then the most fixed bytes.

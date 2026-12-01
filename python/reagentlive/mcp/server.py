@@ -66,7 +66,8 @@ CODE_NOTE = (' Runs in the code helper on a snapshot of the module (copied once 
              'ranges: live [[address, length], ...] reads those bytes from the target instead (code changed at run '
              'time). Addresses: a number, "0x..." text, {module, rva} or {base, offset}.')
 CODE_TEXT = {
-    'disasm': 'Instructions at addr (count, default 24), or the whole function (whole); save {file, callees, labels} '
+    'disasm': 'Instructions at addr (count, default 24), or the whole function (whole: from the exception-table entry '
+              'holding addr, bounds "pdata"; without one a walk from addr, bounds "walk"); save {file, callees, labels} '
               'with whole writes it and its read-only data for a static tool; jumps steps through up to 3 direct '
               'jumps; view {cursor} continues at next_cursor. Keep count small.',
     'xrefs': 'What points at addr: rel32 fields and stored pointers in a module (the one holding addr, or module), '
@@ -77,7 +78,9 @@ CODE_TEXT = {
     'disp_scan': 'Instructions in the main module with a [reg + disp] operand at offsets (up to 8), paged: access '
                  '(write), width, imm, bases, same_base, view {cursor, limit}. Each call scans up to 8 s.',
     'sig_check': 'Is a byte signature ("48 8b ?? 89") unique in a module (module, default the exe), and where it '
-                 'lands: expect, offset, resolve ("next,field[,size]"); or file, a JSON-lines file of them.',
+                 'lands: expect, offset, resolve ("next,field[,size]"); or file, a JSON-lines file of them (each line '
+                 '{pattern, module, rva, offset, resolve, name}; name is echoed). Up to 1024 bytes; its longest '
+                 'run of fixed bytes is what is searched.',
     'sig_bytes': 'The bytes at addr (len, default 64) in both pattern forms, address fields wildcarded.',
     'labels_sign': "Signs each user and global name of this build in a labels file (file) so it survives a patch; "
                    "rewrites the file, other builds' lines kept; retry redoes rows signed or failed before.",

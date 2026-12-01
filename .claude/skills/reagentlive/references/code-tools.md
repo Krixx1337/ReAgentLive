@@ -39,9 +39,12 @@
 - `disasm` with `whole` gives every instruction, the constants its loads
   read and its strings: read a formula there instead of reading each
   constant. `jumps` steps through a jump stub; an `import` names an API.
-- Where the exception table has no entry (a leaf, or a packed image that
-  leaves functions out), `whole` walks from the address you give: give
-  the function's start (the byte after the previous `ret`).
+- `whole` from any address inside a function the exception table lists
+  starts at that entry's exact start (`bounds` `pdata`). Where it has no
+  entry (a leaf, or a packed image that leaves functions out) it walks
+  from the address you give (`bounds` `walk`): give the function's start
+  (the byte after the previous `ret` and its padding) and check the first
+  rows decode as a prologue.
 - `touches` needs an address in a native function of the same class.
   Copies and constructors rank first when offsets are common: `access`
   `read` finds the code that consumes the block. `unlisted` rows are code
