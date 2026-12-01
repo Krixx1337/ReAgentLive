@@ -1,0 +1,222 @@
+"""Tick mods (verbs/mods.py) through the MCP tools over the fake agent: start, list, stop, the count cap,
+strikes and turning off, a stale_ref restart, laps under the call cap, a failed start, a dropped connection and
+the read-only server."""
+import asyncio
+import json
+import time
+
+from mcp import Client as McpClient
+
+from conftest import error_of
+from fake_agent import Error
+from reagentlive.client import Client
+from reagentlive.log import CallLog
+from reagentlive.mcp import build
+from reagentlive.verbs import Tools
+from reagentlive.verbs.mods import DRIVER, MAX_MODS, MAX_STRIKES, MIN_BUDGET_US, STOP_CHUNK, Mods
+
+MOD = 'function on_tick() n = (n or 0) + 1 end'
+
+
+def run_mods(fake, body, read_only=False, **mods_options):
+    """body(mcp, tools) on an MCP server whose mods run with short laps and restarts."""
+    mods_options.setdefault('first_lap', 0.05)
+    mods_options.setdefault('lap', 0.1)
+    mods_options.setdefault('restart_delay', 0.01)
+
+    async def go():
+        client = Client(fake.prefix, fake.pid, stall=5.0)
+        tools = Tools(client, CallLog('', client='mcp'))
+        tools.mods = Mods(client, **mods_options)
+        server = build(tools, read_only=read_only)
+        try:
+            async with McpClient(server) as mcp:
+                return await body(mcp, tools)
+        finally:
+            await tools.close()
+            await client.close()
+    return asyncio.run(go())
+
+
+def driver(fake, script=None):
+    """The fake's driver: each call sleeps its lap and counts 3 ticks and 1 skip, unless
+    script(n, request) (n from 1) returns a value or an Error for it."""
+    calls = []
+
+    async def handler(request, conn):
+        calls.append(request)
+        step = script(len(calls), request) if script else None
+        if step is not None:
+            return step
+        await asyncio.sleep(request.args[2] / 1e6)
+        return {'ticks': 3, 'skipped': 1}
+    fake.on(DRIVER, handler)
+    return calls
+
+
+def doc(result):
+    return json.loads(result.content[0].text)
+
+
+async def until(condition, timeout=5.0):
+    end = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < end, 'condition not met in time'
+        await asyncio.sleep(0.01)
+
+
+def requests_for(fake, chunk):
+    return [request for request in fake.requests if request.chunk == chunk]
+
+
+def test_start_list_and_stop(fake):
+    calls = driver(fake)
+
+    async def body(mcp, tools):
+        started = await mcp.call_tool('mod_start', {'name': 'fly', 'chunk': MOD})
+        await until(lambda: len(calls) >= 2)
+        listed = await mcp.call_tool('mod_list', {})
+        stopped = await mcp.call_tool('mod_stop', {'name': 'fly'})
+        after = await mcp.call_tool('mod_list', {})
+        unknown = await mcp.call_tool('mod_stop', {'name': 'fly'})
+        return started, listed, stopped, after, unknown
+    started, listed, stopped, after, unknown = run_mods(fake, body)
+    assert not started.is_error
+    row = doc(started)
+    assert row['name'] == 'fly' and row['state'] == 'running' and row['ticks'] == 3 and row['skipped'] == 1
+    assert row['strikes'] == 0 and 'uptime_s' in row
+    define = requests_for(fake, MOD)[0]
+    assert define.session == 'mod:fly' and define.body['mutating'] is True
+    assert calls[0].args == [True, MIN_BUDGET_US, 50000] and calls[0].body['mutating'] is True
+    assert calls[1].args[0] is False   # a lap after the first runs no on_start
+    assert [m['name'] for m in doc(listed)['mods']] == ['fly'] and doc(listed)['mods'][0]['state'] == 'running'
+    assert not stopped.is_error and doc(stopped)['state'] == 'stopped'
+    # on_stop runs after the driver call is cancelled, in the same session, and closes it.
+    stop = requests_for(fake, STOP_CHUNK)
+    assert len(stop) == 1 and stop[0].session == 'mod:fly'
+    assert stop[0].body['close'] is True and stop[0].body['mutating'] is True
+    assert calls[-1].id in fake.cancels
+    assert fake.requests.index(stop[0]) > fake.requests.index(calls[-1])
+    assert stop[0].first_tick >= calls[-1].first_tick
+    assert doc(after) == {'mods': []}
+    assert unknown.is_error and "no mod 'fly'" in error_of(unknown.content[0].text)['message']
+
+
+def test_at_most_two_mods_run_at_once(fake):
+    driver(fake)
+
+    async def body(mcp, tools):
+        a = await mcp.call_tool('mod_start', {'name': 'a', 'chunk': MOD})
+        again = await mcp.call_tool('mod_start', {'name': 'a', 'chunk': MOD})
+        b = await mcp.call_tool('mod_start', {'name': 'b', 'chunk': MOD})
+        defines = len(requests_for(fake, MOD))
+        c = await mcp.call_tool('mod_start', {'name': 'c', 'chunk': MOD})
+        refused_defines = len(requests_for(fake, MOD))
+        await mcp.call_tool('mod_stop', {'name': 'a'})
+        c2 = await mcp.call_tool('mod_start', {'name': 'c', 'chunk': MOD})
+        bad = await mcp.call_tool('mod_start', {'name': 'no spaces', 'chunk': MOD})
+        empty = await mcp.call_tool('mod_start', {'name': 'd'})
+        return a, again, b, c, c2, bad, empty, defines, refused_defines
+    a, again, b, c, c2, bad, empty, defines, refused_defines = run_mods(fake, body)
+    assert MAX_MODS == 2
+    assert not a.is_error and not b.is_error and not c2.is_error
+    assert again.is_error and 'is running' in error_of(again.content[0].text)['message']
+    error = error_of(c.content[0].text)
+    assert c.is_error and error['kind'] == 'limit' and 'at most 2' in error['message']
+    assert refused_defines == defines == 2   # the refused start sent nothing
+    assert bad.is_error and empty.is_error and 'needs chunk or file' in empty.content[0].text
+
+
+def test_errors_and_overruns_are_strikes_and_three_turn_the_mod_off(fake):
+    def script(n, request):
+        if n == 2:
+            return Error('limit', 'deadline (4000 us)')   # an overrun: the VM killed the call
+        if n >= 3:
+            return Error('runtime', 'boom')
+    calls = driver(fake, script)
+
+    async def body(mcp, tools):
+        started = await mcp.call_tool('mod_start', {'name': 'm', 'chunk': MOD})
+        await until(lambda: tools.mods.mods['m'].state == 'off')
+        await until(lambda: requests_for(fake, STOP_CHUNK))
+        listed = await mcp.call_tool('mod_list', {})
+        forgotten = await mcp.call_tool('mod_stop', {'name': 'm'})
+        return started, listed, forgotten
+    started, listed, forgotten = run_mods(fake, body)
+    assert not started.is_error
+    row = doc(listed)['mods'][0]
+    assert MAX_STRIKES == 3
+    assert row['state'] == 'off' and row['strikes'] == 3 and row['restarts'] == 2
+    assert row['last_error'] == {'kind': 'runtime', 'message': 'boom'}
+    assert len(calls) == 4 and [call.args[0] for call in calls] == [True, False, True, True]
+    assert len(requests_for(fake, MOD)) == 3   # each restart runs the mod's text again
+    stop = requests_for(fake, STOP_CHUNK)
+    assert len(stop) == 1 and stop[0].body['close'] is True   # on_stop ran once, when it turned off
+    assert not forgotten.is_error and doc(forgotten)['state'] == 'stopped'
+    assert len(requests_for(fake, STOP_CHUNK)) == 1   # an off mod is only forgotten
+
+
+def test_a_stale_ref_restarts_without_a_strike(fake):
+    calls = driver(fake, lambda n, request: Error('stale_ref', 'the object is gone') if 2 <= n <= 6 else None)
+
+    async def body(mcp, tools):
+        await mcp.call_tool('mod_start', {'name': 'm', 'chunk': MOD})
+        await until(lambda: len(calls) >= 8)
+        return doc(await mcp.call_tool('mod_list', {}))['mods'][0]
+    row = run_mods(fake, body)
+    assert row['state'] == 'running' and row['strikes'] == 0 and row['restarts'] == 5
+    assert row['last_error']['kind'] == 'stale_ref'
+    assert all(calls[n].args[0] is True for n in range(2, 7))   # each restart runs on_start again
+    assert not requests_for(fake, STOP_CHUNK)
+
+
+def test_laps_end_before_the_call_cap_and_the_driver_is_run_again(fake):
+    calls = driver(fake)
+
+    async def body(mcp, tools):
+        await mcp.call_tool('mod_start', {'name': 'm', 'chunk': MOD})
+        await asyncio.sleep(1.2)   # three caps
+        return doc(await mcp.call_tool('mod_list', {}))['mods'][0], list(fake.cancels)
+    row, cancels = run_mods(fake, body, cap=0.4, lap=10.0)
+    assert len(calls) >= 4
+    assert all(call.args[2] <= 200000 for call in calls)   # every lap under half the cap
+    assert row['state'] == 'running' and row['strikes'] == 0 and 'last_error' not in row
+    assert row['ticks'] >= 3 * (len(calls) - 1)
+    assert not cancels   # no lap reached the cap
+
+
+def test_a_start_that_fails_turns_the_mod_off_with_its_error(fake):
+    driver(fake, lambda n, request: Error('runtime', 'mod: the mod defines no on_tick()'))
+
+    async def body(mcp, tools):
+        started = await mcp.call_tool('mod_start', {'name': 'm', 'chunk': 'x = 1'})
+        listed = await mcp.call_tool('mod_list', {})
+        return started, listed
+    started, listed = run_mods(fake, body)
+    assert started.is_error and 'defines no on_tick' in error_of(started.content[0].text)['message']
+    assert doc(listed) == {'mods': []}
+    assert len(requests_for(fake, STOP_CHUNK)) == 1   # on_stop still ran, and closed the session
+
+
+def test_a_dropped_connection_turns_mods_off_without_a_strike(fake):
+    calls = driver(fake)
+
+    async def body(mcp, tools):
+        await mcp.call_tool('mod_start', {'name': 'm', 'chunk': MOD})
+        count = len(calls)
+        await until(lambda: len(calls) > count)   # a later lap is running
+        fake.drop_all()
+        await until(lambda: tools.mods.mods['m'].state == 'off')
+        return tools.mods.mods['m'].row()
+    row = run_mods(fake, body, lap=5.0)
+    assert row['strikes'] == 0 and row['last_error']['kind'] == 'agent'
+    assert not requests_for(fake, STOP_CHUNK)   # its session went with the connection
+
+
+def test_the_read_only_server_has_no_mod_tools(fake):
+    async def body(mcp, tools):
+        names = {tool.name for tool in (await mcp.list_tools()).tools}
+        return names, await mcp.call_tool('mod_start', {'name': 'm', 'chunk': MOD})
+    names, refused = run_mods(fake, body, read_only=True)
+    assert not names & {'mod_start', 'mod_stop', 'mod_list'}
+    assert refused.is_error and 'read-only' in refused.content[0].text and not fake.requests

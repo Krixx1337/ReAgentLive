@@ -10,7 +10,8 @@ library's `unreal.*` functions (lua/lib/ue/), which every call carries; `script`
 reads a Blueprint function's bytecode in one chunk, decodes it here (kismet.py) and
 names its operands in a second. The code verbs (`code`: disasm, xrefs and the rest)
 run in the code helper on image snapshots (reagentlive.code). A host's own verbs come from its `--project`
-folder (verbs/project.py), each a project Lua file run like lua_read.
+folder (verbs/project.py), each a project Lua file run like lua_read. Tick mods (`mod_start`, `mod_stop`,
+`mod_list`) run in this process (verbs/mods.py).
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ from ..client.connection import CallFailed
 from ..client.status import StatusError, tick_count_ms
 from ..code import CodeTools
 from ..log import CallLog
+from .mods import Mods
 
 DESCRIBE_CHUNK = 'local filter, options = ...\nreturn rl.describe(filter, options)'
 MODULES_CHUNK = "return rl.describe('?').modules"   # no op name holds '?': the modules alone
@@ -185,6 +187,7 @@ class Tools:
         self.client, self.log = client, log or CallLog(path='')
         self.max_chars, self.options = max_chars, options
         self.code = CodeTools(client, self.log, max_chars=max_chars, options=options)
+        self.mods = Mods(client)
 
     def _answer(self, tool: str, outcome: Outcome, *, session: str | None, kept: bool, max_chars: int | None,
                 options: Options | None = None, **extra) -> Answer:
@@ -371,8 +374,38 @@ class Tools:
         return self._answer('sdk_dump', outcome, session=None, kept=False, max_chars=max_chars, options=plain)
 
     async def close(self):
-        """Ends the code helper, if one started."""
+        """Ends the mods' loops (no on_stop) and the code helper, if one started."""
+        await self.mods.close()
         await self.code.close()
+
+    def _json(self, value, ok: bool = True) -> Answer:
+        return Answer(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':'), default=repr), ok)
+
+    def _refused(self, tool: str, error: CallFailed) -> Answer:
+        return self._answer(tool, Outcome(failed(0, error.kind, error.message), 0, None), session=None, kept=False,
+                            max_chars=None)
+
+    async def mod_start(self, name: str, *, chunk: str | None = None, file=None) -> Answer:
+        """Starts a tick mod (verbs/mods.py) and answers after its first lap: its row, or the error that stopped it."""
+        try:
+            started = await self.mods.start(name, chunk=chunk, file=file)
+        except CallFailed as error:
+            return self._refused('mod_start', error)
+        if isinstance(started, Outcome):
+            return self._answer('mod_start', started, session=None, kept=False, max_chars=None)
+        return self._json(started)
+
+    async def mod_stop(self, name: str) -> Answer:
+        """Stops a mod (cancel its loop, on_stop, close its session), or forgets an off one: its last row."""
+        try:
+            row, clean = await self.mods.stop(name)
+        except CallFailed as error:
+            return self._refused('mod_stop', error)
+        return self._json(row, clean)
+
+    def mod_list(self) -> Answer:
+        """Every mod this process runs or turned off: state, ticks run and skipped, strikes, last error, uptime."""
+        return self._json({'mods': self.mods.list()})
 
     async def game_thread(self, action: str = 'state', *, force: bool = False, wait_ms: int = 2000,
                           timeout: float | None = None, max_chars: int | None = None) -> Answer:

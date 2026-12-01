@@ -44,7 +44,9 @@ def test_the_tool_list_and_the_read_only_server(fake):
     code = {'disasm', 'xrefs', 'touches', 'disp_scan', 'sig_check', 'sig_bytes', 'labels_sign', 'labels_port',
             'labels_check'}
     exports = {'export_labels', 'export_layout', 'sdk_dump'}
-    assert set(full) == {'lua_read', 'lua_write', 'describe', 'game_thread', 'status'} | typed | code | exports
+    mods = {'mod_start', 'mod_stop', 'mod_list'}
+    assert set(full) == {'lua_read', 'lua_write', 'describe', 'game_thread', 'status'} | typed | code | exports | mods
+    assert full['mod_start'].annotations.destructive_hint and full['mod_list'].annotations.read_only_hint
     assert all(full[name].annotations.read_only_hint for name in typed | code - {'labels_sign', 'labels_port'})
     # Labels, export and game_thread tools stay available in read-only mode (lua_write stays blocked).
     for non_read_only in ('labels_sign', 'labels_port', 'export_labels', 'export_layout', 'sdk_dump', 'game_thread'):

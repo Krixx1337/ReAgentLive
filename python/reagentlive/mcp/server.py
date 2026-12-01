@@ -1,13 +1,14 @@
 """The v2 MCP server: `lua_read`, `lua_write`, `describe`, `status`, the typed reads (`find`, `get`,
 `each`, `read` over the shipped library, and `script`, a function's bytecode decoded) and the code verbs
 (`disasm`, `xrefs`, `touches`, `disp_scan`, `sig_check`, `sig_bytes`, `labels_sign`, `labels_port`,
-`labels_check`, in the code helper on image snapshots) on one client.
+`labels_check`, in the code helper on image snapshots) and the tick mods (`mod_start`, `mod_stop`, `mod_list`,
+which loop in this process) on one client.
 
     python -m reagentlive mcp [--read-only] [--pid N] [--prefix P] [--project DIR]
 
 `lua_write` is `lua_read` with the run request's `mutating` bit set, so a
 harness can allow one and prompt on the other; `--read-only` serves no
-`lua_write` and never sets the bit. `--project DIR` adds a host's verbs (DIR/verbs.py, one tool each) and its
+`lua_write` and no mod tools, and never sets the bit. `--project DIR` adds a host's verbs (DIR/verbs.py, one tool each) and its
 scripts (DIR/lua/) (verbs/project.py). Needs the MCP Python SDK 2 (`mcp>=2`).
 """
 from __future__ import annotations
@@ -99,6 +100,17 @@ EXPORT_TEXT = {
                  'with the rows already there; needs a game-thread tick. Returns the file, counts and unreadable '
                  'owners. Writes only the local file, never the target.'),
 }
+
+MOD_START_TEXT = ('Starts a tick mod: Lua (chunk and/or file) defining on_tick(), and optionally on_start() and '
+                  'on_stop(), in its own session through the writing path (it may write: announce it as for '
+                  'lua_write). on_tick() runs once a game tick while the tick has room, else the tick is skipped; an '
+                  'error or a deadline overrun is a strike and restarts it (on_start() again), a stale_ref restarts it '
+                  'free, 3 strikes turn it off. At most 2 run at once. Answers after the first lap (about 1 s): its '
+                  'row, or the error that stopped it. Mods live in this server and end with it.')
+MOD_STOP_TEXT = ("Stops a tick mod: cancels its loop, runs on_stop() with a full deadline and closes its session; "
+                 'an off mod is only forgotten.')
+MOD_LIST_TEXT = ('The tick mods: state (running or off), ticks run and skipped (counted per finished lap, about a '
+                 'minute), strikes, restarts, last error, uptime.')
 
 STATUS_TEXT = ('The live agent: build, generation, tick counter and rate, the last tick\'s kind and age, the '
                'last game-thread tick, modules and their state, and this server\'s open sessions.')
@@ -260,6 +272,21 @@ def game_thread_schema() -> dict:
     }
 
 
+def mod_schemas() -> dict:
+    name = {'type': 'string', 'description': 'The mod: 1-32 of A-Z a-z 0-9 _ . -'}
+    return {
+        'mod_start': (MOD_START_TEXT, {
+            'type': 'object', 'additionalProperties': False, 'required': ['name'],
+            'properties': {'name': name,
+                           'chunk': {'type': 'string', 'description': 'Lua text defining the mod; runs after file.'},
+                           'file': {'anyOf': [{'type': 'string'}, {'type': 'array', 'items': {'type': 'string'}}],
+                                    'description': 'A .lua path, or several, read once at start.'}}}),
+        'mod_stop': (MOD_STOP_TEXT, {'type': 'object', 'additionalProperties': False, 'required': ['name'],
+                                     'properties': {'name': name}}),
+        'mod_list': (MOD_LIST_TEXT, {'type': 'object', 'additionalProperties': False, 'properties': {}}),
+    }
+
+
 def tool_list(read_only: bool) -> list[types.Tool]:
     read = types.ToolAnnotations(read_only_hint=True, destructive_hint=False)
     tools = [types.Tool(name='lua_read', description=CHEAT_SHEET, input_schema=chunk_schema(), annotations=read)]
@@ -277,6 +304,11 @@ def tool_list(read_only: bool) -> list[types.Tool]:
     file_write = types.ToolAnnotations(read_only_hint=False, destructive_hint=False)   # local file only, never target
     for name, (description, schema) in export_schemas().items():
         tools.append(types.Tool(name=name, description=description, input_schema=schema, annotations=file_write))
+    if not read_only:
+        for name, (description, schema) in mod_schemas().items():
+            annotations = read if name == 'mod_list' else types.ToolAnnotations(read_only_hint=False,
+                                                                                 destructive_hint=True)
+            tools.append(types.Tool(name=name, description=description, input_schema=schema, annotations=annotations))
     tools.append(types.Tool(name='game_thread', description=GAME_THREAD_TEXT, input_schema=game_thread_schema(),
                             annotations=types.ToolAnnotations(read_only_hint=False, destructive_hint=False)))
     tools.append(types.Tool(name='status', description=STATUS_TEXT,
@@ -350,7 +382,8 @@ def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', p
     async def call_tool(ctx, params):
         name_, arguments = params.name, dict(params.arguments or {})
         if name_ not in schemas:
-            extra = ' (this server is read-only)' if name_ == 'lua_write' and read_only else ''
+            extra = (' (this server is read-only)' if read_only and (name_ == 'lua_write' or name_ in mod_schemas())
+                     else '')
             return refused(f'no tool {name_}{extra}')
         if refusal := check_arguments(schemas[name_], arguments):
             return refused(refusal)
@@ -362,6 +395,15 @@ def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', p
         for needed in schemas[name_].get('required', []):
             if needed not in arguments:
                 return refused(f'{name_} needs {needed}')
+        if name_ == 'mod_start':
+            if 'chunk' not in arguments and 'file' not in arguments:
+                return refused('mod_start needs chunk or file')
+            return result(await tools.mod_start(arguments['name'], chunk=arguments.get('chunk'),
+                                                file=arguments.get('file')))
+        if name_ == 'mod_stop':
+            return result(await tools.mod_stop(arguments['name']))
+        if name_ == 'mod_list':
+            return result(tools.mod_list())
         if name_ in TYPED:
             return result(await TYPED[name_](tools, arguments))
         if name_ in verbs:
@@ -393,7 +435,8 @@ def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', p
         return result(await tools.status())
 
     extra = f' Host verbs: {", ".join(verbs)} (each runs a project script).' if verbs else ''
-    return Server(name, instructions=INSTRUCTIONS + extra + (' This server is read-only: it serves no lua_write.'
+    return Server(name, instructions=INSTRUCTIONS + extra + (' This server is read-only: it serves no lua_write '
+                                                             'and no mod tools.'
                                                              if read_only else ''),
                   on_list_tools=list_tools, on_call_tool=call_tool)
 

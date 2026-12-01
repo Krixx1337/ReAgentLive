@@ -66,3 +66,17 @@ The same refusal three times: stop and fix the call, never retry it again.
 loop (`if rl.budget_us() < 1000 then rl.yield() end`) or ask for less a
 call (`n`, `max`, fewer objects) before raising `deadline_us`: a chunk
 that does not yield then holds one frame of the game that long.
+
+## Tick mods
+
+- `limit` `at most 2 mods run at once (...)`: `mod_stop` one first.
+- `mod X is running: mod_stop it first`: a name runs once; stop it to
+  load new text.
+- `mod: the mod defines no on_tick()`: the start failed, the mod is off;
+  any error before the first lap ends is the same (no restarts).
+- `mod_list` `state: off` with `strikes: 3`: its `last_error` is the third
+  error or overrun (`deadline (N us)`: `on_tick` did too much in a tick);
+  fix the mod and `mod_start` it again. `off` with an `agent` error and no
+  strikes: the connection dropped (a takeover, the game closed).
+- `on_stop_error`: `on_stop` failed, so its undo may not have run: check
+  the values it restores.
