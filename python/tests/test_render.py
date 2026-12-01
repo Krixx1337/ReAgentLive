@@ -32,6 +32,14 @@ def test_rva_and_base_keys_print_as_hex():
                               'rvas': ['0x10'], 'size': 16}
 
 
+def test_a_hits_list_prints_as_hex_and_a_hits_count_stays_a_number():
+    assert display(wire({'hits': [0x7ff600001000, 16], 'done': True})) == {'done': True,
+                                                                            'hits': ['0x7ff600001000', '0x10']}
+    assert display(wire({'hits': 3})) == {'hits': 3}
+    plain = Options(address_keys=frozenset(), address_suffixes=(), address_list_keys=frozenset())
+    assert display(wire({'hits': [16]}), plain) == {'hits': [16]}
+
+
 def test_address_flag_stops_at_a_nested_map():
     assert display(wire({'addr': {'x': 1, 'ptr': 2}})) == {'addr': {'ptr': '0x2', 'x': 1}}
 

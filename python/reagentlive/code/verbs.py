@@ -50,6 +50,7 @@ from .helper import Helper
 PAGE = 0x1000
 LIVE_CAP = 64 << 20       # live bytes one call sends at most; past it the rest reads from the snapshot
 MODULES_CHUNK = 'return mem.modules()'
+MODULES_LISTED = 40       # loaded module names an unknown-module error lists
 SECTIONS_CHUNK = 'local m = ...\nreturn mem.sections(m)'
 TIMEOUTS = {'disasm': 60.0, 'sig-bytes': 60.0, 'touches': 120.0, 'disp-scan': 120.0, 'xrefs': 300.0,
             'sig-check': 300.0, 'labels-check': 600.0, 'labels-port': 600.0, 'labels-sign': None}
@@ -100,8 +101,20 @@ def _holding(address: int, modules: list[dict]) -> dict | None:
     return next((m for m in modules if m['base'] <= address < m['base'] + m['size']), None)
 
 
+def _loaded(name: str, modules: list[dict]) -> dict:
+    """The module named `name`; raises listing the loaded ones when none is."""
+    found = _named(name, modules)
+    if found is None:
+        names = [m['name'] for m in modules]
+        shown = ', '.join(names[:MODULES_LISTED]) + (f', ... ({len(names)} in all)' if len(names) > MODULES_LISTED else '')
+        raise CallFailed('module', f'no loaded module named {name!r}; loaded (the main one first, the default when '
+                                   f'module is left out): {shown}')
+    return found
+
+
 def touched(verb: str, args: dict, modules: list[dict]) -> list[dict]:
-    """The modules a call reads, the main one first when it is among them."""
+    """The modules a call reads, the main one first when it is among them. A module named and not loaded
+    raises with the loaded names."""
     out: list[dict] = []
 
     def add(module):
@@ -111,7 +124,7 @@ def touched(verb: str, args: dict, modules: list[dict]) -> list[dict]:
     def address(value):
         if isinstance(value, dict):
             if isinstance(value.get('module'), str):
-                add(_named(value['module'], modules))
+                add(_loaded(value['module'], modules))
                 return
             if 'base' in value:
                 base = _number(value.get('base'))
@@ -127,7 +140,7 @@ def touched(verb: str, args: dict, modules: list[dict]) -> list[dict]:
     if isinstance(view, dict):
         address(view.get('cursor'))
     if isinstance(args.get('module'), str):
-        add(_named(args['module'], modules))
+        add(_loaded(args['module'], modules))
     elif verb in MAIN_DEFAULT and modules:
         if verb == 'sig-check' and isinstance(args.get('file'), str):
             for name in _file_modules(args['file']):
@@ -243,15 +256,23 @@ def explain_stop(value: dict, snapshots: list, live, notices: list[str]):
 
 
 def explain_walk(value: dict, args: dict, notices: list[str]):
-    """A `whole` the helper had to walk (no exception-table entry holds the address): unless the address starts
-    the unlisted piece holding it, it may be mid-function and the walk run on into the next function. The
-    notice goes first, before a snapshot's; a page asked with view.cursor gets none."""
+    """A `whole` the helper had to walk (no exception-table entry holds the address): from a start it found
+    walking back (`start_sure` prologue or boundary), else, unless the address starts the unlisted piece holding
+    it, it may be mid-function and the walk run on into the next function. The notice goes first, before a
+    snapshot's; a page asked with view.cursor gets none."""
     view = args.get('view')
     if value.get('bounds') != 'walk' or (isinstance(view, dict) and 'cursor' in view):
         return
     address = _number(value.get('address'))
     piece = value.get('piece') if isinstance(value.get('piece'), dict) else {}
     if address is None or _number(piece.get('start')) == address:
+        return
+    sure = value.get('start_sure')
+    if sure in ('prologue', 'boundary'):
+        found = 'a prologue' if sure == 'prologue' else 'padding or a 16-byte boundary, no prologue (a leaf?)'
+        notices.insert(0, f'disasm whole walked from {address:#x} (bounds walk): no exception-table entry holds it; '
+                          f'the start was found walking back ({found}, start_sure {sure}). The end is a heuristic: '
+                          f'past a tail jump it may run on into the next function')
         return
     notices.insert(0, f'disasm whole walked from {address:#x} (bounds walk): no exception-table entry holds it, so '
                       f'the listing may start mid-function and run on into the next one. bounds pdata needs an '
@@ -323,7 +344,8 @@ class CodeTools:
         # The helper writes its addresses as "0x..." text and its numbers as integers, so the key-name rule
         # (for chunk values, whose addresses arrive as integers) would only turn counts into addresses:
         # xrefs' kinds.pointer, a count of pointer hits, under a key that names an address.
-        self.max_chars, self.options = max_chars, replace(options, address_keys=frozenset(), address_suffixes=())
+        self.max_chars, self.options = max_chars, replace(options, address_keys=frozenset(), address_suffixes=(),
+                                                          address_list_keys=frozenset())
         self.labels: list[str] = []      # the host's labels files (names.HostNames.labels), when names are on
         self.checked: dict[tuple, dict[int, tuple[str, str]]] = {}   # (file, version, build) -> {rva: (name, kind)}
         self.last_snapshots: list = []   # the snapshots the last request read

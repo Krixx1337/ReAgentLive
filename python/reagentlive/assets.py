@@ -15,7 +15,8 @@ stay raw, so files from a blind run and a named one compare.
 Each class asked is listed in one call (an object table walk), its objects read in pages that span ticks
 (the library breathes), then published whole: its folder is replaced by one written beside it, so a run that
 fails leaves the old one. The index keeps the classes not asked this time. At most `MAX_OBJECTS` objects a
-call; the rest is counted as capped (narrow with match or fewer classes).
+call; the rest is counted as capped (narrow with match or fewer classes). A class with no objects gets `why`:
+no such class, a struct (not an object class), only default objects and archetypes, or none loaded now.
 """
 from __future__ import annotations
 
@@ -52,7 +53,27 @@ for i, row in ipairs(rows) do
   out[i] = {ref = row.ref, name = row.name, class = row.class, path = unreal._.path(info)}
   if i % 32 == 0 then unreal._.breathe() end
 end
-return {rows = out, more = more == true}"""
+local why
+if #out == 0 then
+  local ok, t = pcall(unreal.struct, class)
+  if not ok then
+    why = 'no class or struct named ' .. class .. ' is loaded'
+  elseif ue.info(t).class_name ~= 'Class' and not string.find(ue.info(t).class_name, 'Class$') then
+    why = class .. ' is a ' .. ue.info(t).class_name .. ', not an object class: its values live inside the '
+          .. 'objects holding it (export those, or get the field)'
+  elseif match then
+    why = 'no live object of ' .. class .. ' has a name holding ' .. match
+  else
+    local defaults = unreal.find{class = class, live = false, max = 1}
+    if #defaults > 0 then
+      why = 'only default objects (' .. defaults[1].name .. ') and archetypes of ' .. class .. ' exist, and they '
+            .. 'are left out: get reads one; or the objects are not loaded now'
+    else
+      why = 'no object of ' .. class .. ' is loaded now'
+    end
+  end
+end
+return {rows = out, more = more == true, why = why}"""
 
 PAGE_CHUNK = """local refs, elements = ...
 local out = {}
@@ -266,6 +287,8 @@ async def export_assets(client, classes, *, match: str | None = None, max: int =
             shutil.rmtree(part, ignore_errors=True)
             raise
         stats['failed'] = stats['objects'] - stats['written']
+        if not objects and found.get('why'):
+            stats['why'] = found['why']
         if found.get('more'):
             stats['capped'] = True
         index['classes'][cls] = {**stats, 'match': match, 'at': time.strftime('%Y-%m-%dT%H:%M:%S')}

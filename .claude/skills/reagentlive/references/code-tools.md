@@ -46,10 +46,12 @@
 - `whole` from any address inside a function the exception table lists
   starts at that entry's exact start (`bounds` `pdata`). Where it has no
   entry (a leaf, or a packed image that leaves functions out) it walks
-  from the address you give (`bounds` `walk`, and a notice says it may
-  run on into the next function): give the function's start (the byte
-  after the previous `ret` and its padding) and check the first rows
-  decode as a prologue.
+  back to a start (`bounds` `walk`) and says how sure: `start_sure`
+  `prologue` (one decodes on to your address), `boundary` (after padding,
+  no prologue: a leaf?) or `guess` (where the code was cut: it may be the
+  previous function's tail; give the start yourself). An `unlisted`
+  `xrefs` or `touches` row's `function.start_sure` says the same. The end
+  is a heuristic: past a tail jump a walk may run into the next function.
 - A listing past `max_chars` keeps the instructions that fit and gives
   `next_cursor`: `view {cursor}` with the same arguments lists the rest.
 - `touches` needs an address in a native function of the same class.
@@ -59,6 +61,12 @@
 - "Who writes field X": optimised code holds structs in rbp, which
   `touches` hides by default: name rbp in `bases`, or sweep with
   `disp_scan` (which keeps it). `bases` `["rcx"]` narrows to `this`.
+- `disp_scan` matches reads, writes and `lea` (`access` `any`) unless
+  `access` is `read` or `write`. `same_base` keeps functions with an
+  exception-table entry that use every offset on one base register
+  anywhere in the function (code outside every entry is left out); none
+  found, its `note` gives each offset's hits alone. A struct copied to
+  another register counts as a second base: drop `same_base` then.
 - More than a page or two of `disp_scan`: loop over `next_cursor` in one
   script, never call after call.
 - A native getter: its exec, then each `call`'s target is the next hop;

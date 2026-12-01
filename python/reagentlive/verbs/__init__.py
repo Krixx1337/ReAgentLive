@@ -463,7 +463,8 @@ class Tools:
             envelope = failed(0, error.kind, error.message)
         outcome = Outcome(envelope, 0, self.client.connection.generation if self.client.connection else None,
                           duration_ms=round((time.monotonic() - started) * 1000, 1))
-        plain = replace(self.options, address_keys=frozenset(), address_suffixes=())
+        plain = replace(self.options, address_keys=frozenset(), address_suffixes=(),
+                        address_list_keys=frozenset())
         return self._answer('export_labels', outcome, session=None, kept=False, max_chars=max_chars, options=plain)
 
     async def export_layout(self, file: str, types, *, closure: int | None = None,
@@ -479,7 +480,8 @@ class Tools:
             envelope = failed(0, error.kind, error.message)
         outcome = Outcome(envelope, 0, self.client.connection.generation if self.client.connection else None,
                           duration_ms=round((time.monotonic() - started) * 1000, 1))
-        plain = replace(self.options, address_keys=frozenset(), address_suffixes=())
+        plain = replace(self.options, address_keys=frozenset(), address_suffixes=(),
+                        address_list_keys=frozenset())
         return self._answer('export_layout', outcome, session=None, kept=False, max_chars=max_chars, options=plain)
 
     async def sdk_dump(self, *, timeout: float | None = None, functions: bool | None = None,
@@ -496,7 +498,8 @@ class Tools:
             envelope = failed(0, error.kind, error.message)
         outcome = Outcome(envelope, 0, self.client.connection.generation if self.client.connection else None,
                           duration_ms=round((time.monotonic() - started) * 1000, 1))
-        plain = replace(self.options, address_keys=frozenset(), address_suffixes=())
+        plain = replace(self.options, address_keys=frozenset(), address_suffixes=(),
+                        address_list_keys=frozenset())
         return self._answer('sdk_dump', outcome, session=None, kept=False, max_chars=max_chars, options=plain)
 
     async def assets_export(self, classes, *, match: str | None = None, max: int | None = None,
@@ -515,7 +518,8 @@ class Tools:
             envelope = failed(0, 'runtime', f'assets_export: {error}')
         outcome = Outcome(envelope, 0, self.client.connection.generation if self.client.connection else None,
                           duration_ms=round((time.monotonic() - started) * 1000, 1))
-        plain = replace(self.options, address_keys=frozenset(), address_suffixes=())
+        plain = replace(self.options, address_keys=frozenset(), address_suffixes=(),
+                        address_list_keys=frozenset())
         return self._answer('assets_export', outcome, session=None, kept=False, max_chars=max_chars, options=plain)
 
     async def close(self):

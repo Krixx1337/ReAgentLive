@@ -59,7 +59,7 @@ def is_container(value) -> bool:
 def members(value, options: Options, address: bool):
     """A container's entries: (key, display key, value, address)."""
     if isinstance(value, dict):
-        return [(k, shown, v, options.is_address_key(k)) for k, shown, v in entries(value, options)]
+        return [(k, shown, v, options.is_address_key(k, v)) for k, shown, v in entries(value, options)]
     return [(i, None, v, address) for i, v in enumerate(value, 1)]
 
 
@@ -105,7 +105,7 @@ class Profile:
                 fold = folded or not isinstance(key, str)
                 child = path + ('[]' if fold else segment(key))
                 total += len(dumps(shown)) + 1 + self._walk(member, child, depth + 1,
-                                                            self.options.is_address_key(key), path)
+                                                            self.options.is_address_key(key, member), path)
             node.entries += len(items)
             # A small map of scalars near the top (counts per kind, say) shows its value when it is the only
             # value on its path.

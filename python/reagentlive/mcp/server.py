@@ -92,7 +92,8 @@ CODE_NOTE = (' Runs in the code helper on a snapshot of the module (copied once 
              'time). Addresses: a number, "0x..." text, {module, rva} or {base, offset}.')
 CODE_TEXT = {
     'disasm': 'Instructions at addr (count, default 24), or the whole function (whole: from the exception-table entry '
-              'holding addr, bounds "pdata"; without one a walk from addr, bounds "walk"); save {file, callees, labels} '
+              'holding addr, bounds "pdata"; without one a walk from the function start found walking back, bounds '
+              '"walk", start_sure prologue, boundary or guess); save {file, callees, labels} '
               'with whole writes it and its read-only data for a static tool; jumps steps through up to 3 direct '
               'jumps; view {cursor} continues at next_cursor (also where max_chars cut the listing). Keep count '
               'small; whole from an address no exception-table entry holds walks (a notice says so).',
@@ -102,7 +103,9 @@ CODE_TEXT = {
     'touches': 'Functions within range (512 KiB) of addr whose [reg + disp] operands use offsets (up to 8): access '
                'write, read or any; bases limits the base registers. Most offsets first.',
     'disp_scan': 'Instructions in the main module with a [reg + disp] operand at offsets (up to 8), paged: access '
-                 '(write), width, imm, bases, same_base, view {cursor, limit}. Each call scans up to 8 s.',
+                 '(any: reads, writes and lea; read; write), width, imm, bases, view {cursor, limit}; same_base keeps '
+                 'only functions (exception-table entries) using every offset on one base register (a note says '
+                 'the hits of each offset when none do). Each call scans up to 8 s.',
     'sig_check': 'Is a byte signature ("48 8b ?? 89") unique in a module (module, default the exe), and where it '
                  'lands: expect, offset, resolve ("next,field[,size]"); or file, a JSON-lines file of them (each line '
                  '{pattern, module, rva, offset, resolve, name}; name is echoed). Up to 1024 bytes; its longest '
@@ -136,7 +139,8 @@ EXPORT_TEXT = {
                       "a DataTable's rows; nested object refs left out so builds compare; names: raw to readable "
                       'when the host\'s names are on), with index.json; a class asked again replaces its folder. '
                       'match: names holding it; at most max (2000) objects a call. Returns dir, counts per class, '
-                      'skipped classes and failed objects with why, never the data. Writes only local files.'),
+                      'skipped classes and failed objects with why (a class with no objects: why, as its why), never '
+                      'the data. Writes only local files.'),
 }
 
 MOD_START_TEXT = ('Starts a tick mod: Lua (chunk and/or file) defining on_tick(), and optionally on_start() and '

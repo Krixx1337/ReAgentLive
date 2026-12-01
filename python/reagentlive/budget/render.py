@@ -21,6 +21,8 @@ DEFAULT_TICK_BUDGET_US = 4000
 # An integer is an address (or an RVA) when its key names one: it prints as hex text.
 ADDRESS_KEYS = frozenset({'a', 'addr', 'address', 'ptr', 'pointer', 'base', 'vtable', 'vt', 'rva'})
 ADDRESS_SUFFIXES = ('_addr', '_address', '_ptr', '_pointer', '_vtable', '_rva', '_base')
+# A list under one of these keys holds addresses (mem.search's hits); a single integer there is a count.
+ADDRESS_LIST_KEYS = frozenset({'hits'})
 
 
 @dataclass(frozen=True)
@@ -29,13 +31,17 @@ class Options:
     bin_cap: int = DEFAULT_BIN_CAP
     address_keys: frozenset[str] = ADDRESS_KEYS
     address_suffixes: tuple[str, ...] = ADDRESS_SUFFIXES
+    address_list_keys: frozenset[str] = ADDRESS_LIST_KEYS
     tick_budget_us: int = DEFAULT_TICK_BUDGET_US
 
-    def is_address_key(self, key) -> bool:
-        """A string key naming an address, or a list of them (`addrs`, `vtables`, `addresses`)."""
+    def is_address_key(self, key, value=None) -> bool:
+        """A string key naming an address, or a list of them (`addrs`, `vtables`, `addresses`; `hits` when
+        `value` is a list)."""
         if not isinstance(key, str):
             return False
         key = key.lower()
+        if key in self.address_list_keys:
+            return isinstance(value, (list, tuple))
         for name in (key, key[:-1] if key.endswith('s') else '', key[:-2] if key.endswith('es') else ''):
             if (name == key or len(name) > 1) and (name in self.address_keys or name.endswith(self.address_suffixes)):
                 return True
@@ -137,7 +143,7 @@ def display(value, options: Options = DEFAULT_OPTIONS, address: bool = False):
         text = ref_text(value)   # a module's ref: its printer's short text (printers/)
         if text is not None:
             return text
-        return {shown: display(v, options, options.is_address_key(k)) for k, shown, v in entries(value, options)}
+        return {shown: display(v, options, options.is_address_key(k, v)) for k, shown, v in entries(value, options)}
     return str(value)
 
 
