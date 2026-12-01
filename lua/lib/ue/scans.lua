@@ -23,6 +23,11 @@
 --   classes and structs declare, matching all filters: {rows {owner, name,
 --   type, offset, size, class_name?, struct_name?, inner?, value?}, after
 --   (pass back for the next page), owners, fields}.
+-- unreal.engine_version([image]): the engine's version without signatures
+--   (the image's branch text, then the FEngineVersion static naming it;
+--   else a full version literal): {status, version?, major?, minor?,
+--   patch?, changelist?, licensee?, branch?, branches?, rva?, count?,
+--   from? (static or text), how}.
 -- needs: ue
 if not ue then return end
 local U = unreal or {}
@@ -863,6 +868,132 @@ function P.sdk_page(after, max)
   return {types = types, enums = enums, unreadable = unreadable}
 end
 
+-- unreal.engine_version([image]): FEngineVersion::Current() found by its
+-- shape, no signature. The branch text it names ("++UE5+Release-5.3") is a
+-- literal in the image's read-only data, UTF-16 or narrow; its major.minor
+-- (the first "N.N" after the branch's second '+') starts the static in the
+-- image's writable data: u16 major, minor, patch at +0, u32 changelist at
+-- +8 (bit 31: a licensee build), then the branch FString at +16 ({data,
+-- num, max}) whose text is one found. The static is the running build's
+-- own answer (a launcher or a patch can change the changelist the
+-- literals were built with); a full version literal
+-- ("5.3.2-29314046+++UE5+Release-5.3", the version resource's text) is the
+-- fallback. status: found (version is FEngineVersion::ToString's text;
+-- count statics agreeing on major.minor, the highest patch and changelist
+-- kept: CompatibleWith() is the other; from = static or text),
+-- branch_only (the text, no static and no full literal), not_found.
+-- image ({name, base, size}): the process image by default.
+local VersionHits = 4096  -- hits one search returns; a section is searched page by page
+local function branch_text(t)
+  return t and #t <= 128 and smatch(t, '^%+%+[%w%._%-]+%+[%w%._%-]+$') and t
+end
+-- Calls fn(hit) for every hit of pattern in [from, to), a search of
+-- VersionHits at a time; stops early when fn returns true.
+local function each_hit(pattern, from, to, align, fn)
+  while from < to do
+    local hits, done = mem.search{pattern, from = from, to = to, align = align, max = VersionHits}
+    for _, h in ipairs(hits) do
+      if fn(h) then return end
+    end
+    if done or #hits == 0 then return end
+    from = hits[#hits] + align
+  end
+end
+function U.engine_version(image)
+  image = image or mem.modules()[1]
+  local how = "the branch text in " .. image.name .. "'s read-only data, then the FEngineVersion static in its writable data"
+  local branches, seen, fulls, rodata, data = {}, {}, {}, {}, {}
+  for _, s in ipairs(mem.sections(image.base).sections) do
+    if s.size > 0 and not s.executable then
+      if s.writable then data[#data + 1] = s elseif s.readable then rodata[#rodata + 1] = s end
+    end
+  end
+  for _, s in ipairs(rodata) do
+    for _, wide in ipairs({true, false}) do
+      local unit = wide and 2 or 1
+      local function char(at) return at >= s.addr and (wide and mem.u16(at) or mem.u8(at)) or 0 end
+      each_hit(wide and '+\0+\0' or '++', s.addr, s.addr + s.size, unit, function(h)
+        local before = char(h - unit)
+        if before == 0 then
+          -- A string's start: no character before it ("C++" is not a branch).
+          local text = branch_text(wide and mem.wstr(h, 129) or mem.cstr(h, 129))
+          if text and not seen[text] then
+            seen[text] = true
+            branches[#branches + 1] = text
+          end
+        elseif before == 43 and #fulls < 8 then
+          -- "...-CL+" then the branch: back over the version's digits, dots and dash to the string's start.
+          local start = h - unit
+          for _ = 1, 40 do
+            local c = char(start - unit)
+            if not (c == 45 or c == 46 or (c >= 48 and c <= 57)) then break end
+            start = start - unit
+          end
+          if char(start - unit) == 0 then
+            local text = wide and mem.wstr(start, 200) or mem.cstr(start, 200)
+            local ma, mi, pa, cl, br = smatch(text, '^(%d+)%.(%d+)%.(%d+)%-(%d+)%+(.+)$')
+            if ma and branch_text(br) then
+              fulls[#fulls + 1] = {text = text, at = start, major = tonumber(ma), minor = tonumber(mi),
+                                   patch = tonumber(pa), changelist = tonumber(cl), branch = br}
+            end
+          end
+        end
+      end)
+    end
+  end
+  for _, f in ipairs(fulls) do
+    if not seen[f.branch] then
+      seen[f.branch] = true
+      branches[#branches + 1] = f.branch
+    end
+  end
+  if #branches == 0 then return {status = 'not_found', how = how .. ': no branch text ("++Branch+Name")'} end
+  tsort(branches, function(a, b) return #a < #b or (#a == #b and a < b) end)
+  local known, best, count = {}, nil, 0
+  for _, b in ipairs(branches) do known[b] = true end
+  local tried = {}
+  for _, b in ipairs(branches) do
+    local major, minor = smatch(b, '^%+%+[^+]+%+%D-(%d+)%.(%d+)')
+    major, minor = tonumber(major), tonumber(minor)
+    local key = major and minor and major < 0x10000 and minor < 0x10000 and (major << 16 | minor)
+    if key and not tried[key] then
+      tried[key] = true
+      for _, s in ipairs(data) do
+        local to = s.addr + s.size
+        each_hit(spack('<I2I2', major, minor), s.addr, to, 8, function(h)
+          if h + 32 > to then return end
+          local patch, cl = mem.u16(h + 4), mem.u32(h + 8)
+          local ptr, num, cap = mem.ptr(h + 16), mem.i32(h + 24), mem.i32(h + 28)
+          local text = ptr and num > 1 and num <= 129 and cap >= num and mem.readable(ptr, num * 2) and mem.wstr(ptr, num)
+          if text and #text == num - 1 and known[text] then
+            count = count + 1
+            local rank = (patch << 32) | (cl & 0x7fffffff)
+            if not best or rank > best.rank then
+              best = {rank = rank, at = h, major = major, minor = minor, patch = patch, cl = cl, branch = text}
+            end
+          end
+        end)
+      end
+    end
+  end
+  if best then
+    local changelist = best.cl & 0x7fffffff
+    return {status = 'found',
+            version = sformat('%d.%d.%d-%d+%s', best.major, best.minor, best.patch, changelist, best.branch),
+            major = best.major, minor = best.minor, patch = best.patch, changelist = changelist,
+            licensee = (best.cl & 0x80000000) ~= 0, branch = best.branch, rva = best.at - image.base,
+            count = count, from = 'static', how = how}
+  end
+  if #fulls > 0 then
+    local f = fulls[1]
+    return {status = 'found', version = f.text, major = f.major, minor = f.minor, patch = f.patch,
+            changelist = f.changelist, branch = f.branch, rva = f.at - image.base, count = #fulls, from = 'text',
+            how = "the full version text in " .. image.name .. "'s read-only data (no FEngineVersion static names its branch)"}
+  end
+  return {status = 'branch_only', branch = branches[1], branches = #branches > 1 and branches or nil,
+          how = how .. ': no static names the branch'}
+end
+
 -- P.sdk_globals([image]): the four engine globals external tools ask for,
 -- as offsets (rva) in the module holding them (python export.dump_sdk writes
 -- them as the SDK's globals row). Each is {status, what, how} plus, when
@@ -874,8 +1005,10 @@ end
 -- unreal.world()'s world and its engine object: one 8-aligned hit is
 -- found, several are ambiguous (count, the first few as candidates, more
 -- when a search stopped at its cap), none not_found; never a guess.
+-- EngineVersion is unreal.engine_version(image)'s answer (status
+-- unavailable with its error when it failed).
 -- image ({name, base, size}) is the module searched: the process image by
--- default; tests pass a stand-in (mem.search leaves the agent's own out).
+-- default; tests pass a stand-in (mem.search skips the agent's own image).
 local GlobalHits = 8   -- hits a section's search keeps; candidates shown
 function P.sdk_globals(image)
   P.enter(P.Margin)
@@ -921,6 +1054,8 @@ function P.sdk_globals(image)
     out.GEngine = {status = 'unavailable', what = 'UEngine* (GEngine)', how = 'no live GameEngine or Engine object'}
   end
   -- The searches run off the tick (posted): every ue read is done by now.
+  local okv, version = pcall(U.engine_version, image)
+  out.EngineVersion = okv and version or {status = 'unavailable', how = 'unreal.engine_version failed: ' .. tostring(version)}
   local data = {}
   for _, s in ipairs(mem.sections(image.base).sections) do
     if s.writable and not s.executable and s.size > 0 then data[#data + 1] = s end

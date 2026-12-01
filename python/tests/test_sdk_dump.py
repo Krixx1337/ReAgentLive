@@ -77,7 +77,10 @@ def _globals(world=0x5a0008):
             'GObjects': {'status': 'found', 'rva': 0x5b1010, 'what': 'FChunkedFixedUObjectArray', 'how': 'table'},
             'GNames': {'status': 'found', 'rva': 0x5c0000, 'what': 'FNamePool', 'how': 'pool'},
             'GWorld': {'status': 'found', 'rva': world, 'what': 'UWorld*', 'how': 'search'},
-            'GEngine': {'status': 'found', 'rva': 0x5a0010, 'what': 'UEngine*', 'how': 'search'}}
+            'GEngine': {'status': 'found', 'rva': 0x5a0010, 'what': 'UEngine*', 'how': 'search'},
+            'EngineVersion': {'status': 'found', 'version': '5.3.2-29314046+++UE5+Release-5.3', 'major': 5,
+                              'minor': 3, 'patch': 2, 'changelist': 29314046, 'licensee': False,
+                              'branch': '++UE5+Release-5.3', 'rva': 0x5a2000, 'count': 2, 'how': 'branch'}}
 
 
 def _serve(fake, types, enums, *, per_page=2, unreadable=(), reverse=False, found_globals=None):
@@ -155,9 +158,13 @@ def test_the_dump_is_export_layouts_rows_plus_path_in_the_builds_file(fake, home
                                     'how': 'table'},
                        'GNames': {'status': 'found', 'rva': '0x5c0000', 'what': 'FNamePool', 'how': 'pool'},
                        'GWorld': {'status': 'found', 'rva': '0x5a0008', 'what': 'UWorld*', 'how': 'search'},
-                       'GEngine': {'status': 'found', 'rva': '0x5a0010', 'what': 'UEngine*', 'how': 'search'}}
+                       'GEngine': {'status': 'found', 'rva': '0x5a0010', 'what': 'UEngine*', 'how': 'search'},
+                       'EngineVersion': {'status': 'found', 'version': '5.3.2-29314046+++UE5+Release-5.3',
+                                         'major': 5, 'minor': 3, 'patch': 2, 'changelist': 29314046,
+                                         'licensee': False, 'branch': '++UE5+Release-5.3', 'rva': '0x5a2000',
+                                         'count': 2, 'how': 'branch'}}
     assert summary['globals'] == {'GObjects': '0x5b1010', 'GNames': '0x5c0000', 'GWorld': '0x5a0008',
-                                  'GEngine': '0x5a0010'}
+                                  'GEngine': '0x5a0010', 'EngineVersion': '5.3.2-29314046+++UE5+Release-5.3'}
     assert 'globals_error' not in summary
     rows = rows[1:]
     assert by_path['/Script/Game.Thing'] == {'kind': 'class', 'name': 'Thing', 'size': '0x70', 'super': 'Base',
@@ -411,8 +418,13 @@ def test_ambiguous_not_found_unavailable_and_another_module_shapes(fake, home):
     assert row['GWorld'] == {'status': 'ambiguous', 'count': 9, 'more': True, 'candidates': ['0x5a0008', '0x5a0010'],
                              'what': 'w', 'how': 'h'}
     assert row['GEngine'] == {'status': 'unavailable', 'how': 'the walker gave nothing'}
+    assert row['EngineVersion'] == {'status': 'unavailable', 'how': 'the walker gave nothing'}
     assert summary['globals'] == {'GObjects': 'Core.dll+0x1010', 'GNames': 'outside', 'GWorld': 'ambiguous (9 slots)',
-                                  'GEngine': 'unavailable'}
+                                  'GEngine': 'unavailable', 'EngineVersion': 'unavailable'}
+
+    _serve(fake, types, enums, found_globals=dict(walker, EngineVersion={'status': 'branch_only',
+                                                                         'branch': '++UE5+Release-5.3', 'how': 'h'}))
+    assert _dump(fake)['globals']['EngineVersion'] == 'branch_only: ++UE5+Release-5.3'
 
     _serve(fake, types, enums, found_globals=dict(walker, GWorld={'status': 'not_found', 'what': 'w', 'how': 'h'}))
     row = _rows(_dump(fake)['path'])[0]

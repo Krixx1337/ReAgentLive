@@ -13,7 +13,8 @@
   `path` atomically.
 - `dump_sdk(client, *, timeout=120.0)`: walks every loaded class, script struct and enum (each owner's own
   fields) into `<home>/sdk/<build key>.jsonl`: `export_layout`'s rows plus `path` (and `package`, `flags`,
-  `array_dim`), and one `globals` row (GObjects, GNames, GWorld, GEngine as RVAs), merged with the rows
+  `array_dim`), and one `globals` row (GObjects, GNames, GWorld, GEngine as RVAs, and EngineVersion, the engine's
+  version string as `unreal.engine_version` finds it), merged with the rows
   already there, published with one atomic replace.
 """
 from __future__ import annotations
@@ -613,7 +614,7 @@ _GLOBAL_KEYS = ('status', 'rva', 'module', 'count', 'more', 'candidates', 'addr'
 
 def _sdk_globals_row(found: dict, module: str, size: int, timestamp: int) -> dict:
     """The walker's globals as the SDK's globals row: each of the four {status, rva?, ..., what, how},
-    numbers as hex text, keyed to the build as label rows are."""
+    numbers as hex text, keyed to the build as label rows are; and EngineVersion as the walker gave it."""
     row = {'kind': 'globals', 'path': SDK_GLOBALS_PATH, 'module': module, 'module_size': size, 'timestamp': timestamp}
     for name in SDK_GLOBAL_NAMES:
         entry = found.get(name) if isinstance(found, dict) else None
@@ -627,6 +628,13 @@ def _sdk_globals_row(found: dict, module: str, size: int, timestamp: int) -> dic
             entry['candidates'] = [hex(int(c)) for c in entry['candidates']]
         row[name] = {key: entry[key] for key in _GLOBAL_KEYS if key in entry} | \
             {key: value for key, value in entry.items() if key not in _GLOBAL_KEYS}
+    version = found.get('EngineVersion') if isinstance(found, dict) else None
+    if not isinstance(version, dict):
+        version = {'status': 'unavailable', 'how': 'the walker gave nothing'}
+    version = dict(version)
+    if isinstance(version.get('rva'), int) and not isinstance(version['rva'], bool):
+        version['rva'] = hex(version['rva'])
+    row['EngineVersion'] = version
     return row
 
 
@@ -643,6 +651,9 @@ def _globals_brief(row: dict) -> dict:
             brief[name] = f"ambiguous ({entry.get('count')} slots)"
         else:
             brief[name] = entry.get('status', 'unavailable')
+    version = row.get('EngineVersion') or {}
+    brief['EngineVersion'] = version.get('version') or (
+        f"{version['status']}: {version['branch']}" if version.get('branch') else version.get('status', 'unavailable'))
     return brief
 
 

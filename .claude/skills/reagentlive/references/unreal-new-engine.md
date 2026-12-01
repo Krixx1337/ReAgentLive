@@ -36,8 +36,10 @@ group, read it by hand with `ue.read` / `mem.*` at offsets you proved:
 
 Stock UE5 offsets are what the check tried; compare candidates near them.
 
-- **Engine version:** `Unreal Engine 5.x.y` or `++UE5+Release-5.x` in the
-  image (often UTF-16: search both). 4.25 and later use `FField`/`FProperty`;
+- **Engine version:** `unreal.engine_version()` (the branch text in the
+  image, then the `FEngineVersion` static naming it; `sdk_dump`'s globals
+  row keeps it); by hand, `++UE5+Release-5.x` in the image (often UTF-16:
+  search both). 4.25 and later use `FField`/`FProperty`;
   before 5.6 enum names are `{FName, int64}` pairs, from 5.6 two arrays and
   a count; `FName` is 8 bytes unless case-preserving (16).
 - **struct:** `SuperStruct`: `Struct` → `Field`, `Class` → `Struct`.

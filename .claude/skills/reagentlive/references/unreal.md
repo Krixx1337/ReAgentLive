@@ -49,7 +49,8 @@
   from it may just not be loaded: ask the live game, then dump again (a
   re-run merges). Its first row, `"kind":"globals"`, holds GObjects (the
   chunked object array, 0x10 into `FUObjectArray`), GNames, GWorld and
-  GEngine as RVAs, or why one is `ambiguous` or `not_found`.
+  GEngine as RVAs, or why one is `ambiguous` or `not_found`, and
+  EngineVersion (`unreal.engine_version()`: `5.3.2-29314046+++UE5+Release-5.3`).
 - **Read rows of a DataTable:** `unreal.rows(table, {n, first, fields,
   match, nonzero})` gives `{name, row}` pages (32 by default) with `next`;
   pass `next` back as `first`. A page may span ticks (rows with FText

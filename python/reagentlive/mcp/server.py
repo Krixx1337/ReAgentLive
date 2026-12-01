@@ -100,7 +100,7 @@ EXPORT_TEXT = {
                       'referenced types N steps (capped at 1024 types). Writes only the local file, never the target.'),
     'sdk_dump': ('Walks every loaded Unreal class, script struct and enum (own fields, enum values) into this '
                  "build's SDK file (<home>/sdk/<exe>-<timestamp>-<size>.jsonl, the layout rows plus path), merged "
-                 'with the rows already there, plus one globals row (GObjects, GNames, GWorld, GEngine as RVAs); '
+                 'with the rows already there, plus one globals row (GObjects, GNames, GWorld, GEngine as RVAs, and EngineVersion); '
                  'needs a game-thread tick. Returns the file, counts, unreadable owners and the globals. Writes '
                  'only the local file, never the target.'),
 }
