@@ -1,6 +1,7 @@
 # IDA on live functions
 
 Setup is the user's: [setup, IDA](../../../../docs/agents/setup.md#6-optional-ida-integration).
+Loader behaviour (saves, workspace, types, labels files): [IDA loader](../../../../docs/ida-loader.md).
 Before the first `fetch` of a session run `python -I ida/ida_setup.py`
 (read-only); `stale` or `missing`: give the user its report and ask them to
 install, never edit their IDA. In an IDA session open since an update,
