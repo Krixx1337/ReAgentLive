@@ -34,8 +34,8 @@ def project(tmp_path):
 def server_of():
     started = []
 
-    def start(*args):
-        server = Server(*args)
+    def start(*args, envelope=False):
+        server = Server(*args, envelope=envelope)
         started.append(server)
         server.initialize()
         return server
@@ -151,3 +151,30 @@ def test_a_broken_project_at_start_still_stops_the_server(project, broken):
         assert server.exited_within(20.0) and server.process.returncode == 2
     finally:
         server.kill()
+
+
+@pytest.mark.parametrize('envelope', [False, True], ids=['handshake', 'envelope'])
+def test_an_edit_reloads_within_seconds_with_no_call_running(server_of, fake, project, envelope):
+    server = server_of('--prefix', fake.prefix, '--project', str(project), envelope=envelope)
+    assert server.call('probe') == (True, '["first"]')
+    write_verbs(project, 'second')
+    time.sleep(4.0)   # idle: only the front's watch can reload
+    ok, text = server.call('status')
+    assert json.loads(text)['code']['stale'] is False, text
+    assert server.call('probe') == (True, '["second"]')
+
+
+def test_an_envelope_client_keeps_its_era_through_reloads(server_of, fake, project):
+    server = server_of('--prefix', fake.prefix, '--project', str(project), envelope=True)
+    assert 'reload' in server.tools()
+    assert server.call('lua_read', {'chunk': 'return ...', 'args': [1]}) == (True, '[1]')
+    ok, text = server.call('reload')
+    assert ok and json.loads(text)['code']['stale'] is False, text
+    assert server.call('lua_read', {'chunk': 'return ...', 'args': [2]}) == (True, '[2]')
+    write_verbs(project, 'second', extra=True)
+    deadline = time.monotonic() + 15
+    while 'added' not in server.tools() and time.monotonic() < deadline:
+        time.sleep(0.5)
+    assert 'added' in server.tools()
+    assert server.call('probe') == (True, '["second"]')
+    assert not any(note.get('method') == 'notifications/tools/list_changed' for note in server.notifications)

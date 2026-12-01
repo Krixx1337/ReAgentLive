@@ -43,7 +43,13 @@ def command(*args) -> list[str]:
 class Server:
     """One server child; `stdin` may be a handle the test owns (then `rpc` is not available)."""
 
-    def __init__(self, *args, stdin=subprocess.PIPE, cwd=None, extra_env=None):
+    # The 2026-07-28 per-request envelope: an `envelope` client sends it on every request and no initialize.
+    ENVELOPE = {'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+                'io.modelcontextprotocol/clientCapabilities': {},
+                'io.modelcontextprotocol/clientInfo': {'name': 'test', 'version': '1'}}
+
+    def __init__(self, *args, stdin=subprocess.PIPE, cwd=None, extra_env=None, envelope: bool = False):
+        self.envelope = envelope
         self.process = subprocess.Popen(command(*args), stdin=stdin, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, env=env(**(extra_env or {})), cwd=cwd)
         self.messages: queue.Queue = queue.Queue()
@@ -73,6 +79,8 @@ class Server:
     def request(self, method: str, params: dict | None = None) -> int:
         """Sends a request without waiting; `answer(id)` waits for it."""
         self.next_id += 1
+        if self.envelope:
+            params = {**(params or {}), '_meta': dict(self.ENVELOPE)}
         self.send({'jsonrpc': '2.0', 'id': self.next_id, 'method': method, **({'params': params} if params else {})})
         return self.next_id
 
@@ -115,6 +123,8 @@ class Server:
         return True
 
     def initialize(self):
+        if self.envelope:
+            return None   # this era has no handshake
         answer = self.rpc('initialize', {'protocolVersion': '2025-06-18', 'capabilities': {},
                                          'clientInfo': {'name': 'test', 'version': '1'}})
         self.send({'jsonrpc': '2.0', 'method': 'notifications/initialized'})

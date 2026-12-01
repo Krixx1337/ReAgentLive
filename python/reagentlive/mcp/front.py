@@ -4,8 +4,9 @@
 Design and rejected alternatives: the private ADR "the MCP server reloads its Python". In short:
 
 - each newline-delimited JSON-RPC message is forwarded verbatim; the front parses it only to keep the
-  client's `initialize` (replayed to a new worker), track requests in flight, answer `reload` itself (and
-  list it in `tools/list`), and note the session names `tools/call` uses;
+  client's protocol era (a handshake client's `initialize` is replayed to a new worker; an envelope
+  client's envelope rides on the front's own requests), track requests in flight, answer `reload` itself
+  (and list it in `tools/list`), and note the session names `tools/call` uses;
 - a change on disk (`identity.python_files`, polled by stat key every `POLL` s, settled `SETTLE` s) reloads
   the worker once no call is in flight and it runs no mod; `reload` reloads now; a worker that exits is
   started again by the next message;
@@ -37,6 +38,12 @@ STOP_WAIT = 8.0        # seconds for an old worker to stop its mods and exit bef
 LINE_LIMIT = 1 << 29   # the longest line a worker may send (a result with max_chars 0)
 STDERR_LINES = 30
 INTERNAL = 'rl-front-'
+# The 2026-07-28 per-request envelope: a request whose params._meta holds this key opens a worker connection in
+# that era, anything else (initialize first) in the handshake era. The worker decides on its first request and
+# refuses the other era after, so the front's own requests carry the client's envelope, and none is sent before
+# the client's first request has set the era.
+ENVELOPE_KEY = 'io.modelcontextprotocol/protocolVersion'
+ENVELOPE_PREFIX = 'io.modelcontextprotocol/'
 
 RELOAD_TOOL = {
     'name': 'reload',
@@ -90,6 +97,8 @@ class Front:
         self.sessions: set[str] = set()   # named by the client's calls
         self.next_internal = 0
         self.handshaken = False           # the client's initialize was answered: replay it to new workers
+        self.era: str | None = None       # 'handshake' or 'envelope', from the client's first request
+        self.envelope: dict = {}          # the client's last envelope keys, for the front's own requests
         self.started = 0                  # workers started
         self.restart_why = ''             # why the last worker stopped: the new one's lost-session notice
         self.failure: str | None = None   # why the last start failed
@@ -202,10 +211,13 @@ class Front:
         self.next_internal += 1
         request_id = f'{INTERNAL}{self.next_internal}'
         future = asyncio.get_running_loop().create_future()
+        if self.era is None:
+            raise StartFailed(f'{method}: the client has sent no request yet, so its protocol era is unknown')
         worker.internal[request_id] = future
-        message = {'jsonrpc': '2.0', 'id': request_id, 'method': method}
-        if params is not None:
-            message['params'] = params
+        params = dict(params or {})
+        if self.era == 'envelope':
+            params['_meta'] = {**params.get('_meta', {}), **self.envelope}
+        message = {'jsonrpc': '2.0', 'id': request_id, 'method': method, 'params': params}
         self._write(worker, json.dumps(message).encode() + b'\n')
         try:
             return await asyncio.wait_for(future, timeout)
@@ -213,19 +225,25 @@ class Front:
             raise StartFailed(f'the worker did not answer {method} within {timeout:g} s: {worker.said()}') from None
 
     async def _start(self) -> Worker:
-        """A new worker, initialized when the client was; its tool list compared with the last one."""
+        """A new worker in the client's era: the handshake replayed when the client made one, nothing for an
+        envelope client (each request carries its own). Its tool list is compared with the last one;
+        `list_changed` goes only to a handshake client (the envelope era delivers notifications on
+        subscription streams, which this server does not serve)."""
         worker = await self._spawn()
-        if not self.handshaken:
-            return worker   # the client's own initialize goes to it
-        answer = await self._internal(worker, 'initialize', self.initialize.get('params'))
-        if 'error' in answer:
-            raise StartFailed(f'the new worker refused initialize: {answer["error"]}')
-        if self.initialized:
-            self._write(worker, b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+        if self.era is None:
+            return worker   # the client's first request goes to it and sets the era
+        if self.era == 'handshake':
+            if not self.handshaken:
+                return worker   # its initialize is in the backlog
+            answer = await self._internal(worker, 'initialize', self.initialize.get('params'))
+            if 'error' in answer:
+                raise StartFailed(f'the new worker refused initialize: {answer["error"]}')
+            if self.initialized:
+                self._write(worker, b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
         listed = await self._internal(worker, 'tools/list', {})
         tools = (listed.get('result') or {}).get('tools')
         if isinstance(tools, list):
-            if self.tools is not None and tools != self.tools:
+            if self.tools is not None and tools != self.tools and self.era == 'handshake':
                 self.send({'jsonrpc': '2.0', 'method': 'notifications/tools/list_changed'})
             self.tools = tools
         return worker
@@ -323,6 +341,7 @@ class Front:
             if method == 'notifications/initialized':
                 self.initialized = True
             elif request_id is not None:
+                self._note_era(method, params)
                 if method == 'initialize':
                     self.initialize = message
                 if method == 'tools/call' and params.get('name') == 'reload':
@@ -332,6 +351,14 @@ class Front:
                     self._note_session(params.get('arguments'))
                 self.pending[request_id] = method
         self._to_worker(line)
+
+    def _note_era(self, method: str, params: dict):
+        meta = params.get('_meta')
+        enveloped = method != 'initialize' and isinstance(meta, dict) and ENVELOPE_KEY in meta
+        if self.era is None:
+            self.era = 'envelope' if enveloped else 'handshake'
+        if enveloped:
+            self.envelope = {key: value for key, value in meta.items() if key.startswith(ENVELOPE_PREFIX)}
 
     def _note_session(self, arguments):
         if isinstance(arguments, dict) and isinstance(arguments.get('session'), str) and arguments['session']:
@@ -357,11 +384,21 @@ class Front:
 
     async def _state(self, worker: Worker) -> dict | None:
         """The worker's hidden `__state`: its running mods and its code identity."""
+        answer = None
         try:
             answer = await self._internal(worker, 'tools/call', {'name': '__state', 'arguments': {}}, 10.0)
             return json.loads(answer['result']['content'][0]['text'])
-        except (StartFailed, KeyError, IndexError, TypeError, ValueError):
+        except (StartFailed, KeyError, IndexError, TypeError, ValueError) as error:
+            detail = answer['error'] if isinstance(answer, dict) and 'error' in answer else error
+            self._say(f'reagentlive front: the worker did not answer __state ({detail})')
             return None
+
+    def _say(self, text: str):
+        try:
+            sys.stderr.write(text + '\n')
+            sys.stderr.flush()
+        except (OSError, ValueError):
+            pass
 
     # Watching the files
     async def watch(self):
@@ -387,7 +424,8 @@ class Front:
                 continue
             if self.mods_block == stamp and now - self.mods_checked < MODS_RECHECK:
                 continue
-            state = await self._state(worker)
+            # No client request yet: no era to ask in, and no mod can run, so reload unasked.
+            state = await self._state(worker) if self.era is not None else {'mods_running': 0}
             if state is None or state.get('mods_running'):
                 self.mods_checked, self.mods_block = time.monotonic(), stamp
                 continue
