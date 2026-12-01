@@ -10,6 +10,7 @@
     python -m reagentlive export-layout --file PATH [--closure N] TYPE...
     python -m reagentlive sdk-dump [--timeout S]   every loaded type into <home>/sdk/<build key>.jsonl (merged)
     python -m reagentlive verb <name> [key=value...]       a --project host verb (verbs/project.py)
+    python -m reagentlive mod run <file.lua>... [--name N]...   tick mods in the foreground until Ctrl+C (mod_run.py)
     python -m reagentlive mcp [--read-only]
     python -m reagentlive capture [--out DIR] [--sample N]   the ue tests' fixture from a live engine
 
@@ -18,8 +19,8 @@ Every command takes --pid (else the one process with a live agent) and
 so it names no session: nothing outlives it. A code verb takes the verb's args as
 key=value (save.file=x.jsonl nests; values are hex, numbers, JSON or text, as
 run's args) and runs in the code helper on the cache's snapshots. Every command prints one JSON
-document, as the MCP tools answer (a usage error too: {"error": {"kind": "usage", ...}}). Exit codes: 0
-answered, 1 the call failed, 2 a usage error.
+document, as the MCP tools answer (a usage error too: {"error": {"kind": "usage", ...}}); `mod run` prints
+one JSON object per line while it runs. Exit codes: 0 answered, 1 the call failed, 2 a usage error.
 """
 from __future__ import annotations
 
@@ -34,6 +35,7 @@ from ..client.client import DEFAULT_PREFIX, DEFAULT_STALL, DEFAULT_TIMEOUT, Clie
 from ..code import VERBS as CODE_VERBS
 from ..log import CallLog
 from ..verbs import Tools
+from . import mod_run
 
 
 def parse_arg(text: str):
@@ -146,6 +148,13 @@ def parser() -> argparse.ArgumentParser:
     verb.add_argument('--timeout', type=float, default=None)
     verb.add_argument('--deadline-us', type=int, default=None, help="the most one tick holds (default: the verb's)")
     verb.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
+    mod = commands.add_parser('mod', help='tick mods from a terminal')
+    mod_commands = mod.add_subparsers(dest='mod_command', required=True)
+    run_mod = mod_commands.add_parser('run', parents=[common],
+                                      help='run tick mods until Ctrl+C, then stop them (on_stop runs)')
+    run_mod.add_argument('files', nargs='+', metavar='file.lua', help='one mod per file')
+    run_mod.add_argument('--name', action='append', default=[],
+                         help="a mod's name, once per file in order (default: each file's stem)")
     mcp = commands.add_parser('mcp', parents=[common], help='serve the MCP tools on stdio')
     mcp.add_argument('--read-only', action='store_true', help='serve no lua_write')
     mcp.add_argument('--name', default='reagentlive', help='the server name clients show')
@@ -208,6 +217,8 @@ async def _command(args, tools, client) -> int:
     elif args.command == 'export-layout':
         answer = await tools.export_layout(args.file, args.types, closure=args.closure,
                                            timeout=args.timeout, max_chars=args.max_chars)
+    elif args.command == 'mod':
+        return await mod_run.run(tools, args.mods)
     elif args.command == 'sdk-dump':
         answer = await tools.sdk_dump(timeout=args.timeout, max_chars=args.max_chars)
     elif args.command == 'run':
@@ -264,6 +275,12 @@ def main(argv=None) -> int:
         anyio.run(serve, server)
         return 0
     utf8_output()
+    if args.command == 'mod':
+        try:
+            args.mods = mod_run.plan(args.files, args.name)
+        except ValueError as error:
+            usage(str(error))
+            return 2
     if args.command != 'verb':
         load_project(args)  # its lua/ joins the scripts describe lists
     return asyncio.run(command(args))

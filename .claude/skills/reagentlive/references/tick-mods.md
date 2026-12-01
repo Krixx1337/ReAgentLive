@@ -45,6 +45,10 @@ It writes, so the approval rule for `lua_write` applies (SKILL.md, Rules).
   replaced (a takeover): no `on_stop` then, and the mod turns `off` with an
   `agent` error. Never call into a `mod:` session: the call waits behind
   the lap.
+- **Without an AI:** `python -m reagentlive mod run <file.lua>... [--name N]`
+  runs each file as a mod (named by its stem) until Ctrl+C, then stops
+  them with `on_stop()`; it prints JSON lines (`start`, `change`, `stop`,
+  `exit`) and exits 1 once no mod is left running.
 
 ```lua
 -- mod_start{name = 'fly', chunk = <this>}: F toggles flying
