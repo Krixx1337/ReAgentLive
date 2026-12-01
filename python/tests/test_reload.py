@@ -178,3 +178,21 @@ def test_an_envelope_client_keeps_its_era_through_reloads(server_of, fake, proje
     assert 'added' in server.tools()
     assert server.call('probe') == (True, '["second"]')
     assert not any(note.get('method') == 'notifications/tools/list_changed' for note in server.notifications)
+
+
+def test_an_envelope_client_is_told_when_its_tool_list_went_stale(server_of, fake, project):
+    server = server_of('--prefix', fake.prefix, '--project', str(project), envelope=True)
+    assert 'added' not in server.tools()
+    write_verbs(project, 'second', extra=True)
+
+    def told():
+        ok, text = server.call('status')
+        return json.loads(text).get('tools_changed') if ok else None
+    changed = wait_for(told)
+    assert changed and changed['added'] == ['added'] and changed['removed'] == [], changed
+    assert 'reconnect' in changed['note']
+    assert told()   # every status says it
+    ok, text = server.call('probe')   # another call: said once per change, and status already said it
+    assert ok and text == '["second"]'
+    assert 'added' in server.tools()   # the client listed again: nothing more to say
+    assert told() is None

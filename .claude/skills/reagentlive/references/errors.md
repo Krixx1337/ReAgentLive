@@ -27,7 +27,10 @@ reloads by itself once no call runs; running tick mods hold it off
 (`note`): `mod_stop` them or call `reload`, which stops them (`on_stop`
 runs) and ends named sessions. `reload: off` (`--no-reload`): the user
 restarts the server. `front_stale`: the user restarts the MCP client. Lua
-is read per call, never stale.
+is read per call, never stale. `tools_changed` {added, removed} in an
+answer: the server has tools your tool list lacks (or dropped some); ask
+the user to reconnect the MCP server or restart the client, and meanwhile
+reach the feature through `lua_read` (most tools are a library function).
 
 ## "Did you mean"
 

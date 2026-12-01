@@ -62,6 +62,24 @@ def tool_error(kind: str, message: str) -> dict:
     return {'content': [{'type': 'text', 'text': text}], 'isError': True}
 
 
+def tool_names(tools: list) -> list[str]:
+    return sorted(tool.get('name') for tool in tools if isinstance(tool, dict) and isinstance(tool.get('name'), str))
+
+
+def with_note(message: dict, changed: dict) -> bool:
+    """`tools_changed` added to a tool call's JSON document; False when the answer is not one."""
+    try:
+        content = message['result']['content'][0]
+        document = json.loads(content['text'])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return False
+    if not isinstance(document, dict):
+        return False
+    document['tools_changed'] = changed
+    content['text'] = json.dumps(document, ensure_ascii=False, separators=(',', ':'))
+    return True
+
+
 class StartFailed(Exception):
     pass
 
@@ -94,6 +112,9 @@ class Front:
         self.initialize: dict | None = None   # the client's initialize request
         self.initialized = False          # the client sent notifications/initialized
         self.tools: list | None = None    # the worker's last tool list, as the client got it
+        self.client_tools: list | None = None   # the tool names the client last listed
+        self.tools_told: tuple | None = None    # the change last noted in a call's answer
+        self.calls: dict = {}             # client request id -> tool name, for tools/call
         self.sessions: set[str] = set()   # named by the client's calls
         self.next_internal = 0
         self.handshaken = False           # the client's initialize was answered: replay it to new workers
@@ -195,10 +216,33 @@ class Front:
                 tools = message['result'].get('tools')
                 if isinstance(tools, list):
                     self.tools = tools
+                    self.client_tools = tool_names(tools)
                     message['result']['tools'] = tools + [RELOAD_TOOL]
                     self.send(message)
                     return
+            if method == 'tools/call':
+                changed = self._tools_changed(self.calls.pop(request_id, None))
+                if changed is not None and with_note(message, changed):
+                    self.send(message)
+                    return
         self.send(line)
+
+    def _tools_changed(self, tool: str | None) -> dict | None:
+        """What an envelope client cannot learn by notification: the worker's tools differ from the list the
+        client took. Said on every `status`, and once per change on any other call."""
+        if self.era != 'envelope' or self.client_tools is None or self.tools is None:
+            return None
+        now = tool_names(self.tools)
+        if now == self.client_tools:
+            return None
+        change = (tuple(now), tuple(self.client_tools))
+        if tool != 'status' and self.tools_told == change:
+            return None
+        self.tools_told = change
+        return {'added': sorted(set(now) - set(self.client_tools)),
+                'removed': sorted(set(self.client_tools) - set(now)),
+                'note': 'the server reloaded with a different tool list; this client reads tools only when it '
+                        'connects: reconnect the MCP server (or restart the client) to use them'}
 
     def _write(self, worker: Worker, data: bytes):
         try:
@@ -283,10 +327,12 @@ class Front:
                 continue
             if isinstance(message, dict) and 'method' in message and 'id' in message:
                 self.pending.pop(message['id'], None)
+                self.calls.pop(message['id'], None)
                 self.fail(message['id'], message['method'], why)
 
     def _fail_pending(self, why: str):
         pending, self.pending = self.pending, {}
+        self.calls.clear()
         for request_id, method in pending.items():
             self.fail(request_id, method, why)
 
@@ -349,6 +395,7 @@ class Front:
                     return
                 if method == 'tools/call':
                     self._note_session(params.get('arguments'))
+                    self.calls[request_id] = params.get('name')
                 self.pending[request_id] = method
         self._to_worker(line)
 

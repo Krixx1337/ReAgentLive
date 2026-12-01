@@ -2,7 +2,9 @@
 
 - `native.module`, `native.vtable`, `native.rtti` (MSVC class name and
   bases), `native.parts` (the tables inside an object), `native.string` and
-  `native.chain` work on any host, core only (`lua/lib/native.lua`).
+  `native.chain` work on any host, core only (`lua/lib/native.lua`). Each
+  takes an address, `"0x..."` text, or an object ref (or a row holding
+  one) for that object's address.
 - **What a few qwords hold** (a global or a field a static tool shows as
   `qword_...`): the `peek` tool (or `native.peek`; `unreal.peek` adds
   objects and name hints) gives each one kind: `object`, `module` (code or

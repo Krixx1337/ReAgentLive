@@ -1,5 +1,7 @@
 -- native.lua: native objects over mem.* (game-free; any host, core only),
 -- as the native console reads them: no op of their own.
+-- Every address input takes an integer, "0x..." text, or an object ref (or a
+-- result row holding one): the object's own address.
 -- native.module(a): the module holding a: {name, base, rva, section, code}
 --   (code: the section is executable), or nil;
 -- native.vtable(x [, {n, offset}]): the table at x (x is the table when its
@@ -71,7 +73,13 @@ end
 local function address(x, op)
   if mtype(x) ~= 'integer' then
     if type(x) == 'string' and sfind(x, '^0[xX]%x+$') then return tonumber(ssub(x, 3), 16) end
-    error(sformat('%s: an address (an integer, or "0x..." text), not %s', op, tostring(x)), 3)
+    -- An object ref, or a result row holding one, stands for the object's address.
+    if type(x) == 'table' and x.ref ~= nil then x = x.ref end
+    if type(x) == 'userdata' and ue and ue.info then
+      local ok, info = pcall(ue.info, x)
+      if ok and info then return info.address end
+    end
+    error(sformat('%s: an address (an integer, "0x..." text or an object ref), not %s', op, tostring(x)), 3)
   end
   return x
 end
