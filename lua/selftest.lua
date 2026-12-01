@@ -49,7 +49,7 @@ if ue then
   end)
   check('ue_scans', function()
     local rows = unreal.census{max = 3}
-    local names = unreal.name_find('Object', {max = 3})
+    local names = unreal.name_find{text = 'Object', max = 3}
     if #rows == 0 or #names == 0 then error('census or name_find found nothing') end
     return {top_class = rows[1].class, top_count = rows[1].count, names = #names}
   end)

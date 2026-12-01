@@ -1,8 +1,10 @@
 -- check.lua: argument checks with "did you mean" for the library and
 -- scripts (game-free; any host).
--- check.options(opts, allowed, where [, level]): raises when the options
---   table opts has a text key the list allowed lacks, naming the closest
---   ones and every allowed key; returns opts;
+-- check.options(opts, allowed, where [, level]): raises when opts is
+--   neither nil nor a table, when it has a text key the list allowed lacks
+--   (naming the closest ones and every allowed key), or when a key's value
+--   is not of the kind its entry names ('max:count'; kinds below); returns
+--   opts;
 -- check.near(name, names [, n]): up to n (3) of the texts in names closest
 --   to name (edit distance, any case; a text holding name counts), best
 --   first; looks at most 4096 and stops early when the tick's budget runs
@@ -10,7 +12,9 @@
 -- check.hint(name, names): '; did you mean A or B?' from check.near, or '';
 -- check.namespace(t, name): reading a missing key of the library table t
 --   raises with the closest names; test an optional member with rawget.
--- Example: check.options(opts, {'max', 'cursor'}, 'my.scan')
+-- Kinds: string, boolean, integer, index (0 or more), count (1 or more),
+--   number, table, function; an entry without one takes any value.
+-- Example: check.options(opts, {'text:string', 'max:count', 'cursor'}, 'my.scan')
 -- needs: (none)
 local C = type(check) == 'table' and check or {}
 check = C
@@ -20,6 +24,7 @@ local type, pairs, ipairs, error, tostring, setmetatable, getmetatable =
   type, pairs, ipairs, error, tostring, setmetatable, getmetatable
 local sbyte, slower, sfind, ssub = string.byte, string.lower, string.find, string.sub
 local tconcat, tsort = table.concat, table.sort
+local mtype = math.type
 
 local MaxNames = 4096   -- candidates looked at, at most
 local Step = 64         -- candidates between budget checks
@@ -113,21 +118,60 @@ function C.hint(name, names)
   return '; did you mean ' .. either(list) .. '?'
 end
 
--- The allowed lists as sets, built on first use.
-local sets = setmetatable({}, {__mode = 'k'})
+-- The kinds an allowed entry may name after ':': a test and what a value
+-- failing it is told it must be.
+local Kinds = {
+  string = {function(v) return type(v) == 'string' end, 'text'},
+  boolean = {function(v) return type(v) == 'boolean' end, 'true or false'},
+  integer = {function(v) return mtype(v) == 'integer' end, 'a whole number'},
+  index = {function(v) return mtype(v) == 'integer' and v >= 0 end, 'a whole number of at least 0'},
+  count = {function(v) return mtype(v) == 'integer' and v >= 1 end, 'a whole number of at least 1'},
+  number = {function(v) return type(v) == 'number' end, 'a number'},
+  table = {function(v) return type(v) == 'table' end, 'a table'},
+  ['function'] = {function(v) return type(v) == 'function' end, 'a function'},
+}
+
+-- The allowed lists parsed, on first use: {set, names, kinds}.
+local parsed_lists = setmetatable({}, {__mode = 'k'})
+
+local function parsed(allowed)
+  local p = parsed_lists[allowed]
+  if p then return p end
+  p = {set = {}, names = {}, kinds = {}}
+  for i, entry in ipairs(allowed) do
+    local key, kind = entry, nil
+    local colon = sfind(entry, ':', 1, true)
+    if colon then key, kind = ssub(entry, 1, colon - 1), ssub(entry, colon + 1) end
+    if kind and not Kinds[kind] then error('check.options: no kind ' .. kind .. ' (for ' .. key .. ')', 3) end
+    p.set[key], p.names[i], p.kinds[key] = true, key, kind
+  end
+  parsed_lists[allowed] = p
+  return p
+end
+
+-- A value as an error message shows it.
+local function shown(v)
+  if type(v) == 'string' then return "'" .. v .. "'" end
+  if type(v) == 'table' or type(v) == 'function' or type(v) == 'userdata' then return 'a ' .. type(v) end
+  return tostring(v)
+end
 
 function C.options(opts, allowed, where, level)
-  if type(opts) ~= 'table' then return opts end
-  local set = sets[allowed]
-  if not set then
-    set = {}
-    for _, key in ipairs(allowed) do set[key] = true end
-    sets[allowed] = set
+  if opts == nil then return nil end
+  local p = parsed(allowed)
+  if type(opts) ~= 'table' then
+    error(where .. ': give one options table {' .. tconcat(p.names, ', ') .. '}, not ' .. shown(opts), level or 3)
   end
-  for key in pairs(opts) do
-    if type(key) == 'string' and not set[key] then
-      error(where .. ': no option ' .. key .. C.hint(key, allowed) .. ' (options: ' .. tconcat(allowed, ', ') .. ')',
-            level or 3)
+  for key, value in pairs(opts) do
+    if type(key) == 'string' then
+      if not p.set[key] then
+        error(where .. ': no option ' .. key .. C.hint(key, p.names) .. ' (options: ' .. tconcat(p.names, ', ') .. ')',
+              level or 3)
+      end
+      local kind = Kinds[p.kinds[key]]
+      if kind and not kind[1](value) then
+        error(where .. ': ' .. key .. ' is ' .. kind[2] .. ', not ' .. shown(value), level or 3)
+      end
     end
   end
   return opts

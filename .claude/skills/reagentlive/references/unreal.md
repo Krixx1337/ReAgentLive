@@ -41,7 +41,8 @@
   struct X): `unreal.field_find{text, type, class, owner, struct}`, every
   class and struct's own fields, all filters ANDed, any case; on obfuscated
   names filter by `type`, `class` or `struct`. A page of `max` (200) rows
-  gives `after`: pass it back. A full walk spans many ticks.
+  gives `after` (its second value): pass it back. A full walk spans many
+  ticks.
 - **The SDK file:** `sdk_dump` (CLI `sdk-dump`) writes every loaded class,
   struct and enum with its own fields to `<home>/sdk/<build key>.jsonl`
   (layout rows plus `path`; IDA's `import_layouts` reads it). Dump once in
@@ -114,6 +115,13 @@ return {hp = pawn.Health, x = loc.X, team = pawn.PlayerState.TeamId}
   (the engine-calls reference).
 
 ## Scans
+
+Every scan and walk (`find`, `each` and the scans below) takes one
+options table and returns its rows (a list) first, then `more` (true when
+`max` cut them) or the cursor to pass back, then a summary or note (`route` answers one table):
+`local rows, more = unreal.find{...}`; a chunk returning the call itself
+answers a list of those values, so return `{rows = rows, more = more}`.
+The `find` and `each` tools always answer `{rows, more, note?}`.
 
 Scans span ticks and finish across a loading screen: `unreal.census`
 (instances per class), `unreal.field_find` (fields by name, type or held

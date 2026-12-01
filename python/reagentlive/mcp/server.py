@@ -54,14 +54,14 @@ DESCRIBE_TEXT = ('The agent\'s ops matching filter (a namespace such as "mem", o
 
 REF_TEXT = ('An object: a ref as results print it ("ue:Class@0x7ff6...#12"), an address ("0x..."), or an '
             'exact object name.')
-FIND_TEXT = ('Unreal objects by name text (any case) and/or class (the class or a parent): rows {ref, name, class, '
-             'outer}, at most max (200). exact: the whole name, case sensitive. live: no Default__ or archetype '
-             'objects. A whole-table walk spans ticks.')
+FIND_TEXT = ('Unreal objects by name text (any case) and/or class (the class or a parent): {rows: [{ref, name, '
+             'class, outer}], more, note?}, at most max (200) rows, more true when there were more. exact: the '
+             'whole name, case sensitive. live: no Default__ or archetype objects. A whole-table walk spans ticks.')
 GET_TEXT = ("An Unreal object's reflected values: every field, one path (\"Health\", \"Stats.Armor\", "
             "\"Items[2].Count\"; object pointers are followed), or a list of paths. Arrays, sets and maps show "
             "their first elements (16; elements raises it) with count and truncated; nonzero leaves out zero fields.")
 EACH_TEXT = ("One row per live instance of an Unreal class (or a subclass) with the chosen fields' values: "
-             "{ref, name, <path>: value}; a path that fails gives {error}.")
+             "{rows: [{ref, name, <path>: value}], more, note?}; a path that fails gives {error}.")
 SCRIPT_TEXT = ("A Blueprint function's bytecode as statements with offsets, its operands named (properties, "
                "functions with their owner, names); an uber graph adds the events entering it. object: the function, "
                "or an object or class with function its name (Owner:Name picks one). entry: one event from that "

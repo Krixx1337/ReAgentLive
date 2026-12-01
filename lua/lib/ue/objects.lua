@@ -1,8 +1,9 @@
 -- objects.lua: walks of the object table for the ue library (unreal.*).
 -- unreal.find{name, class, outer, exact, live, max, first, accept}: objects
 --   by name text and/or class (or a parent class), as rows {ref, name,
---   class, outer}; first: stop at max rows (more is then nil); accept(ref,
---   info): keep only the objects it returns true for, before max;
+--   class, outer}, then more (true when max cut them) and a note; first:
+--   stop at max rows (more is then nil); accept(ref, info): keep only the
+--   objects it returns true for, before max;
 -- unreal.each{class, fields, outer, live, max, where}: one row per object
 --   with the chosen fields' values (also takes get's elements, nonzero);
 -- unreal.follow(x, {class, name, owner, getter, index, array}): follow an
@@ -210,7 +211,8 @@ local function walk(args)
   return rows, false, state.note
 end
 
-local FindOptions = {'name', 'class', 'outer', 'exact', 'live', 'max', 'first', 'accept'}
+local FindOptions = {'name:string', 'class:string', 'outer', 'exact:boolean', 'live:boolean', 'max:count',
+                     'first:boolean', 'accept:function'}
 function U.find(args)
   if type(args) == 'string' then args = {name = args} end
   return walk(check.options(args, FindOptions, 'unreal.find') or {})
@@ -246,7 +248,8 @@ end
 -- (default 200), where = function(row) ... end}: rows {ref, name, <path> =
 -- value}; a path that fails gives {error = message} in its place. More and
 -- a note as find returns them.
-local EachOptions = {'class', 'fields', 'outer', 'live', 'max', 'where', 'elements', 'nonzero'}
+local EachOptions = {'class:string', 'fields:table', 'outer', 'live:boolean', 'max:count', 'where:function',
+                     'elements:count', 'nonzero:boolean'}
 function U.each(args)
   args = check.options(args, EachOptions, 'unreal.each') or {}
   if not args.class then error('unreal.each: give class', 2) end

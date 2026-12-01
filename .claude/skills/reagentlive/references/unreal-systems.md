@@ -17,7 +17,7 @@
   native predicate on the actor (`unreal.functions`, filtered), the tag
   count getter on its ability or effect component, and the data that
   grants the tag.
-- Tag text to index: `unreal.name_find('<part>')` lists the family
+- Tag text to index: `unreal.name_find{text = '<part>'}` lists the family
   (`ue.name` the other way). Tag counts have layers (total, effects,
   local, replicated): read each before concluding a tag is or isn't set;
   a direct count setter usually touches only the local layer.
@@ -36,7 +36,7 @@
 - "Why did my stat edit do nothing?": look for a gameplay-attribute
   system first. Decode a designer effect's modifier array (its default
   object) to see which attributes the game really multiplies;
-  `unreal.name_find('Attribute.')` lists the family.
+  `unreal.name_find{text = 'Attribute.'}` lists the family.
 - A tag-to-float map on an effect or attribute component can be the
   attribute list. Attributes live per owner: a character's in its pawn's
   component; an item's own component may hold an empty map.
@@ -78,7 +78,7 @@
   events entering it; `entry` set to one event's offset decodes that
   event. A `stopped` decode is sound up to the stop; read past it only
   around the offset it names.
-- **Which Blueprints read a name or tag:** `unreal.refs(name)`, then
+- **Which Blueprints read a name or tag:** `unreal.refs{name = ...}`, then
   `script` on each hit.
 - With an SDK dump, a function's `CallFunc_*` locals name every call it
   makes: grep the dump's parameter structs for a `CallFunc_*_ReturnValue`

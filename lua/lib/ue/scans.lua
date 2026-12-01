@@ -3,20 +3,22 @@
 -- over ue.objects, ue.names and mem.*. Each compares integers per slot and
 -- builds refs for hits only; each yields through the library's breathe, so
 -- it spans ticks, waits out ticks off the game thread (a loading screen) and
--- finishes.
+-- finishes. Each takes one options table and returns its rows (a list)
+-- first, then more (true when max cut them) or the cursor to go on from
+-- (nil at the end), then a summary when it has one.
 -- unreal.census{class, max, samples}: live instances per exact class, most
 --   first: rows {class, name, count, samples}, more, {classes, objects,
 --   gone, unsampled};
--- unreal.name_find(text [, {max, exact, cursor}]): pooled names holding text
+-- unreal.name_find{text, max, exact, cursor}: pooled names holding text
 --   (any case), names no object carries too (tags, rows): rows {index,
 --   name} and the cursor to go on from (nil at the end);
--- unreal.refs(name [, {max}]): the functions whose bytecode uses that name
---   (EX_NameConst): rows {fn, name, owner, offset, count};
--- unreal.owner(addresses): per address, the object whose memory holds it:
+-- unreal.refs{name or index, max}: the functions whose bytecode uses that
+--   name (EX_NameConst): rows {fn, name, owner, offset, count}, more;
+-- unreal.owner{addresses}: per address, the object whose memory holds it:
 --   rows {address, ref, name, class, offset, size, outer?} or {address,
 --   owner = false};
 -- unreal.exec_entries{max}: every native function with its exec entry:
---   rows {exec, name, owner};
+--   rows {exec, name, owner}, more;
 -- needs: ue
 if not ue then return end
 local U = unreal or {}
@@ -103,9 +105,8 @@ local SampleStore = 65536
 -- the end (a loading screen's garbage collection) is left out, counted in
 -- the summary's gone; the summary's unsampled counts the classes that came
 -- after the sample store filled.
-local CensusOptions = {'class', 'max', 'samples'}
+local CensusOptions = {'class:string', 'max:count', 'samples:index'}
 function U.census(args)
-  if type(args) == 'string' then args = {class = args} end
   args = check.options(args, CensusOptions, 'unreal.census') or {}
   local want = args.class and slower(args.class)
   local max, keep = args.max or 200, mmax(mmin(args.samples or 3, 16), 0)
@@ -167,12 +168,13 @@ function U.census(args)
                              unsampled = unsampled, note = state.note}
 end
 
--- unreal.name_find(text [, {max (64), exact, cursor}]): pooled names, in
--- pool order; the second value is the cursor to pass to go on.
-local NameFindOptions = {'max', 'exact', 'cursor'}
-function U.name_find(text, args)
-  if type(text) ~= 'string' or text == '' then error('unreal.name_find: give the text to look for', 2) end
+-- unreal.name_find{text, max (64), exact, cursor}: pooled names, in pool
+-- order; the second value is the cursor to pass to go on.
+local NameFindOptions = {'text:string', 'max:count', 'exact:boolean', 'cursor:index'}
+function U.name_find(args)
   args = check.options(args, NameFindOptions, 'unreal.name_find') or {}
+  local text = args.text
+  if not text or text == '' then error('unreal.name_find: give {text = ...}, the text to look for', 2) end
   local max, exact = args.max or 64, args.exact
   local want = slower(text)
   local rows, cursor = {}, args.cursor or 0
@@ -221,14 +223,20 @@ local function header_namer(name_of)
   end
 end
 
--- unreal.refs(name [, {max (512)}]): functions whose bytecode holds the
--- name (text, or {index, number}) as an EX_NameConst operand.
-local RefsOptions = {'max'}
-function U.refs(name, args)
+-- unreal.refs{name or index, max (512)}: functions whose bytecode holds
+-- the name (its text, or its pooled index: a name_find row's) as an
+-- EX_NameConst operand.
+local RefsOptions = {'name:string', 'index:index', 'max:count'}
+function U.refs(args)
   args = check.options(args, RefsOptions, 'unreal.refs') or {}
-  local found = type(name) == 'table' and name or U.name_index(name)
-  if not found then error('unreal.refs: the name pool has no name ' .. tostring(name), 2) end
-  local pattern = NameConst .. spack('<i4', found.index)
+  local index = args.index
+  if (args.name == nil) == (index == nil) then error('unreal.refs: give {name = ...} or {index = ...}, one of them', 2) end
+  if args.name then
+    local found = U.name_index(args.name)
+    if not found then error('unreal.refs: the name pool has no name ' .. args.name, 2) end
+    index = found.index
+  end
+  local pattern = NameConst .. spack('<i4', index)
   local max = args.max or 512
   local name_of, classes, rows = namer(), {}, {}
   local outer_name = header_namer(name_of)
@@ -271,7 +279,7 @@ end
 
 -- unreal.exec_entries{max (100000)}: every native function (FUNC_Native: a
 -- native exec thunk of its own) with its exec entry, for labelling code.
-local ExecOptions = {'max'}
+local ExecOptions = {'max:count'}
 function U.exec_entries(args)
   args = check.options(args, ExecOptions, 'unreal.exec_entries') or {}
   local max = args.max or 100000
@@ -312,13 +320,16 @@ function U.exec_entries(args)
   return rows, false
 end
 
--- unreal.owner(addresses): the object whose memory holds each address (the
+-- unreal.owner{addresses}: the object whose memory holds each address (the
 -- nearest object at or below it, when the address is inside its class's
 -- size). Addresses in heap buffers (an array's elements) have no owner.
-function U.owner(list)
+local OwnerOptions = {'addresses'}
+function U.owner(args)
+  args = check.options(args, OwnerOptions, 'unreal.owner') or {}
+  local list = args.addresses
   if mtype(list) == 'integer' then list = {list} end
   if type(list) ~= 'table' or #list == 0 or #list > 1024 then
-    error('unreal.owner: give an address or a list of 1 to 1024 addresses', 2)
+    error('unreal.owner: give {addresses = ...}, an address or a list of 1 to 1024 addresses', 2)
   end
   local sorted = {}
   for i, a in ipairs(list) do

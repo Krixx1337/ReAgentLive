@@ -107,6 +107,8 @@ def test_the_typed_reads_call_the_library_with_converted_args(fake):
     find, get, each, read, missing = mcp_session(fake, body)
     assert not find.is_error and text(find) == '[{"name":"Actor_0","ref":"ue:Actor@0x7ff600001000#12"}]'
     assert 'unreal.find(options)' in seen[0][0]
+    for chunk in (FIND_CHUNK, EACH_CHUNK):   # one shape whatever the walk found: {rows, more, note?}
+        assert chunk.endswith('return {rows = rows, more = more == true, note = note}')
     assert seen[0][1] == [{'class': 'Actor', 'live': True, 'max': 5}]
     assert seen[0][2] and all(name.startswith('lib/') for name in seen[0][2])   # the library goes along
     assert seen[1][1] == [{'ref': [12, 0, 0x7ff600001000], 'kind': 'ue', 'class': 'Actor'}, ['Health', 'Stats.Armor'], {}]

@@ -56,12 +56,13 @@ while s.mode == 'waiting' and rl.time_us() < stop do
 end
 return s"""
 GAME_THREAD_ADDR_KEYS = frozenset({'viewport', 'table', 'draw', 'entry'})
-# The typed reads: fixed chunks over the library; their args convert as lua_read's do.
+# The typed reads: fixed chunks over the library; their args convert as lua_read's do. find and each
+# answer one shape, {rows, more, note?}: rows a list (empty too), more true when max cut it.
 FIND_CHUNK = ('local options = ...\nlocal rows, more, note = unreal.find(options)\n'
-              'if more or note then return {rows = rows, more = more or nil, note = note} end\nreturn rows')
+              'return {rows = rows, more = more == true, note = note}')
 GET_CHUNK = 'local object, paths, options = ...\nreturn unreal.get(object, paths, options)'
 EACH_CHUNK = ('local options = ...\nlocal rows, more, note = unreal.each(options)\n'
-              'if more or note then return {rows = rows, more = more or nil, note = note} end\nreturn rows')
+              'return {rows = rows, more = more == true, note = note}')
 READ_CHUNK = """local target, offset, n = ...
 if math.type(target) == 'integer' then return rl.bin(mem.read(target + offset, n)) end
 return rl.bin(ue.read(unreal.ref(target), offset, n))"""

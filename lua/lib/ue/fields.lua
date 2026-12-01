@@ -1,9 +1,10 @@
 -- fields.lua: the field search and layout rows of the ue library (unreal.*), a loop
 -- over ue.objects that yields through the library's breathe.
 -- unreal.field_find{text, type, class, owner, struct, max, after}: the fields
---   classes and structs declare, matching all filters: {rows {owner, name,
+--   classes and structs declare, matching all filters: rows {owner, name,
 --   type, offset, size, class_name?, struct_name?, inner?, value?}, after
---   (pass back for the next page), owners, fields}.
+--   (pass it back for the next page; nil at the end), {owners, fields,
+--   unreadable?, note?}.
 -- needs: ue
 if not ue then return end
 local U = unreal or {}
@@ -14,8 +15,7 @@ local check = check
 check.namespace(U, 'unreal')
 
 local ue = ue
-local type, ipairs, error, pcall = type, ipairs, error, pcall
-local mtype = math.type
+local ipairs, pcall = ipairs, pcall
 local slower, sfind =
   string.lower, string.find
 
@@ -57,20 +57,14 @@ local function field_row(p, owner)
   return row
 end
 
-local FieldFindOptions = {'text', 'type', 'class', 'owner', 'struct', 'max', 'after'}
+local FieldFindOptions = {'text:string', 'type:string', 'class:string', 'owner:string', 'struct:string', 'max:count',
+                          'after:index'}
 function U.field_find(args)
-  args = args or {}
-  if type(args) ~= 'table' then error('unreal.field_find: give {text, type, class, owner, struct, max, after}', 2) end
-  check.options(args, FieldFindOptions, 'unreal.field_find')
-  for _, key in ipairs{'text', 'type', 'class', 'owner', 'struct'} do
-    if args[key] ~= nil and type(args[key]) ~= 'string' then error('unreal.field_find: ' .. key .. ' is a name (text)', 2) end
-  end
+  args = check.options(args, FieldFindOptions, 'unreal.field_find') or {}
   local text, max, after = args.text, args.max or 200, args.after or 0
   local kind = args.type and type_name(args.type)
   local cls, owner, struct = args.class and slower(args.class), args.owner and slower(args.owner),
                              args.struct and slower(args.struct)
-  if mtype(max) ~= 'integer' or max < 1 then error('unreal.field_find: max is a whole number of at least 1', 2) end
-  if mtype(after) ~= 'integer' or after < 0 then error('unreal.field_find: after is the cursor a page gave', 2) end
   text = text ~= '' and text and slower(text) or nil
   local from, skip = after >> 16, after & 0xFFFF
   -- Per call caches, by slot: classes of classes and structs, owners, held classes, held structs.
@@ -94,8 +88,8 @@ function U.field_find(args)
   end
   local rows, walked, fields, unreadable = {}, 0, 0, 0
   local function page(next_after)
-    return {rows = rows, after = next_after, owners = walked, fields = fields,
-            unreadable = unreadable > 0 and unreadable or nil, note = state.note}
+    return rows, next_after, {owners = walked, fields = fields, unreadable = unreadable > 0 and unreadable or nil,
+                              note = state.note}
   end
   P.enter(P.Margin)
   P.wait_game()
