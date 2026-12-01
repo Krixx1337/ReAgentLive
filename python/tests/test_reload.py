@@ -26,7 +26,7 @@ def write_verbs(project, version: str, extra: bool = False):
 def project(tmp_path):
     (tmp_path / 'lua').mkdir()
     (tmp_path / 'lua' / 'probe.lua').write_text('-- probe.lua: echoes.\nreturn ...\n', encoding='utf-8')
-    write_verbs(tmp_path, 'v1')
+    write_verbs(tmp_path, 'first')
     return tmp_path
 
 
@@ -58,11 +58,11 @@ def test_a_change_reaches_the_next_call_and_list_changed_is_sent(server_of, fake
     server = server_of('--prefix', fake.prefix, '--project', str(project))
     front = server.process.pid
     assert 'reload' in server.tools() and 'added' not in server.tools()
-    assert server.call('probe') == (True, '["v1"]')
-    write_verbs(project, 'v2', extra=True)
+    assert server.call('probe') == (True, '["first"]')
+    write_verbs(project, 'second', extra=True)
     assert server.wait_notification('notifications/tools/list_changed')
     assert 'added' in server.tools()
-    assert server.call('probe') == (True, '["v2"]')
+    assert server.call('probe') == (True, '["second"]')
     assert server.process.pid == front and server.process.poll() is None
     ok, text = server.call('status')
     assert ok and json.loads(text)['code']['stale'] is False
@@ -103,16 +103,16 @@ def test_running_mods_hold_off_the_automatic_reload_and_reload_stops_them(server
     server = server_of('--prefix', fake.prefix, '--project', str(project))
     ok, text = server.call('mod_start', {'name': 'm', 'chunk': 'function on_tick() end'})
     assert ok and json.loads(text)['state'] == 'running', text
-    write_verbs(project, 'v2')
+    write_verbs(project, 'second')
     code = wait_for(lambda: json.loads(server.call('status')[1])['code'].get('stale') and
                     json.loads(server.call('status')[1])['code'], 10)
     assert code['stale'] is True and 'mods run' in code['note']
     time.sleep(2.5)   # past the settle time: still the old code, the mod still running
-    assert server.call('probe') == (True, '["v1"]')
+    assert server.call('probe') == (True, '["first"]')
     assert json.loads(server.call('mod_list')[1])['mods'][0]['state'] == 'running'
     assert server.call('reload')[0]
     assert any(request.chunk == STOP_CHUNK for request in fake.requests)   # on_stop ran
-    assert server.call('probe') == (True, '["v2"]')
+    assert server.call('probe') == (True, '["second"]')
     assert json.loads(server.call('mod_list')[1])['mods'] == []
 
 
@@ -123,8 +123,8 @@ def test_a_worker_that_fails_to_load_says_why_and_recovers(server_of, fake, proj
     assert not ok and 'failed to load' in text and 'SyntaxError' in text, text
     ok, text = server.call('lua_read', {'chunk': 'return 1'})
     assert not ok and 'failed to load' in text
-    write_verbs(project, 'v3')
-    assert server.call('probe', timeout=30) == (True, '["v3"]')
+    write_verbs(project, 'third')
+    assert server.call('probe', timeout=30) == (True, '["third"]')
 
 
 def test_no_reload_serves_in_one_process(server_of, fake):
