@@ -13,7 +13,11 @@
   session and checked on each use.
 - **The game world:** `unreal.world()`, the game engine viewport's world.
   Two live `World` objects are common (a streamed level): don't take the
-  first `find{class = 'World'}` row.
+  first `find{class = 'World'}` row. From it, `unreal.player_controller()`,
+  `unreal.pawn()`, `unreal.game_state()` and `unreal.game_mode()` give
+  `ref, how`, or `nil, how` naming the step that failed.
+- **Static functions:** `local S = unreal.statics('GameplayStatics')`, then
+  `S.GetPlayerPawn{world, 0}` (call_pure for a pure function, else call).
 - `unreal.fields` rows carry `class_name` (`struct_name`) beside an object
   (struct) property's `class` (`struct`) ref, also on an array's `inner`.
   When a target renames stock fields, `unreal.field(x, {name, owner, class,

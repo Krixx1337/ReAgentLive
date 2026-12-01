@@ -29,6 +29,8 @@ local U = unreal or {}
 unreal = U
 local P = U._ or {}
 U._ = P
+local check = check
+check.namespace(U, 'unreal')
 
 local ue, mem, rl = ue, mem, rl
 local type, ipairs, pairs, error, pcall, tostring = type, ipairs, pairs, error, pcall, tostring
@@ -108,9 +110,10 @@ local SampleStore = 65536
 -- the end (a loading screen's garbage collection) is left out, counted in
 -- the summary's gone; the summary's unsampled counts the classes that came
 -- after the sample store filled.
+local CensusOptions = {'class', 'max', 'samples'}
 function U.census(args)
   if type(args) == 'string' then args = {class = args} end
-  args = args or {}
+  args = check.options(args, CensusOptions, 'unreal.census') or {}
   local want = args.class and slower(args.class)
   local max, keep = args.max or 200, mmax(mmin(args.samples or 3, 16), 0)
   local sampled = keep > 0 and SampleStore // (2 * keep) or 0
@@ -172,9 +175,10 @@ end
 
 -- unreal.name_find(text [, {max (64), exact, cursor}]): pooled names, in
 -- pool order; the second value is the cursor to pass to go on.
+local NameFindOptions = {'max', 'exact', 'cursor'}
 function U.name_find(text, args)
   if type(text) ~= 'string' or text == '' then error('unreal.name_find: give the text to look for', 2) end
-  args = args or {}
+  args = check.options(args, NameFindOptions, 'unreal.name_find') or {}
   local max, exact = args.max or 64, args.exact
   local want = slower(text)
   local rows, cursor = {}, args.cursor or 0
@@ -225,8 +229,9 @@ end
 
 -- unreal.refs(name [, {max (512)}]): functions whose bytecode holds the
 -- name (text, or {index, number}) as an EX_NameConst operand.
+local RefsOptions = {'max'}
 function U.refs(name, args)
-  args = args or {}
+  args = check.options(args, RefsOptions, 'unreal.refs') or {}
   local found = type(name) == 'table' and name or U.name_index(name)
   if not found then error('unreal.refs: the name pool has no name ' .. tostring(name), 2) end
   local pattern = NameConst .. spack('<i4', found.index)
@@ -271,8 +276,9 @@ end
 
 -- unreal.exec_entries{max (100000)}: every native function (FUNC_Native: a
 -- native exec thunk of its own) with its exec entry, for labelling code.
+local ExecOptions = {'max'}
 function U.exec_entries(args)
-  args = args or {}
+  args = check.options(args, ExecOptions, 'unreal.exec_entries') or {}
   local max = args.max or 100000
   local l = ue.layout()
   local flags_at, exec_at, outer_at = l.reflection.function_flags, l.reflection.exec_function, l.object.outer
@@ -452,8 +458,9 @@ end
 -- entries, so no table grows in one step a yield cannot split (a 200k-entry
 -- hash part rehashes in one).
 local MaxRoute = 1 << 16
+local RouteOptions = {'target', 'from', 'depth', 'budget', 'outer'}
 function U.route(args)
-  args = args or {}
+  args = check.options(args, RouteOptions, 'unreal.route') or {}
   if args.target == nil or args.from == nil then error('unreal.route: give target and from', 2) end
   P.enter(P.Margin)
   local target = ue.info(U.ref(args.target))
@@ -651,9 +658,11 @@ local function field_row(p, owner)
   return row
 end
 
+local FieldFindOptions = {'text', 'type', 'class', 'owner', 'struct', 'max', 'after'}
 function U.field_find(args)
   args = args or {}
   if type(args) ~= 'table' then error('unreal.field_find: give {text, type, class, owner, struct, max, after}', 2) end
+  check.options(args, FieldFindOptions, 'unreal.field_find')
   for _, key in ipairs{'text', 'type', 'class', 'owner', 'struct'} do
     if args[key] ~= nil and type(args[key]) ~= 'string' then error('unreal.field_find: ' .. key .. ' is a name (text)', 2) end
   end

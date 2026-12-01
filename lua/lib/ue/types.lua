@@ -1,6 +1,7 @@
 -- types.lua: refs, objects and types for the ue library (unreal.*).
 -- unreal.ref(x): a ref from a ref, a ref value, its text (ue:Class@0x...#i),
---   an address, an exact name (an asset before the Package of its name) or
+--   an address, an exact name (a miss names those differing only in case;
+--   an asset before the Package of its name) or
 --   a row holding one as ref; every unreal.* function takes these. A row
 --   is what find, each and an object field's get give; a name found once is
 --   cached for the session;
@@ -25,6 +26,8 @@ local U = unreal or {}
 unreal = U
 local P = U._ or {}
 U._ = P
+local check = check
+check.namespace(U, 'unreal')
 
 local ue, rl = ue, rl
 local type, ipairs, error, pcall, tostring = type, ipairs, error, pcall, tostring
@@ -54,8 +57,9 @@ function U.ref(x, depth)
   end
   if kind == 'string' then
     if sfind(x, '^ue:[^@%s]*@0[xX]%x+#%d') then return ue.ref(x) end  -- a ref's printed text
-    local hit = P.named(x)
-    if not hit then error('unreal.ref: no object named ' .. x, 2) end
+    local near = {}
+    local hit = P.named(x, near)
+    if not hit then error('unreal.ref: no object named ' .. x .. P.name_hint(x, near), 2) end
     return hit
   end
   error('unreal.ref: give a ref, a ref value a result gave ({ref = {...}}), its text (ue:Class@0x...#index), an address, '
@@ -70,22 +74,32 @@ end
 -- An object by exact name: the first that is no Package, since a package
 -- shares its asset's name (/Game/Data/DT_X holds DT_X); a Package only when
 -- no other object has the name, or for a package path (a name with '/').
-function P.named(text)
-  if sfind(text, '/', 1, true) then return P.by_name(text, 'path') end
+function P.named(text, near)
+  if sfind(text, '/', 1, true) then return P.by_name(text, 'path', nil, near) end
   local package  -- the first Package of the name, seen by the same walk
   local hit = P.by_name(text, 'object', function(r, info)
     if info.class_name ~= 'Package' then return true end
     package = package or r
     return false
-  end)
+  end, near)
   return hit or package
+end
+
+-- What a miss by exact name appends: the names differing only in case, else
+-- where to search by part.
+function P.name_hint(text, near)
+  local hint = check.hint(text, near)
+  if hint ~= '' then return hint end
+  return sformat('; names are exact and case-sensitive: unreal.find{name = %q} searches by part', text)
 end
 
 -- A class or struct by exact name.
 function U.struct(name)
-  local hit = type(name) == 'string' and P.by_name(name, 'struct', function(r) return P.is_struct(r) end)
+  local near = {}
+  local hit = type(name) == 'string' and P.by_name(name, 'struct', function(r) return P.is_struct(r) end, near)
   if hit then return hit end
-  error('unreal.struct: no class or struct named ' .. tostring(name), 2)
+  if type(name) ~= 'string' then error('unreal.struct: give a class or struct name', 2) end
+  error('unreal.struct: no class or struct named ' .. name .. P.name_hint(name, near), 2)
 end
 
 -- The struct an object's fields come from: itself for a class or struct, else its class.
@@ -188,9 +202,11 @@ end
 
 -- Find a field by name (any case, matching filter) first, else the unique field
 -- matching {type, class, struct, array} declared by owner (or any owner).
+local FieldOptions = {'name', 'owner', 'type', 'class', 'struct', 'array'}
 function U.field(x, opts)
   if type(opts) == 'string' then opts = {name = opts} end
   if type(opts) ~= 'table' then error('unreal.field: give a field name or {name, owner, type, class, struct, array}', 2) end
+  check.options(opts, FieldOptions, 'unreal.field')
   local name, owner, kind, cls_name, struct_name, want_array =
     opts.name, opts.owner, opts.type, opts.class, opts.struct, opts.array
   local function fits(p)
@@ -221,8 +237,14 @@ function U.field(x, opts)
   end
   if #found == 1 then return found[1], 'type: ' .. found[1].owner .. '.' .. found[1].name, found end
   local what = cls_name or struct_name or kind or name or 'matching'
-  if #found > 1 then return nil, sformat('ambiguous %s: %s', what, field_names(found)), found end
-  return nil, sformat('no %s field%s', what, owner and (' on ' .. owner) or ''), found
+  local hint = ''
+  if name then  -- the name missed: the closest names first
+    local names = {}
+    for i, p in ipairs(fields) do names[i] = p.name end
+    hint = check.hint(name, names)
+  end
+  if #found > 1 then return nil, sformat('ambiguous %s: %s%s', what, field_names(found), hint), found end
+  return nil, sformat('no %s field%s%s', what, owner and (' on ' .. owner) or '', hint), found
 end
 
 -- The functions of x's class chain: {fn, name, owner, flags}, then those of
@@ -266,10 +288,11 @@ end
 -- named that is an enum (a struct or a property may share its name).
 function U.enum(x)
   if type(x) == 'string' and not sfind(x, '^ue:') then
-    local hit = P.by_name(x, 'enum', function(r) return (pcall(ue.enum, r)) end)
+    local near = {}
+    local hit = P.by_name(x, 'enum', function(r) return (pcall(ue.enum, r)) end, near)
     if hit then return ue.enum(hit) end
     local others = #U.find{name = x, exact = true, max = 16}
-    error(sformat('unreal.enum: no enum named %s (%d other objects by that name)', x, others), 2)
+    error(sformat('unreal.enum: no enum named %s%s (%d other objects by that name)', x, check.hint(x, near), others), 2)
   end
   return ue.enum(U.ref(x))
 end
@@ -293,6 +316,13 @@ function P.field_list(list, cap)
   end
   flush()
   return #parts > 0 and tconcat(parts, '; ') or 'none'
+end
+
+-- The names of a struct's members, most derived first (for check.hint).
+function P.member_names(t, memo)
+  local out = {}
+  for i, p in ipairs(P.members(t, memo)) do out[i] = p.name end
+  return out
 end
 
 -- A member of a struct by name (any case), or nil and its fields as one line (P.field_list).

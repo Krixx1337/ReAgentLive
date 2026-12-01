@@ -2,7 +2,8 @@
 -- decoder in Lua.
 -- unreal.get(x [, path | {paths}] [, opts]): one value at a path
 --   ('Field', 'A.B', 'Items[2].Count'; object pointers are followed), a
---   table of path = value for a list, or every field of the object;
+--   table of path = value for a list, or every field of the object; a
+--   field it lacks raises with the closest names;
 -- unreal.entries(x, path [, first [, n]]): one page of an array, set or map;
 -- unreal.decode(prop, bytes [, opts]): a value from its bytes, as ue.props
 --   describes it.
@@ -27,6 +28,8 @@ local U = unreal or {}
 unreal = U
 local P = U._ or {}
 U._ = P
+local check = check
+check.namespace(U, 'unreal')
 
 local ue, mem, rl = ue, mem, rl
 local type, ipairs, pairs, error, pcall, tostring, tonumber, next = type, ipairs, pairs, error, pcall, tostring, tonumber, next
@@ -629,7 +632,9 @@ decode = function(prop, bytes, ctx, depth, nest, at)
 end
 P.decode = decode
 
+local DecodeOptions = {'elements', 'nonzero', 'at'}
 function U.decode(prop, bytes, opts)
+  check.options(opts, DecodeOptions, 'unreal.decode')
   return decode(prop, bytes, context(opts), 0, 0, opts and opts.at)
 end
 
@@ -682,7 +687,8 @@ function P.resolve_at(t, base, path, memo, holder, holder_base, ctx)
     if ctx then keep_ref(ctx, t) end
     local found, known = P.member(t, step.name, memo)
     if not found then
-      error(sformat('unreal.get: no field %s in %s (fields by class: %s)', step.name, ue.info(t).name, known), 3)
+      error(sformat('unreal.get: no field %s in %s%s (fields by class: %s)', step.name, ue.info(t).name,
+                    check.hint(step.name, P.member_names(t, memo)), known), 3)
     end
     prop = found
     local at = base + prop.offset
@@ -764,9 +770,11 @@ function zero(v, depth)
 end
 
 -- unreal.get(x [, path or {paths}] [, opts]).
+local GetOptions = {'elements', 'nonzero'}
 function U.get(x, path, opts)
   P.enter()
   if type(path) == 'table' and path[1] == nil then path, opts = nil, path end
+  check.options(opts, GetOptions, 'unreal.get')
   local ctx = context(opts)
   P.instance(x)
   if type(path) == 'string' then

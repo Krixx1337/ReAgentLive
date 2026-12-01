@@ -19,6 +19,22 @@
   `python -m reagentlive game-thread arm`) follows the host notes, else the
   user's call (SKILL.md, Rules); `action="off"` restores the table.
 
+## "Did you mean"
+
+The library names the closest names (any case, edit distance) when a name
+misses; take the suggestion, or `describe` / `unreal.fields` /
+`unreal.functions` when there is none:
+
+- `unreal has no feild_find; did you mean field_find?`: a library name
+  (`unreal`, `diff`, `native`, `shape`). Test an optional member with
+  `rawget(unreal, 'name')`, never `if unreal.name`.
+- `unreal.find: no option clas; did you mean class? (options: ...)`: an
+  option key the entry point does not take (once silently dropped).
+- `no field Helth in X; did you mean Health?`, `no function ...`, `takes no
+  parameter ...`: a field, function or parameter of the live class.
+- `no object named x; did you mean X?`: only names differing in case; else
+  it says `unreal.find{name = ...}` searches by part.
+
 ## Error kinds
 
 Read the returned error message before retrying; a refusal describes the failed check.

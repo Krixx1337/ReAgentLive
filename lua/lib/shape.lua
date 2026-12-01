@@ -14,6 +14,8 @@
 -- needs: (none)
 local S = shape or {}
 shape = S
+local check = check
+check.namespace(S, 'shape')
 
 local type, pairs, ipairs, next, error, tostring = type, pairs, ipairs, next, error, tostring
 local mtype, sgmatch = math.type, string.gmatch

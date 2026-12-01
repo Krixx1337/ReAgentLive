@@ -13,6 +13,8 @@
 -- needs: (none)
 local D = diff or {}
 diff = D
+local check = check
+check.namespace(D, 'diff')
 
 local mem, rl, ue = mem, rl, ue
 local type, pairs, ipairs, next, error, tostring, tonumber, pcall =
@@ -57,8 +59,9 @@ local function same_leaf(a, b)
   return false
 end
 
+local MaxOption = {'max'}
 function D.values(before, after, opts)
-  opts = opts or {}
+  opts = check.options(opts, MaxOption, 'diff.values') or {}
   local limit = opts.max or DefaultMax
   if mtype(limit) ~= 'integer' or limit < 1 then error('diff.values: max is a positive integer', 2) end
   local rows, more = {}, false
@@ -143,7 +146,7 @@ function D.mem(snap, opts)
   if type(opts) == 'table' and type(opts.bytes) == 'string' then
     after_bytes, limit = opts.bytes, DefaultMax
   else
-    opts = opts or {}
+    opts = check.options(opts, MaxOption, 'diff.mem') or {}
     limit = opts.max or DefaultMax
     if mtype(limit) ~= 'integer' or limit < 1 then error('diff.mem: max is a positive integer', 2) end
     after_bytes = mem.read(snap.addr, #snap.bytes)

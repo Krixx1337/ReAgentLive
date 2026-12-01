@@ -24,6 +24,8 @@ local U = unreal or {}
 unreal = U
 local P = U._ or {}
 U._ = P
+local check = check
+check.namespace(U, 'unreal')
 
 local ue, mem = ue, mem
 local type, ipairs, pcall, error, tostring = type, ipairs, pcall, error, tostring
@@ -172,8 +174,9 @@ local function row_value(rs, size, pointer, ctx, paths)
   return P.decode({type = 'StructProperty', struct = rs, size = size}, bytes, ctx, 0, 0, pointer)
 end
 
+local RowsOptions = {'first', 'n', 'fields', 'nonzero', 'match', 'elements'}
 function U.rows(x, opts)
-  opts = opts or {}
+  opts = check.options(opts, RowsOptions, 'unreal.rows') or {}
   local first, n = opts.first or 0, opts.n or DefaultRows
   if mtype(first) ~= 'integer' or first < 0 then refuse('first is a row index from 0') end
   if mtype(n) ~= 'integer' or n < 1 or n > MaxRows then refuse('n is 1 to %d rows', MaxRows) end
@@ -185,8 +188,9 @@ function U.rows(x, opts)
   if type(x) == 'string' and not sfind(x, '^ue:') then
     -- An exact name: the first object so named that is a table (its package
     -- usually shares the name).
-    r = P.by_name(x, 'table', function(hit) return not P.is_struct(hit) and table_class(hit) ~= nil end)
-    if not r then refuse('no DataTable named %s', x) end
+    local near = {}
+    r = P.by_name(x, 'table', function(hit) return not P.is_struct(hit) and table_class(hit) ~= nil end, near)
+    if not r then refuse('no DataTable named %s%s', x, check.hint(x, near)) end
     P.breathe()
   else
     r = U.ref(x)

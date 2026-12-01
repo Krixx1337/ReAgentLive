@@ -20,6 +20,8 @@
 -- needs: (none)
 local N = native or {}
 native = N
+local check = check
+check.namespace(N, 'native')
 
 local mem, rl = mem, rl
 local type, ipairs, error, pcall, tostring, tonumber = type, ipairs, error, pcall, tostring, tonumber
@@ -92,9 +94,10 @@ local function table_of(x, offset)
   return nil, sformat('the qword at 0x%x (0x%x) points into no module', x + offset, first)
 end
 
+local VtableOptions = {'n', 'offset'}
 function N.vtable(x, opts)
   x = address(x, 'native.vtable')
-  opts = opts or {}
+  opts = check.options(opts, VtableOptions, 'native.vtable') or {}
   local n, offset = opts.n or MaxSlots, opts.offset or 0
   if mtype(n) ~= 'integer' or n < 1 or n > MaxSlots then error('native.vtable: n is 1 to ' .. MaxSlots, 2) end
   local t, why = table_of(x, offset)
@@ -195,9 +198,10 @@ function N.parts(x, bytes)
   return rows
 end
 
+local StringOptions = {'wide', 'max'}
 function N.string(a, opts)
   a = address(a, 'native.string')
-  opts = opts or {}
+  opts = check.options(opts, StringOptions, 'native.string') or {}
   if opts.wide then return mem.wstr(a, opts.max) end
   return mem.cstr(a, opts.max)
 end

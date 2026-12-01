@@ -4,6 +4,8 @@
 --   (lua_read);
 -- unreal.call(x, fn [, args]): calls any function, Blueprint ones too
 --   (lua_write: it changes the game; say what it does before running it);
+--   a function, parameter, struct member or enum value it lacks raises
+--   with the closest names;
 -- unreal.set(x, path, value): writes one reflected field path on an object
 --   (lua_write: say what it changes before running it);
 -- unreal.name_index(text): a name's {index, number} in the pool, or nil.
@@ -27,6 +29,8 @@ local U = unreal or {}
 unreal = U
 local P = U._ or {}
 U._ = P
+local check = check
+check.namespace(U, 'unreal')
 
 local ue, mem = ue, mem
 local type, ipairs, pairs, next, error, pcall, tostring, tonumber =
@@ -94,14 +98,17 @@ local function function_of(x, fn)
   name = name or fn
   local lower = slower(name)
   local any
+  local names = {}
   for _, f in ipairs(U.functions(x)) do
     if not owner or f.owner == owner then
       if f.name == name then return f.fn end
       if not any and slower(f.name) == lower then any = f.fn end
+      names[#names + 1] = f.name
     end
   end
   if any then return any end
-  error(sformat('unreal.call: no function %s on the class chain of %s', fn, ue.info(U.ref(x)).name), 3)
+  error(sformat('unreal.call: no function %s on the class chain of %s%s', fn, ue.info(U.ref(x)).name,
+                check.hint(name, names)), 3)
 end
 
 -- A class (any kind: its cast flags say so) runs only a static function, on
@@ -147,9 +154,12 @@ local function pack_struct(prop, value, name, depth, strings, base_offset)
   end
   for key in pairs(value) do
     if type(key) == 'string' then
-      local known = false
-      for _, m in ipairs(members) do known = known or m.name == key end
-      if not known then error(sformat('unreal.call: %s has no member %s', name, key), 0) end
+      local known, names = false, {}
+      for i, m in ipairs(members) do
+        known = known or m.name == key
+        names[i] = m.name
+      end
+      if not known then error(sformat('unreal.call: %s has no member %s%s', name, key, check.hint(key, names)), 0) end
     end
   end
   return bytes
@@ -178,10 +188,12 @@ function pack_value(prop, value, name, depth, strings, abs_offset)
     if type(value) == 'string' then
       if not prop.enum then error(sformat('unreal.call: %s is a plain byte: give a number', name), 0) end
       v = nil
-      for _, e in ipairs(ue.enum(prop.enum)) do
+      local names = {}
+      for i, e in ipairs(ue.enum(prop.enum)) do
         if e.name == value or smatch(e.name, '[^:]*$') == value then v = e.value break end
+        names[i] = smatch(e.name, '[^:]*$')
       end
-      if v == nil then error(sformat('unreal.call: %s has no value named %s', name, value), 0) end
+      if v == nil then error(sformat('unreal.call: %s has no value named %s%s', name, value, check.hint(value, names)), 0) end
     end
     if mtype(v) ~= 'integer' then error(sformat('unreal.call: %s takes an integer or an enum name', name), 0) end
     local size = prop.inner and prop.inner.elem_size or prop.elem_size
@@ -244,10 +256,14 @@ local function block_of(fn, args)
       local known = false
       for _, p in ipairs(inputs) do known = known or p.name == key end
       if not known then
-        local names = {}
-        for i, p in ipairs(inputs) do names[i] = sformat('%s (%s)', p.name, p.type) end
-        error(sformat('unreal.call: %s takes no parameter %s; its inputs in order: %s (give them by position, {a, b}, '
-                      .. 'where a name differs)', ue.info(fn).name, key, #names > 0 and tconcat(names, ', ') or 'none'), 3)
+        local names, plain = {}, {}
+        for i, p in ipairs(inputs) do
+          names[i] = sformat('%s (%s)', p.name, p.type)
+          plain[i] = p.name
+        end
+        error(sformat('unreal.call: %s takes no parameter %s%s; its inputs in order: %s (give them by position, {a, b}, '
+                      .. 'where a name differs)', ue.info(fn).name, key, check.hint(key, plain),
+                      #names > 0 and tconcat(names, ', ') or 'none'), 3)
       end
     elseif mtype(key) ~= 'integer' or key < 1 or key > #inputs then
       error(sformat('unreal.call: %s takes %d inputs', ue.info(fn).name, #inputs), 3)

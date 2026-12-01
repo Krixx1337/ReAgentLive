@@ -4,7 +4,7 @@
 --   class, outer}; first: stop at max rows (more is then nil); accept(ref,
 --   info): keep only the objects it returns true for, before max;
 -- unreal.each{class, fields, outer, live, max, where}: one row per object
---   with the chosen fields' values;
+--   with the chosen fields' values (also takes get's elements, nonzero);
 -- unreal.follow(x, {class, name, owner, getter, index, array}): follow an
 --   object/weak/array field on x (preferring pure getter when engine calls
 --   are on) and return ref, how (or nil, how);
@@ -12,7 +12,17 @@
 --   flags and KismetSystemLibrary.IsValid when calls are on), false when
 --   gone or pending kill, nil when unknown; returns alive, why;
 -- unreal.world(): the current game world, GameEngine's GameViewport's World
---   (a streamed level is a second live World), then {engine, viewport, how}.
+--   (a streamed level is a second live World), then {engine, viewport, how};
+-- unreal.player_controller(): the first local player's controller (World,
+--   OwningGameInstance, LocalPlayers[0]): ref, how or nil, how (the step
+--   that failed), as the three below; unreal.pawn(): the controller's Pawn;
+--   unreal.game_state(): the world's GameState;
+--   unreal.game_mode(): the world's AuthorityGameMode (none on a client);
+-- unreal.statics(name): a caller for a class's static functions,
+--   S.Fn{args} on its default object (call_pure when Fn is pure or const,
+--   else call, lua_write); nil, how when no class has that name.
+-- Every unreal.* call refuses an unknown option key and a missing unreal
+-- name, naming the closest (check.lua).
 -- The walks run the table in batches of ue.objects and yield when the
 -- tick's budget runs low, so a whole-table walk spans ticks (and waits out
 -- a loading screen); a chunk calling them is no longer on one tick. An
@@ -24,11 +34,14 @@ local U = unreal or {}
 unreal = U
 local P = U._ or {}
 U._ = P
+local check = check
+check.namespace(U, 'unreal')
 
 local ue, rl = ue, rl
 local type, ipairs, pcall, error, tostring, tonumber = type, ipairs, pcall, error, tostring, tonumber
 local mtype = math.type
-local slower, sfind, smatch = string.lower, string.find, string.match
+local slower, sfind, smatch, sformat = string.lower, string.find, string.match, string.format
+local setmetatable, tconcat = setmetatable, table.concat
 
 local Batch = 1024
 -- With a name test the batch is smaller: a name the cache lacks costs a
@@ -134,6 +147,9 @@ local function walk(args)
   if not name and not cls and outer == nil then error('unreal.find: give name, class or outer', 3) end
   if accept ~= nil and type(accept) ~= 'function' then error('unreal.find: accept is a function(ref, info)', 3) end
   local test = name_test(name, exact)
+  -- near (internal, exact walks): collects up to 3 names equal to name in another case.
+  local near = exact and args.near
+  local near_want = near and slower(name)
   local batch = test and NamedBatch or Batch
   local rows, classes, bases, raws, state, cached = {}, {}, {}, {}, {}, 0
   P.enter(P.Margin)
@@ -158,6 +174,10 @@ local function walk(args)
           bases[n], raws[n], cached, paid = b, raw or false, cached + 1, paid + 1
         end
         ok = b and test(b, raws[n], nb[i])
+        if not ok and near and b and #b == #name and #near < 3 and nb[i] == 0 and slower(b) == near_want
+           and b ~= near[1] and b ~= near[2] then
+          near[#near + 1] = b
+        end
       end
       if ok and live then ok = (fl[i] & TemplateFlags) == 0 end
       if ok and cls then
@@ -190,9 +210,10 @@ local function walk(args)
   return rows, false, state.note
 end
 
+local FindOptions = {'name', 'class', 'outer', 'exact', 'live', 'max', 'first', 'accept'}
 function U.find(args)
   if type(args) == 'string' then args = {name = args} end
-  return walk(args or {})
+  return walk(check.options(args, FindOptions, 'unreal.find') or {})
 end
 
 -- The name-to-ref cache: what was asked (a kind and the name) to its ref,
@@ -203,8 +224,9 @@ local NameRefs = 256
 P.name_refs = P.name_refs or {n = 0, refs = {}}
 
 -- The first object named text (exact) that accept(ref, info) takes, or nil;
--- kind names the lookup in the cache.
-function P.by_name(text, kind, accept)
+-- kind names the lookup in the cache. near: a list a miss fills with the
+-- names that differ from text only in case (for check.hint).
+function P.by_name(text, kind, accept, near)
   local cache = P.name_refs
   local key = kind .. '|' .. text
   local hit = cache.refs[key]
@@ -213,7 +235,7 @@ function P.by_name(text, kind, accept)
     if ok and (not accept or accept(hit, info)) then return hit end
     cache.refs[key] = nil
   end
-  local row = walk{name = text, exact = true, max = 1, accept = accept}[1]
+  local row = walk{name = text, exact = true, max = 1, accept = accept, near = near}[1]
   if not row then return nil end
   if cache.n >= NameRefs then cache.refs, cache.n = {}, 0 end
   cache.refs[key], cache.n = row.ref, cache.n + 1
@@ -224,8 +246,9 @@ end
 -- (default 200), where = function(row) ... end}: rows {ref, name, <path> =
 -- value}; a path that fails gives {error = message} in its place. More and
 -- a note as find returns them.
+local EachOptions = {'class', 'fields', 'outer', 'live', 'max', 'where', 'elements', 'nonzero'}
 function U.each(args)
-  args = args or {}
+  args = check.options(args, EachOptions, 'unreal.each') or {}
   if not args.class then error('unreal.each: give class', 2) end
   local live = args.live
   if live == nil then live = true end
@@ -269,8 +292,10 @@ end
 
 -- Follow an object/weak/array field on x (by name, else unique type match on
 -- owner), preferring pure getter when engine calls are on.
+local FollowOptions = {'class', 'name', 'owner', 'getter', 'index', 'array'}
 function U.follow(x, opts)
   if type(opts) ~= 'table' then error('unreal.follow: give {class, name, owner, getter, index, array}', 2) end
+  check.options(opts, FollowOptions, 'unreal.follow')
   local r, how
   local p, why = U.field(x, {class = opts.class, name = opts.name, owner = opts.owner, array = opts.array})
   if p then
@@ -353,4 +378,88 @@ function U.world()
     error('unreal.world: no current world (' .. (how.world or how.viewport) .. '); between levels the viewport has none', 2)
   end
   return world, {engine = engine, viewport = viewport, how = how}
+end
+
+-- The object at the end of a chain of object fields from the current world,
+-- each step a U.follow (by name, else the unique field of that class on
+-- owner): ref, how (each step's), or nil, how.
+local function from_world(steps)
+  local ok, x = pcall(U.world)
+  if not ok then return nil, short_err(x) end
+  local hows = {}
+  for _, step in ipairs(steps) do
+    local fine, r, how = pcall(U.follow, x, step)
+    if not fine then
+      hows[#hows + 1] = step.name .. ': ' .. short_err(r)
+      return nil, tconcat(hows, '; ')
+    end
+    hows[#hows + 1] = step.name .. ': ' .. tostring(how)
+    if not r then return nil, tconcat(hows, '; ') end
+    x = r
+  end
+  return x, tconcat(hows, '; ')
+end
+
+local ToController = {
+  {class = 'GameInstance', name = 'OwningGameInstance', owner = 'World', array = false},
+  {class = 'LocalPlayer', name = 'LocalPlayers', owner = 'GameInstance', array = true, index = 0},
+  {class = 'PlayerController', name = 'PlayerController', owner = 'Player', array = false},
+}
+function U.player_controller()
+  return from_world(ToController)
+end
+
+local ToPawn = {ToController[1], ToController[2], ToController[3],
+                {class = 'Pawn', name = 'Pawn', owner = 'Controller', array = false}}
+function U.pawn()
+  return from_world(ToPawn)
+end
+
+local ToGameState = {{class = 'GameStateBase', name = 'GameState', owner = 'World', array = false}}
+function U.game_state()
+  return from_world(ToGameState)
+end
+
+local ToGameMode = {{class = 'GameModeBase', name = 'AuthorityGameMode', owner = 'World', array = false}}
+function U.game_mode()
+  local r, how = from_world(ToGameMode)
+  if not r then how = how .. ' (a client has none: the server runs the game mode)' end
+  return r, how
+end
+
+-- A caller for a class's static functions: S.Fn(args) (or S:Fn(args))
+-- runs Fn on the class's default object, through call_pure when Fn is a
+-- native pure or const function, else through call (lua_write). The class
+-- and each function resolve on use.
+local Pure, Const, Native = 0x10000000, 0x40000000, 0x400
+function U.statics(name)
+  local cls, near
+  if type(name) == 'string' and not sfind(name, '^ue:') then
+    near = {}
+    cls = P.by_name(name, 'struct', function(r) return P.is_struct(r) end, near)
+    if not cls then return nil, 'no class named ' .. name .. P.name_hint(name, near) end
+  else
+    local ok, r = pcall(U.ref, name)
+    if not ok then return nil, short_err(r) end
+    cls = r
+  end
+  local info = ue.info(cls)
+  if (info.class_cast & 0x20) == 0 then return nil, info.name .. ' is no class (an instance of ' .. info.class_name .. ')' end
+  local S = {}
+  return setmetatable(S, {__index = function(_, fn)
+    if type(fn) ~= 'string' then return nil end
+    local names, found = {}, nil
+    for _, f in ipairs(U.functions(cls)) do
+      if f.name == fn then found = f break end
+      names[#names + 1] = f.name
+    end
+    if not found then error(sformat('unreal.statics: %s has no function %s%s', info.name, fn, check.hint(fn, names)), 2) end
+    local f, flags = found.fn, found.flags
+    local pure = (flags & Native) ~= 0 and (flags & (Pure | Const)) ~= 0
+    return function(a, b)
+      if a == S then a = b end
+      if pure then return U.call_pure(cls, f, a) end
+      return U.call(cls, f, a)
+    end
+  end}), 'class ' .. info.name
 end
