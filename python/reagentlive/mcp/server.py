@@ -103,13 +103,14 @@ EXPORT_TEXT = {
 
 MOD_START_TEXT = ('Starts a tick mod: Lua (chunk and/or file) defining on_tick(), and optionally on_start() and '
                   'on_stop(), in its own session through the writing path (it may write: announce it as for '
-                  'lua_write). on_tick() runs once a game tick while the tick has room, else the tick is skipped; an '
-                  'error or a deadline overrun is a strike and restarts it (on_start() again), a stale_ref or a stall '
-                  'restarts it free, 3 strikes turn it off. At most 2 run at once. Answers after the first lap (about 1 s): its '
-                  'row, or the error that stopped it. Mods live in this server and end with it.')
-MOD_STOP_TEXT = ("Stops a tick mod: cancels its loop, runs on_stop() with a full deadline and closes its session; "
-                 'an off mod is only forgotten.')
-MOD_LIST_TEXT = ('The tick mods: state (running or off), ticks run and skipped (counted per finished lap, about a '
+                  'lua_write). on_tick() runs once a game tick while the tick has room (and gives way to waiting calls '
+                  'when it costs more than its share), at most 2 ms a tick; an error or a deadline overrun is a strike '
+                  'and restarts it (on_stop(), then its text and on_start() again), a stale_ref or a stall restarts it '
+                  'free, 3 strikes turn it off. At most 2 run at once. Answers after the first lap (about 1 s): its '
+                  'row, or the error that stopped it. Mods live in this server and end with it or its connection.')
+MOD_STOP_TEXT = ("Stops a tick mod: cancels its loop, runs on_stop() with a full deadline and closes its session "
+                 '(it finishes even if this request is cancelled); an off mod is only forgotten.')
+MOD_LIST_TEXT = ('The tick mods: state (running, stopping or off), ticks run and skipped (counted per finished lap, about a '
                  'minute), strikes, restarts, last error, uptime.')
 
 STATUS_TEXT = ('The live agent: build, generation, tick counter and rate, the last tick\'s kind and age, the '
