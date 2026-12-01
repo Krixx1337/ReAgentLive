@@ -417,6 +417,21 @@ class SetupTest(unittest.TestCase):
         os.remove(os.path.join(self.folder, 'reagentlive_loader.py'))
         self.assertEqual(check(self.folder, self.package)['state'], 'missing')
 
+    def test_an_older_stub_is_told_from_an_edited_one(self):
+        self.assertIn(ida_setup.body_digest(ida_setup.STUB), ida_setup.SHIPPED)   # add each new stub's digest
+        with open(ida_setup.STUB, 'rb') as handle:
+            text = handle.read().replace(b'\r\n', b'\n')
+        path = os.path.join(self.folder, 'reagentlive_loader.py')
+        with open(path, 'wb') as handle:
+            handle.write(text + b'# mine\n')
+        report = ida_setup.check(self.folder, self.package)
+        self.assertEqual((report['state'], report['installed'][0]['edited']), ('stale', True))
+        self.assertTrue(any('edited by hand' in why for why in report['why']))
+        with mock.patch.object(ida_setup, 'SHIPPED', ida_setup.SHIPPED | {ida_setup.body_digest(path)}):
+            report = ida_setup.check(self.folder, self.package)
+        self.assertEqual(report['installed'][0]['edited'], False)
+        self.assertFalse(any('edited' in why for why in report['why']))
+
     def test_install_writes_the_stub_and_removes_the_old_loader(self):
         self.write('reagentlive_ida.py', '"""ReAgentLive' + chr(39) + 's IDA side, one file' + chr(10))
         site = os.path.join(self.folder, 'site-packages')

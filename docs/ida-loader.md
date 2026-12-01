@@ -21,9 +21,11 @@ static-tool reference.
   Python.
 - **Is it set up?** `ida/ida_setup.py` without `--install` only reads: it
   prints where IDA's Python imports the package from, the loaders found,
-  `why` and `state`: `current`, `stale` (an old or edited loader, or the
+  `why` and `state`: `current`, `stale` (an older or edited loader, or the
   package from another folder) or `missing`; the exit code is 0, 1 or 2 to
-  match.
+  match. A stub that is not current says `edited`: true when it matches no
+  stub version ReAgentLive shipped (`SHIPPED` in the script), so `--install`
+  would overwrite someone's edits.
 - **Nothing to copy after an update:** IDA runs the package where it was
   set up from. A running IDA session keeps what it imported: `rl.reload()`
   loads it again, or restart IDA. Code older than a save refuses it at the

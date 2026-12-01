@@ -226,7 +226,10 @@ IDA's Python selected:
 python -I C:\reagentlive\ida\ida_setup.py --install
 ```
 
-It passes when `state` is `current`. On *"no IDA Python found"*, ask for IDA's
+It passes when `state` is `current`; it writes only ReAgentLive's path file and
+loader stub. Rerun it whenever a check says `stale` or `missing`, without asking,
+unless a `why` says the stub was edited by hand (`--install` would overwrite the
+edits). On *"no IDA Python found"*, ask for IDA's
 `python.exe` and pass `--python <exe>`. On *"landed in"* (Microsoft Store
 Python before IDA created its user folder), ask the user to start IDA once and
 rerun. For a release-bundle workspace (which writes `reagentlive.json`), bind

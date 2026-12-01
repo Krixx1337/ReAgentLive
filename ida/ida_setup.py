@@ -9,10 +9,12 @@ site-packages (default Python: the one IDA's registry key Python3TargetDLL names
 the repo's code: nothing to copy after an update.
 
 Prints one JSON object: `package` (the folder IDA's Python imports reagentlive_ida from, or null),
-`installed` (one row per ReAgentLive file in the loaders folder: `path`, `current`), `why` (what is
-wrong) and `state`: current, stale (an old or edited loader file, or the package from elsewhere) or
-missing (no stub, or no package). Exit code 0, 1 or 2 to match. --install writes the path file and the
-stub, removes other ReAgentLive files from the loaders folder (the one-file loader of old), then checks.
+`installed` (one row per ReAgentLive file in the loaders folder: `path`, `current`, and for a stub that
+is not current `edited`: true when it matches no stub ReAgentLive shipped), `why` (what is wrong; "edited
+by hand" only for such a stub) and `state`: current, stale (an older or edited loader file, or the package
+from elsewhere) or missing (no stub, or no package). Exit code 0, 1 or 2 to match. --install writes the
+path file and the stub, removes other ReAgentLive files from the loaders folder (the one-file loader of
+old), then checks: it overwrites an edited stub too.
 """
 import argparse
 import hashlib
@@ -27,12 +29,23 @@ STUB = os.path.join(REPO_IDA, 'reagentlive_loader.py')
 STUB_NAME = 'reagentlive_loader.py'
 PTH_NAME = 'reagentlive_ida.pth'
 MARKER = b'"""ReAgentLive\'s IDA'  # The first docstring line of the stub and of the one-file loader of old.
+# SHA-256 of every stub version shipped, CRLF read as LF (body_digest); a test keeps the current one in.
+SHIPPED = frozenset({
+    'ed6b78e1388a8eafe9fdaa4d426713b1756089ecbe479cafc19e17ae0659a93c',
+    '362a59e3e78cc1abe37dbab2a573e1e6f13b5d0f8e99e5b60be0c1a062a22cfe',
+})
 
 
 def digest(path):
     """A file's SHA-256, hex."""
     with open(path, 'rb') as handle:
         return hashlib.sha256(handle.read()).hexdigest()
+
+
+def body_digest(path):
+    """A text file's SHA-256 with CRLF read as LF (a checkout may convert line endings), hex."""
+    with open(path, 'rb') as handle:
+        return hashlib.sha256(handle.read().replace(b'\r\n', b'\n')).hexdigest()
 
 
 def default_loaders():
@@ -91,11 +104,23 @@ def check(loaders, package, repo=REPO_IDA):
             with open(path, 'rb') as handle:
                 if handle.read(len(MARKER)) != MARKER:
                     continue
-            installed.append({'path': path, 'current': name == STUB_NAME and digest(path) == wanted})
+            row = {'path': path, 'current': name == STUB_NAME and digest(path) == wanted}
+            if name == STUB_NAME and not row['current']:
+                row['edited'] = body_digest(path) not in SHIPPED
+            installed.append(row)
     why = []
     if not any(row['current'] for row in installed):
         why.append(f'no current {STUB_NAME} in the loaders folder')
-    why += [f"{row['path']}: an old or edited ReAgentLive loader" for row in installed if not row['current']]
+    for row in installed:
+        if row['current']:
+            continue
+        if 'edited' not in row:
+            why.append(f"{row['path']}: the one-file ReAgentLive loader of old (--install removes it)")
+        elif row['edited']:
+            why.append(f"{row['path']}: a ReAgentLive stub edited by hand (matches no shipped version; "
+                       '--install overwrites it)')
+        else:
+            why.append(f"{row['path']}: an older ReAgentLive stub")
     if package is None:
         why.append("IDA's Python does not import reagentlive_ida")
     elif os.path.normcase(os.path.abspath(package)) != os.path.normcase(os.path.join(repo, 'reagentlive_ida')):
