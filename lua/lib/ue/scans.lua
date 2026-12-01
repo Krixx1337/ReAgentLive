@@ -951,10 +951,16 @@ function U.engine_version(image)
   tsort(branches, function(a, b) return #a < #b or (#a == #b and a < b) end)
   local known, best, count = {}, nil, 0
   for _, b in ipairs(branches) do known[b] = true end
-  local tried = {}
+  -- The major.minor pairs to look for: each branch's (when it names one), then each full literal's.
+  local wanted = {}
   for _, b in ipairs(branches) do
     local major, minor = smatch(b, '^%+%+[^+]+%+%D-(%d+)%.(%d+)')
-    major, minor = tonumber(major), tonumber(minor)
+    if major then wanted[#wanted + 1] = {tonumber(major), tonumber(minor)} end
+  end
+  for _, f in ipairs(fulls) do wanted[#wanted + 1] = {f.major, f.minor} end
+  local tried = {}
+  for _, mm in ipairs(wanted) do
+    local major, minor = mm[1], mm[2]
     local key = major and minor and major < 0x10000 and minor < 0x10000 and (major << 16 | minor)
     if key and not tried[key] then
       tried[key] = true
