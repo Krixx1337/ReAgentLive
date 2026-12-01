@@ -14,9 +14,10 @@
   objects. `shape.fields`, `shape.nonzero`, `shape.elements`,
   `shape.limit` and `shape.where` cut a value inside the chunk
   (`lua/lib/shape.lua`).
-- Addresses go under keys named `a`, `addr`, `address`, `ptr`, `pointer`,
-  `base`, `vtable` or `vt`, or ending in `_addr`, `_address`, `_ptr`,
-  `_pointer` or `_vtable`: they print as hex; elsewhere they are decimals.
+- Addresses and RVAs go under keys named `a`, `addr`, `address`, `ptr`,
+  `pointer`, `base`, `vtable`, `vt` or `rva`, or ending in `_addr`,
+  `_address`, `_ptr`, `_pointer`, `_vtable`, `_rva` or `_base` (`pe_rva`):
+  they print as hex; elsewhere they are decimals.
 
 - To hand a ref to another tool, return it, or put `tostring(ref)` in a
   string: both print `ue:Class@0x...#index`, which every tool takes.

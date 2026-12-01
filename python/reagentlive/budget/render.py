@@ -18,9 +18,9 @@ U64 = (1 << 64) - 1
 DEFAULT_BIN_CAP = 256
 DEFAULT_TICK_BUDGET_US = 4000
 
-# An integer is an address when its key names one .
-ADDRESS_KEYS = frozenset({'a', 'addr', 'address', 'ptr', 'pointer', 'base', 'vtable', 'vt'})
-ADDRESS_SUFFIXES = ('_addr', '_address', '_ptr', '_pointer', '_vtable')
+# An integer is an address (or an RVA) when its key names one: it prints as hex text.
+ADDRESS_KEYS = frozenset({'a', 'addr', 'address', 'ptr', 'pointer', 'base', 'vtable', 'vt', 'rva'})
+ADDRESS_SUFFIXES = ('_addr', '_address', '_ptr', '_pointer', '_vtable', '_rva', '_base')
 
 
 @dataclass(frozen=True)

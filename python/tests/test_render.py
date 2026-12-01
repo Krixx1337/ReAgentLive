@@ -26,6 +26,12 @@ def test_address_keys():
                               'object_ptr': '0xff', 'vtable_addr': '0x10', 'vtables': ['0x1', '0xfffffffffffffffe']}
 
 
+def test_rva_and_base_keys_print_as_hex():
+    value = wire({'rva': 0x190ca50, 'pe_rva': 26266192, 'module_base': 0x140000000, 'rvas': [16], 'size': 16})
+    assert display(value) == {'module_base': '0x140000000', 'pe_rva': '0x190ca50', 'rva': '0x190ca50',
+                              'rvas': ['0x10'], 'size': 16}
+
+
 def test_address_flag_stops_at_a_nested_map():
     assert display(wire({'addr': {'x': 1, 'ptr': 2}})) == {'addr': {'ptr': '0x2', 'x': 1}}
 
