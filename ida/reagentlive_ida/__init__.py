@@ -41,7 +41,8 @@ folder. Then `import reagentlive_ida as rl` in IDA, and:
   into `names_file`, then v2 `labels-sign` on it.
 - `import_layouts(path)`: local types from an `export-layout` file, a packed
   struct per class or struct and an enum per enum; an SDK dump's globals row of
-  this build names GObjects, GNames, GWorld and GEngine.
+  this build names GObjects, GNames, GWorld, GEngine and ProcessEvent; its
+  function rows are skipped (counted).
 - `apply_this(path)`: type the first argument `Class *this` on functions a
   labels file names `Class::Method` or `Class_Method`.
 - `name(target, 'Class::Method')`: name a function you found as yours and type its `this`.

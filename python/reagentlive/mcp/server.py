@@ -105,9 +105,11 @@ EXPORT_TEXT = {
     'export_layout': ('Exports Unreal classes, structs, their own reflected fields (sorted by offset) and enums '
                       'into a layout JSONL file for IDA (import_layouts); closure follows super chains and '
                       'referenced types N steps (capped at 1024 types). Writes only the local file, never the target.'),
-    'sdk_dump': ('Walks every loaded Unreal class, script struct and enum (own fields, enum values) into this '
+    'sdk_dump': ('Walks every loaded Unreal class, script struct and enum (own fields, each class\'s own functions '
+                 'with their parameters, enum values) into this '
                  "build's SDK file (<home>/sdk/<exe>-<timestamp>-<size>.jsonl, the layout rows plus path), merged "
-                 'with the rows already there, plus one globals row (GObjects, GNames, GWorld, GEngine as RVAs, and EngineVersion); '
+                 'with the rows already there, plus one globals row (GObjects, GNames, GWorld, GEngine, ProcessEvent as '
+                 'RVAs, and EngineVersion); '
                  'needs a game-thread tick. Returns the file, counts, unreadable owners and the globals. Writes '
                  'only the local file, never the target.'),
 }
@@ -253,6 +255,8 @@ def export_schemas() -> dict:
             'type': 'object', 'additionalProperties': False,
             'properties': {'timeout': {'type': 'number', 'exclusiveMinimum': 0,
                                        'description': 'Seconds per page of the walk (default 120).'},
+                           'functions': {'type': 'boolean',
+                                         'description': "Each class's own functions and parameters (default true)."},
                            'max_chars': {'type': 'integer', 'minimum': 0}},
         }),
     }
@@ -441,7 +445,8 @@ def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', p
                 arguments['file'], arguments['types'], closure=arguments.get('closure'),
                 timeout=arguments.get('timeout'), max_chars=arguments.get('max_chars')))
         if name_ == 'sdk_dump':
-            return result(await tools.sdk_dump(timeout=arguments.get('timeout'), max_chars=arguments.get('max_chars')))
+            return result(await tools.sdk_dump(timeout=arguments.get('timeout'), functions=arguments.get('functions'),
+                                               max_chars=arguments.get('max_chars')))
         if name_ == 'describe':
             return result(await tools.describe(arguments.get('filter'), examples=arguments.get('examples', False),
                                                session=arguments.get('session'),

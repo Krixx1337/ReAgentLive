@@ -781,18 +781,49 @@ function P.layout_field(p)
   return f
 end
 
--- P.sdk_page(after, max): one page of the SDK dump (python export.dump_sdk):
--- every class, script struct and enum object in table order from slot
--- after, until max rows (an owner, each of its fields, an enum) are in,
+-- P.sdk_page(after, max, functions): one page of the SDK dump (python
+-- export.dump_sdk): every class, script struct and enum object in table
+-- order from slot after, until max rows (an owner, each of its fields, an
+-- enum; with functions, each function and each of its parameters) are in,
 -- whole owners only. Returns {types = {{path, name, package, kind, super?,
--- size, flags, fields}}, enums = {{path, name, package, flags, entries}},
--- unreadable = {paths}, after (the next slot; nil at the end)}. An owner
--- whose slot holds another object after a yield is left out, as
--- field_find leaves it.
-function P.sdk_page(after, max)
+-- size, flags, fields, functions?, functions_unreadable?}}, enums = {{path,
+-- name, package, flags, entries}}, unreadable = {paths}, after (the next
+-- slot; nil at the end)}. With functions, a class's own functions (ue.funcs;
+-- script structs have none): {name, flags, parms_size, return_offset (nil
+-- when none), exec ({rva, module?} or {addr} when in no module; nil when
+-- null), params (P.layout_field each)}; a class whose functions do not read
+-- keeps its fields and says functions_unreadable. An owner whose slot holds
+-- another object after a yield is left out, as field_find leaves it.
+local NoReturn = 0xFFFF   -- UFunction::ReturnValueOffset when it returns nothing
+-- Where an address is: {rva, module?} in mods (the first the process image), {addr} in none.
+local function placed_in(mods, addr)
+  for k, m in ipairs(mods) do
+    if addr >= m.base and addr - m.base < m.size then
+      return {rva = addr - m.base, module = k > 1 and m.name or nil}
+    end
+  end
+  return {addr = addr}
+end
+local function function_rows(r, mods)
+  local rows, count = {}, 0
+  for _, f in ipairs(ue.funcs(r)) do
+    local p = ue.params(f.fn)
+    local params = {}
+    for k = 1, #p.params do params[k] = P.layout_field(p.params[k]) end
+    rows[#rows + 1] = {name = f.name, flags = f.flags, parms_size = p.parms_size,
+                       return_offset = p.return_offset ~= NoReturn and p.return_offset or nil,
+                       exec = p.exec_addr ~= 0 and placed_in(mods, p.exec_addr) or nil, params = params}
+    count = count + 1 + #params
+    P.breathe()
+  end
+  return rows, count
+end
+function P.sdk_page(after, max, functions)
   after, max = after or 0, max or 4000
   if mtype(after) ~= 'integer' or after < 0 then error('sdk_page: after is the slot a page gave', 2) end
   if mtype(max) ~= 'integer' or max < 1 then error('sdk_page: max is a whole number of at least 1', 2) end
+  if functions ~= nil and type(functions) ~= 'boolean' then error('sdk_page: functions is true or false', 2) end
+  local mods = functions and mem.modules()
   local classes, scripts, enums_of, state = {}, {}, {}, {}
   local types, enums, unreadable, rows = {}, {}, {}, 0
   -- The object's path (P.path's) and its package (the outermost outer's name).
@@ -849,10 +880,17 @@ function P.sdk_page(after, max)
                 if (k & 31) == 0 then P.breathe() end
               end
             end)
+            local funcs, lost, more
+            if okf and functions and kind == 'class' then
+              local okc
+              okc, funcs, more = pcall(function_rows, r, mods)
+              if not okc then funcs, lost, more = nil, true, 0 end
+            end
             if okf then
               types[#types + 1] = {path = path, name = info.name, package = package, kind = kind, super = super,
-                                   size = size or 0, flags = info.flags, fields = fields}
-              rows = rows + 1 + #props
+                                   size = size or 0, flags = info.flags, fields = fields, functions = funcs,
+                                   functions_unreadable = lost}
+              rows = rows + 1 + #props + (more or 0)
             else
               unreadable[#unreadable + 1] = path
             end
@@ -1000,7 +1038,7 @@ function U.engine_version(image)
           how = how .. ': no static names the branch'}
 end
 
--- P.sdk_globals([image]): the four engine globals external tools ask for,
+-- P.sdk_globals([image]): the engine globals external tools ask for,
 -- as offsets (rva) in the module holding them (python export.dump_sdk writes
 -- them as the SDK's globals row). Each is {status, what, how} plus, when
 -- found, rva (and module when not the process image):
@@ -1012,10 +1050,83 @@ end
 -- found, several are ambiguous (count, the first few as candidates, more
 -- when a search stopped at its cap), none not_found; never a guess.
 -- EngineVersion is unreal.engine_version(image)'s answer (status
--- unavailable with its error when it failed).
+-- unavailable with its error when it failed). ProcessEvent is
+-- Default__Object's vtable entry at ue.layout()'s process_event_slot (slot,
+-- check: the call group's verdict on that slot), found only when it lies in
+-- an executable section of a module; vtables counts the distinct vtables of
+-- every class default object, agree those holding the same entry there,
+-- others the entries the rest hold (overrides, as AActor's), most first,
+-- the first 8 (others_more: how many more).
 -- image ({name, base, size}) is the module searched: the process image by
 -- default; tests pass a stand-in (mem.search skips the agent's own image).
 local GlobalHits = 8   -- hits a section's search keeps; candidates shown
+local DefaultObject = 0x10   -- RF_ClassDefaultObject
+local function ptr_at(a)
+  local ok, p = pcall(mem.ptr, a)
+  return ok and p or nil
+end
+-- ProcessEvent: {status, rva?, module?, slot, check, vtables?, agree?, others?, others_more?, what, how}.
+local function process_event(layout, mods, image, holder)
+  local what = 'UObject::ProcessEvent (a UObject vtable entry)'
+  local slot = layout.reflection and layout.reflection.process_event_slot
+  local check = layout.groups and layout.groups.call
+  if mtype(slot) ~= 'integer' then
+    return {status = 'unavailable', what = what, how = 'ue.layout() gives no process_event_slot'}
+  end
+  local how = sformat("Default__Object's vtable entry at ue.layout().reflection.process_event_slot (0x%x)", slot)
+  local ok, cdo = pcall(U.ref, 'Default__Object')
+  local vt = ok and cdo and ptr_at(ue.info(cdo).address)
+  local entry = vt and ptr_at(vt + slot * 8)
+  if not entry then
+    return {status = 'unavailable', slot = slot, check = check, what = what,
+            how = how .. (ok and cdo and ': its vtable or that entry is unreadable' or ': no Default__Object')}
+  end
+  local m = holder(entry)
+  if not m then return {status = 'outside', addr = entry, slot = slot, check = check, what = what, how = how .. '; in no loaded module'} end
+  local code = false
+  for _, s in ipairs(mem.sections(m.base).sections) do
+    if s.executable and entry >= s.addr and entry - s.addr < s.size then code = true end
+  end
+  if not code then
+    return {status = 'unavailable', addr = entry, slot = slot, check = check, what = what,
+            how = how .. ': the entry is in no executable section of ' .. m.name}
+  end
+  local out = {status = 'found', rva = entry - m.base, slot = slot, check = check, what = what, how = how}
+  if m.base ~= image.base then out.module = m.name end
+  -- Every class default object's vtable, once each: how many hold the same entry at that slot.
+  local seen, others, vtables, agree = {}, {}, 0, 0
+  local first, count = 0, ue.count()
+  while first < count do
+    local idx, _, _, _, fl, at = ue.objects(first, Batch)
+    for i = 1, #idx do
+      if (fl[i] & DefaultObject) ~= 0 then
+        local v = ptr_at(at[i])
+        if v and not seen[v] and holder(v) then
+          seen[v] = true
+          local e = ptr_at(v + slot * 8)
+          if e then
+            vtables = vtables + 1
+            if e == entry then agree = agree + 1 else others[e] = (others[e] or 0) + 1 end
+          end
+        end
+      end
+      if (i & 255) == 0 then P.breathe() end
+    end
+    first = first + Batch
+    P.breathe()
+  end
+  local list = {}
+  for e, n in pairs(others) do list[#list + 1] = {e, n} end
+  tsort(list, function(a, b) return a[2] > b[2] or (a[2] == b[2] and a[1] < b[1]) end)
+  out.vtables, out.agree, out.others = vtables, agree, {}
+  for k = 1, mmin(#list, GlobalHits) do
+    local o = placed_in(mods, list[k][1])
+    o.vtables = list[k][2]
+    out.others[k] = o
+  end
+  out.others_more = #list > GlobalHits and #list - GlobalHits or nil
+  return out
+end
 function P.sdk_globals(image)
   P.enter(P.Margin)
   P.wait_game()
@@ -1045,6 +1156,7 @@ function P.sdk_globals(image)
     GNames = placed(layout.pool_addr, 'FNamePool',
                     'ue.layout().pool_addr (' .. tostring(layout.pool_source) .. ')'),
   }
+  out.ProcessEvent = process_event(layout, mods, image, holder)
   local ok, world, extra = pcall(U.world)
   local engine = ok and extra.engine or P.engine_ref
   if engine and not pcall(ue.info, engine) then engine = nil end

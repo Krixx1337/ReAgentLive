@@ -1,6 +1,7 @@
 """Tests for the SDK dump (export.dump_sdk, the sdk_dump tool and sdk-dump verb): its rows against
 export_layout's, the per-build file, the merge on a re-run, one file per state, the atomic publish, the
-missing game-thread tick, the globals row, and the IDA layout reader opening the file."""
+missing game-thread tick, the globals row, function rows and their merge, and the IDA layout reader opening
+the file."""
 import asyncio
 import json
 import os
@@ -78,13 +79,17 @@ def _globals(world=0x5a0008):
             'GNames': {'status': 'found', 'rva': 0x5c0000, 'what': 'FNamePool', 'how': 'pool'},
             'GWorld': {'status': 'found', 'rva': world, 'what': 'UWorld*', 'how': 'search'},
             'GEngine': {'status': 'found', 'rva': 0x5a0010, 'what': 'UEngine*', 'how': 'search'},
+            'ProcessEvent': {'status': 'found', 'rva': 0x1430e70, 'slot': 0x4c, 'check': True, 'vtables': 3550,
+                             'agree': 3415, 'others': [{'rva': 0x2a1c0, 'vtables': 135}], 'what': 'pe',
+                             'how': 'vtable'},
             'EngineVersion': {'status': 'found', 'version': '5.3.2-29314046+++UE5+Release-5.3', 'major': 5,
                               'minor': 3, 'patch': 2, 'changelist': 29314046, 'licensee': False,
                               'branch': '++UE5+Release-5.3', 'rva': 0x5a2000, 'count': 2, 'how': 'branch'}}
 
 
 def _serve(fake, types, enums, *, per_page=2, unreadable=(), reverse=False, found_globals=None):
-    """The fake agent answers the dump: the build key, a tick, pages of per_page owners, then the globals."""
+    """The fake agent answers the dump: the build key, a tick, pages of per_page owners, then the globals. A
+    page asked for no functions gives none (types without a functions key never had any walked)."""
     owners = [('type', t) for t in types] + [('enum', e) for e in enums]
     if reverse:
         owners.reverse()
@@ -97,10 +102,12 @@ def _serve(fake, types, enums, *, per_page=2, unreadable=(), reverse=False, foun
         return 1000
 
     async def page(request, conn):
-        after, max_rows = request.args
+        after, max_rows, functions = request.args
         pages.append((after, max_rows))
         chunk = owners[after:after + per_page]
-        out = {'types': [o for k, o in chunk if k == 'type'], 'enums': [o for k, o in chunk if k == 'enum'],
+        listed = [o if functions else {k: v for k, v in o.items() if not k.startswith('functions')}
+                  for k_, o in chunk if k_ == 'type']
+        out = {'types': listed, 'enums': [o for k, o in chunk if k == 'enum'],
                'unreadable': list(unreadable) if after == 0 else []}
         if after + per_page < len(owners):
             out['after'] = after + per_page
@@ -159,12 +166,17 @@ def test_the_dump_is_export_layouts_rows_plus_path_in_the_builds_file(fake, home
                        'GNames': {'status': 'found', 'rva': '0x5c0000', 'what': 'FNamePool', 'how': 'pool'},
                        'GWorld': {'status': 'found', 'rva': '0x5a0008', 'what': 'UWorld*', 'how': 'search'},
                        'GEngine': {'status': 'found', 'rva': '0x5a0010', 'what': 'UEngine*', 'how': 'search'},
+                       'ProcessEvent': {'status': 'found', 'rva': '0x1430e70', 'slot': 0x4c, 'check': True,
+                                        'vtables': 3550, 'agree': 3415,
+                                        'others': [{'rva': '0x2a1c0', 'vtables': 135}], 'what': 'pe',
+                                        'how': 'vtable'},
                        'EngineVersion': {'status': 'found', 'version': '5.3.2-29314046+++UE5+Release-5.3',
                                          'major': 5, 'minor': 3, 'patch': 2, 'changelist': 29314046,
                                          'licensee': False, 'branch': '++UE5+Release-5.3', 'rva': '0x5a2000',
                                          'count': 2, 'how': 'branch'}}
     assert summary['globals'] == {'GObjects': '0x5b1010', 'GNames': '0x5c0000', 'GWorld': '0x5a0008',
-                                  'GEngine': '0x5a0010', 'EngineVersion': '5.3.2-29314046+++UE5+Release-5.3'}
+                                  'GEngine': '0x5a0010', 'ProcessEvent': '0x1430e70',
+                                  'EngineVersion': '5.3.2-29314046+++UE5+Release-5.3'}
     assert 'globals_error' not in summary
     rows = rows[1:]
     assert by_path['/Script/Game.Thing'] == {'kind': 'class', 'name': 'Thing', 'size': '0x70', 'super': 'Base',
@@ -219,9 +231,9 @@ def test_the_dump_is_export_layouts_rows_plus_path_in_the_builds_file(fake, home
     assert report['globals'] == by_path['/globals']   # the globals row is no type and no skipped line
     named, skipped = rl_ida.global_names(report['globals'], {'module_size': 0x10000, 'timestamp': 42, 'base': 0x140000000})
     assert named == [(0x1405b1010, 'GObjects'), (0x1405c0000, 'GNames'), (0x1405a0008, 'GWorld'),
-                     (0x1405a0010, 'GEngine')] and skipped == []
+                     (0x1405a0010, 'GEngine'), (0x141430e70, 'ProcessEvent')] and skipped == []
     named, skipped = rl_ida.global_names(report['globals'], {'module_size': 0x10000, 'timestamp': 43, 'base': 0})
-    assert named == [] and len(skipped) == 4                 # another build: names nothing
+    assert named == [] and len(skipped) == 5                 # another build: names nothing
     assert set(classes) == {'Thing', 'Base', 'Pair', 'Item'} and set(ida_enums) == {'EMode', 'ERole'}
     assert classes['Thing']['fields'][0]['path'] == '/Script/Game.Thing:Speed'   # extra keys pass through
     text, decl = rl_ida.declarations(classes, ida_enums)
@@ -420,7 +432,8 @@ def test_ambiguous_not_found_unavailable_and_another_module_shapes(fake, home):
     assert row['GEngine'] == {'status': 'unavailable', 'how': 'the walker gave nothing'}
     assert row['EngineVersion'] == {'status': 'unavailable', 'how': 'the walker gave nothing'}
     assert summary['globals'] == {'GObjects': 'Core.dll+0x1010', 'GNames': 'outside', 'GWorld': 'ambiguous (9 slots)',
-                                  'GEngine': 'unavailable', 'EngineVersion': 'unavailable'}
+                                  'GEngine': 'unavailable', 'ProcessEvent': 'unavailable',
+                                  'EngineVersion': 'unavailable'}
 
     _serve(fake, types, enums, found_globals=dict(walker, EngineVersion={'status': 'branch_only',
                                                                          'branch': '++UE5+Release-5.3', 'how': 'h'}))
@@ -431,4 +444,104 @@ def test_ambiguous_not_found_unavailable_and_another_module_shapes(fake, home):
     assert row['GWorld'] == {'status': 'not_found', 'what': 'w', 'how': 'h'}
     named, skipped = rl_ida.global_names(row, {'module_size': 0x10000, 'timestamp': 42, 'base': 0x140000000})
     assert named == [] and skipped == ['GObjects: in Core.dll, not this image', 'GNames: outside',
-                                       'GWorld: not_found', 'GEngine: unavailable']
+                                       'GWorld: not_found', 'GEngine: unavailable', 'ProcessEvent: unavailable']
+
+
+
+def _fire(**more):
+    """A function as a page gives it: Fire(Where, Times&) -> bool, its exec entry in the image."""
+    return {'name': 'Fire', 'flags': 0x20401, 'parms_size': 24, 'return_offset': 16, 'exec': {'rva': 0x1234},
+            'params': [_field('Where', 'StructProperty', 0, 8, struct='Pair', flags=0x82),
+                       _field('Times', 'IntProperty', 12, 4, flags=0x8000180),
+                       _field('ReturnValue', 'BoolProperty', 16, 1, mask=0xff, flags=0x580)], **more}
+
+
+def _with_functions():
+    """_world with Thing's functions (Fire, Reset with no parameters and its exec in another module, Spin with
+    its exec in no module) and Base's (none)."""
+    types, enums = _world()
+    types[0] = dict(types[0], functions=[
+        _fire(),
+        {'name': 'Reset', 'flags': 0x400, 'parms_size': 0, 'exec': {'rva': 0x10, 'module': 'Core.dll'},
+         'params': {}},
+        {'name': 'Spin', 'flags': 0x400, 'parms_size': 0, 'exec': {'addr': 0x7ff000002000}, 'params': {}}])
+    types[1] = dict(types[1], functions={})
+    return types, enums
+
+
+def test_function_rows_follow_their_type_and_the_ida_reader_skips_them(fake, home):
+    types, enums = _with_functions()
+    _serve(fake, types, enums)
+    summary = _dump(fake)
+    assert summary['functions'] == 3 and summary['added'] == 22   # 19 rows before, 3 functions
+    rows = _rows(summary['path'])
+    kinds = [(row['kind'], row.get('name') or row.get('field')) for row in rows if row.get('owner') == 'Thing']
+    assert kinds[-3:] == [('function', 'Fire'), ('function', 'Reset'), ('function', 'Spin')]   # after the fields
+    at = [row['path'] for row in rows].index('/Script/Game.Thing')
+    assert [row['kind'] for row in rows[at:at + 14]] == ['class'] + ['field'] * 10 + ['function'] * 3
+    by_path = {row['path']: row for row in rows if row['kind'] == 'function'}
+    assert by_path['/Script/Game.Thing:Fire'] == {
+        'kind': 'function', 'owner': 'Thing', 'name': 'Fire', 'path': '/Script/Game.Thing:Fire', 'flags': 0x20401,
+        'exec': '0x1234', 'parms_size': 24, 'return_offset': '0x10', 'params': [
+            {'name': 'Where', 'offset': '0x0', 'size': 8, 'type': 'StructProperty', 'struct': 'Pair', 'flags': 0x82},
+            {'name': 'Times', 'offset': '0xc', 'size': 4, 'type': 'IntProperty', 'flags': 0x8000180},
+            {'name': 'ReturnValue', 'offset': '0x10', 'size': 1, 'type': 'BoolProperty', 'bool_mask': 0xff,
+             'flags': 0x580}]}
+    reset = by_path['/Script/Game.Thing:Reset']
+    assert reset['exec'] == '0x10' and reset['exec_module'] == 'Core.dll' and reset['params'] == []
+    assert 'return_offset' not in reset
+    spin = by_path['/Script/Game.Thing:Spin']
+    assert spin['exec_addr'] == '0x7ff000002000' and 'exec' not in spin
+
+    classes, _, report = rl_ida.layouts(open(summary['path'], encoding='utf-8'))
+    assert report['lines_skipped'] == [] and report['functions_skipped'] == 3
+    assert [f['field'] for f in classes['Thing']['fields']][0] == 'Speed'   # no function became a field
+
+
+def test_a_type_seen_again_replaces_its_functions_unless_they_were_not_read(fake, home):
+    types, enums = _with_functions()
+    _serve(fake, types, enums)
+    path = _dump(fake)['path']
+
+    # Fire lost a parameter, Reset and Spin are gone, Aim is new.
+    thing = dict(types[0], functions=[_fire(params=[]), {'name': 'Aim', 'flags': 0x400, 'parms_size': 0,
+                                                         'params': {}}])
+    _serve(fake, [thing] + types[1:], enums)
+    second = _dump(fake)
+    fns = {row['name']: row for row in _rows(path) if row['kind'] == 'function'}
+    assert set(fns) == {'Fire', 'Aim'} and fns['Fire']['params'] == [] and 'exec' not in fns['Aim']
+    assert second['removed'] == 2 and second['added'] == 1 and second['functions'] == 2
+
+    # Not walked (functions=False) or unreadable this time: the type's old function rows stay.
+    before = open(path, 'rb').read()
+    _dump(fake, functions=False)
+    assert open(path, 'rb').read() == before
+    lost = dict(types[0], functions_unreadable=True)
+    lost.pop('functions')
+    _serve(fake, [lost] + types[1:], enums)
+    third = _dump(fake)
+    assert third['functions_unreadable'] == 1 and third['functions'] == 2 and 'removed' not in third
+    assert open(path, 'rb').read() == before
+
+    # A field and a function sharing a path are two rows.
+    clash = dict(thing, functions=[{'name': 'Speed', 'flags': 0, 'parms_size': 0, 'params': {}}])
+    _serve(fake, [clash] + types[1:], enums)
+    _dump(fake)
+    speed = [row['kind'] for row in _rows(path) if row['path'] == '/Script/Game.Thing:Speed']
+    assert speed == ['field', 'function']
+
+
+def test_the_page_asks_for_functions_as_told(fake, home):
+    types, enums = _with_functions()
+    _serve(fake, types, enums)
+    asked = []
+    serve_page = fake.handlers[export.SDK_PAGE_CHUNK]
+
+    async def record(request, conn):
+        asked.append(request.args[2])
+        return await serve_page(request, conn)
+    fake.on(export.SDK_PAGE_CHUNK, record)
+    assert _dump(fake)['functions'] == 3 and set(asked) == {True}
+    del asked[:]
+    os.remove(export.sdk_path('Game.exe', 42, 0x10000))
+    assert _dump(fake, functions=False)['functions'] == 0 and set(asked) == {False}

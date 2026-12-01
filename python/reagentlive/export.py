@@ -11,11 +11,11 @@
   JSONL format `reagentlive_ida.layout_types.layouts` reads, optionally following super chains
   and referenced types up to `closure` steps (capped at `MAX_LAYOUT_TYPES`), and replaces
   `path` atomically.
-- `dump_sdk(client, *, timeout=120.0)`: walks every loaded class, script struct and enum (each owner's own
-  fields) into `<home>/sdk/<build key>.jsonl`: `export_layout`'s rows plus `path` (and `package`, `flags`,
-  `array_dim`), and one `globals` row (GObjects, GNames, GWorld, GEngine as RVAs, and EngineVersion, the engine's
-  version string as `unreal.engine_version` finds it), merged with the rows
-  already there, published with one atomic replace.
+- `dump_sdk(client, *, timeout=120.0, functions=True)`: walks every loaded class, script struct and enum (each
+  owner's own fields, and each class's own functions with their parameters) into `<home>/sdk/<build key>.jsonl`:
+  `export_layout`'s rows plus `path` (and `package`, `flags`, `array_dim`), `function` rows, and one `globals`
+  row (GObjects, GNames, GWorld, GEngine and ProcessEvent as RVAs, and EngineVersion, the engine's version string
+  as `unreal.engine_version` finds it), merged with the rows already there, published with one atomic replace.
 """
 from __future__ import annotations
 
@@ -43,7 +43,8 @@ SDK_TICK_WAIT = 10.0          # how long the dump waits for a game-thread tick
 SDK_UNREADABLE_SHOWN = 20     # unreadable owners named in the result (all are counted)
 SDK_PAGE_RETRIES = 3          # times a page killed at its tick deadline is read again (pages are pure reads)
 SDK_GLOBALS_PATH = '/globals'  # the path of the SDK's one globals row
-SDK_GLOBAL_NAMES = ('GObjects', 'GNames', 'GWorld', 'GEngine')
+SDK_GLOBAL_NAMES = ('GObjects', 'GNames', 'GWorld', 'GEngine', 'ProcessEvent')
+SDK_FUNCTIONS = True          # dump_sdk's default: each class's own functions with their parameters
 
 MODULE_KEY_CHUNK = """local m = ...
 local mods = mem.modules()
@@ -563,8 +564,8 @@ SDK_TICK_CHUNK = """if not ue or not unreal or not unreal._ then error('the ue m
 unreal._.wait_game()
 return ue.count()"""
 
-SDK_PAGE_CHUNK = """local after, max = ...
-return unreal._.sdk_page(after, max)"""
+SDK_PAGE_CHUNK = """local after, max, functions = ...
+return unreal._.sdk_page(after, max, functions)"""
 
 SDK_GLOBALS_CHUNK = """return unreal._.sdk_globals()"""
 
@@ -603,13 +604,57 @@ def _sdk_type_rows(item: dict) -> tuple[dict, list[dict]]:
     return head, fields
 
 
+def _sdk_param(prop: dict) -> dict:
+    """A function parameter as a function row holds it: a field line's keys less kind and owner, `field` as
+    `name`, plus flags (CPF_*), and array_dim, meta_class and underlying when they apply."""
+    line = _layout_field_line('', prop, lambda *_: None)
+    del line['kind'], line['owner']
+    line = {'name': line.pop('field'), **line, 'flags': int(prop.get('flags') or 0)}
+    if int(prop.get('dim') or 1) != 1:
+        line['array_dim'] = int(prop['dim'])
+    if prop.get('meta_class'):
+        line['meta_class'] = prop['meta_class']
+    if prop.get('underlying'):
+        line['underlying'] = prop['underlying']
+    return line
+
+
+def _sdk_function_rows(item: dict) -> list[dict] | None:
+    """A page's type's own functions as function rows (None when they were not walked or did not read):
+    path `<type path>:<function>`, flags (FUNC_*), the exec entry as an rva in the process image (or
+    exec_module beside it, or exec_addr in no module; none when null), parms_size, return_offset when it
+    returns, and its parameters in declaration order."""
+    found = item.get('functions')
+    if item.get('functions_unreadable') or found is None:
+        return None
+    rows = []
+    for fn in (found if isinstance(found, list) else []):
+        row = {'kind': 'function', 'owner': item['name'], 'name': fn['name'], 'path': f"{item['path']}:{fn['name']}",
+               'flags': int(fn.get('flags') or 0)}
+        entry = fn.get('exec')
+        if isinstance(entry, dict) and isinstance(entry.get('rva'), int):
+            row['exec'] = hex(entry['rva'])
+            if entry.get('module'):
+                row['exec_module'] = entry['module']
+        elif isinstance(entry, dict) and isinstance(entry.get('addr'), int):
+            row['exec_addr'] = hex(entry['addr'])
+        row['parms_size'] = int(fn.get('parms_size') or 0)
+        if fn.get('return_offset') is not None:
+            row['return_offset'] = hex(int(fn['return_offset']))
+        params = fn.get('params')
+        row['params'] = [_sdk_param(p) for p in (params if isinstance(params, list) else [])]
+        rows.append(row)
+    return rows
+
+
 def _sdk_enum_row(item: dict) -> dict:
     return {'kind': 'enum', 'name': item['name'],
             'values': [[str(entry['name']), int(entry['value'])] for entry in item.get('entries') or []],
             'path': item['path'], 'package': item.get('package'), 'flags': int(item.get('flags') or 0)}
 
 
-_GLOBAL_KEYS = ('status', 'rva', 'module', 'count', 'more', 'candidates', 'addr', 'what', 'how')
+_GLOBAL_KEYS = ('status', 'rva', 'module', 'count', 'more', 'candidates', 'addr', 'slot', 'check', 'vtables',
+                'agree', 'others', 'others_more', 'what', 'how')
 
 
 def _sdk_globals_row(found: dict, module: str, size: int, timestamp: int) -> dict:
@@ -626,6 +671,10 @@ def _sdk_globals_row(found: dict, module: str, size: int, timestamp: int) -> dic
                 entry[key] = hex(entry[key])
         if isinstance(entry.get('candidates'), list):
             entry['candidates'] = [hex(int(c)) for c in entry['candidates']]
+        if isinstance(entry.get('others'), list):
+            entry['others'] = [{key: hex(value) if key in ('rva', 'addr') and isinstance(value, int) else value
+                                for key, value in other.items()} for other in entry['others']
+                               if isinstance(other, dict)]
         row[name] = {key: entry[key] for key in _GLOBAL_KEYS if key in entry} | \
             {key: value for key, value in entry.items() if key not in _GLOBAL_KEYS}
     version = found.get('EngineVersion') if isinstance(found, dict) else None
@@ -663,15 +712,15 @@ def _field_order(row: dict):
             str(row.get('field', '')), str(row.get('path', '')))
 
 
-def _read_sdk(path: str) -> tuple[dict, dict, dict, dict | None, int]:
-    """An SDK file's rows: types by path, their fields by owner path, enums by path, the globals row (or
-    None), and the count of lines dropped (unparsable, or without a path)."""
-    types, fields, enums, globals_row, dropped = {}, {}, {}, None, 0
+def _read_sdk(path: str) -> tuple[dict, dict, dict, dict, dict | None, int]:
+    """An SDK file's rows: types by path, their fields and their functions by owner path, enums by path, the
+    globals row (or None), and the count of lines dropped (unparsable, or without a path)."""
+    types, fields, functions, enums, globals_row, dropped = {}, {}, {}, {}, None, 0
     try:
         with open(path, encoding='utf-8') as handle:
             lines = handle.read().splitlines()
     except FileNotFoundError:
-        return types, fields, enums, None, 0
+        return types, fields, functions, enums, None, 0
     except OSError as error:
         raise CallFailed('runtime', f'sdk_dump: cannot read {path}: {error}') from error
     for line in lines:
@@ -692,11 +741,13 @@ def _read_sdk(path: str) -> tuple[dict, dict, dict, dict | None, int]:
             enums[row['path']] = row
         elif kind == 'field' and ':' in row['path']:
             fields.setdefault(row['path'].rpartition(':')[0], {})[row['path']] = row
+        elif kind == 'function' and ':' in row['path']:
+            functions.setdefault(row['path'].rpartition(':')[0], {})[row['path']] = row
         elif kind == 'globals' and row['path'] == SDK_GLOBALS_PATH:
             globals_row = row
         else:
             dropped += 1
-    return types, fields, enums, globals_row, dropped
+    return types, fields, functions, enums, globals_row, dropped
 
 
 def _enum_sizes(fields: dict, enums: dict):
@@ -745,10 +796,12 @@ def _deadline_killed(outcome) -> bool:
             and str(error.get('message', '')).startswith('deadline ('))
 
 
-async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: int = SDK_PAGE_ROWS) -> dict:
+async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: int = SDK_PAGE_ROWS,
+                   functions: bool = SDK_FUNCTIONS) -> dict:
     """Walks every loaded class, script struct and enum into this build's SDK file (`sdk_path`), merged with
-    the rows already there: a type or enum seen again replaces its rows (a type's fields with it), one not
-    seen is kept, a new one is added. Rows are sorted by path (fields by offset): one state, one file."""
+    the rows already there: a type or enum seen again replaces its rows (a type's fields with it, and its
+    functions when they were walked and read), one not seen is kept, a new one is added. Rows are sorted by
+    path (fields by offset, functions by name): one state, one file. functions: each class's own functions."""
     started = time.monotonic()
     key = _check_outcome(await client.run(chunk=MODULE_KEY_CHUNK, args=[None], timeout=min(timeout, 30.0)))
     module, size, timestamp = key['module'], int(key['size']), int(key['timestamp'])
@@ -760,11 +813,13 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
         raise _no_tick(probe, waited)
 
     new_types: dict[str, tuple[dict, list[dict]]] = {}
+    new_functions: dict[str, list[dict]] = {}
+    functions_lost = 0
     new_enums: dict[str, dict] = {}
     unreadable: set[str] = set()
     after, pages, retried, tries = 0, 0, 0, 0
     while after is not None:
-        outcome = await client.run(chunk=SDK_PAGE_CHUNK, args=[after, page_rows], timeout=timeout,
+        outcome = await client.run(chunk=SDK_PAGE_CHUNK, args=[after, page_rows, bool(functions)], timeout=timeout,
                                    max_bytes=EXPORT_MAX_BYTES)
         if _deadline_killed(outcome) and tries < SDK_PAGE_RETRIES:
             tries += 1                  # a random stall at the wrong moment: read the same page again
@@ -774,6 +829,12 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
         pages, tries = pages + 1, 0
         for item in page.get('types') or []:
             new_types[item['path']] = _sdk_type_rows(item)
+            walked = _sdk_function_rows(item)
+            if walked is not None:
+                new_functions[item['path']] = walked
+            else:
+                new_functions.pop(item['path'], None)
+                functions_lost += bool(item.get('functions_unreadable'))
         for item in page.get('enums') or []:
             new_enums[item['path']] = _sdk_enum_row(item)
         unreadable.update(page.get('unreadable') or [])
@@ -800,12 +861,20 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
         error = outcome.envelope.get('error') or {}
         globals_error = f"{error.get('kind', 'agent')}: {error.get('message', '')}"
 
-    types, fields, enums, globals_row, dropped = _read_sdk(path)
-    old_paths = set(types) | set(enums) | {p for rows in fields.values() for p in rows}
-    new_paths = set(new_types) | set(new_enums) | {row['path'] for _, rows in new_types.values() for row in rows}
+    types, fields, functions_, enums, globals_row, dropped = _read_sdk(path)
+
+    def all_paths(types, enums, fields, functions_):
+        # A function's key is apart from a field's: the two may share a path.
+        return (set(types) | set(enums) | {p for rows in fields.values() for p in rows}
+                | {('function', p) for rows in functions_.values() for p in rows})
+    old_paths = all_paths(types, enums, fields, functions_)
+    new_paths = (set(new_types) | set(new_enums) | {row['path'] for _, rows in new_types.values() for row in rows}
+                 | {('function', row['path']) for rows in new_functions.values() for row in rows})
     for type_path, (head, rows) in new_types.items():
         types[type_path] = head
         fields[type_path] = {row['path']: row for row in rows}
+    for type_path, rows in new_functions.items():   # functions not walked or unread this time: kept
+        functions_[type_path] = {row['path']: row for row in rows}
     enums.update(new_enums)
     _enum_sizes(fields, enums)
     if new_globals:
@@ -815,10 +884,12 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
     for type_path in sorted(types):
         lines.append(_dumps(types[type_path]))
         lines.extend(_dumps(row) for row in sorted(fields.get(type_path, {}).values(), key=_field_order))
-    for owner in sorted(set(fields) - set(types)):   # fields with no type line (an edited file): kept
-        lines.extend(_dumps(row) for row in sorted(fields[owner].values(), key=_field_order))
+        lines.extend(_dumps(row) for _, row in sorted(functions_.get(type_path, {}).items()))
+    for owner in sorted((set(fields) | set(functions_)) - set(types)):   # rows with no type line (an edited file): kept
+        lines.extend(_dumps(row) for row in sorted(fields.get(owner, {}).values(), key=_field_order))
+        lines.extend(_dumps(row) for _, row in sorted(functions_.get(owner, {}).items()))
     lines.extend(_dumps(enums[enum_path]) for enum_path in sorted(enums))
-    final_paths = set(types) | set(enums) | {p for rows in fields.values() for p in rows}
+    final_paths = all_paths(types, enums, fields, functions_)
 
     try:
         _write_atomic(path, ('\n'.join(lines) + '\n') if lines else '')
@@ -830,6 +901,7 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
         'module': module,
         'types': len(types),
         'fields': sum(len(rows) for rows in fields.values()),
+        'functions': sum(len(rows) for rows in functions_.values()),
         'enums': len(enums),
         'added': len(new_paths - old_paths),
         'replaced': len(new_paths & old_paths),
@@ -846,6 +918,8 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
         result['dropped_lines'] = dropped
     if unreadable:
         result['unreadable_owners'] = sorted(unreadable)[:SDK_UNREADABLE_SHOWN]
+    if functions_lost:
+        result['functions_unreadable'] = functions_lost   # classes whose functions did not read: old rows kept
     if globals_row:
         result['globals'] = _globals_brief(globals_row)
     if globals_error:
@@ -856,6 +930,6 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
 __all__ = [
     'DEFAULT_LABELS_TIMEOUT', 'DEFAULT_LAYOUT_TIMEOUT', 'DEFAULT_SDK_TIMEOUT', 'EXEC_LABELS_CHUNK', 'LABEL_KINDS',
     'LAYOUT_ENUMS_CHUNK', 'LAYOUT_TYPES_CHUNK', 'MAX_LAYOUT_TYPES', 'MODULE_KEY_CHUNK', 'SDK_GLOBALS_CHUNK',
-    'SDK_GLOBAL_NAMES', 'SDK_GLOBALS_PATH', 'SDK_PAGE_CHUNK', 'SDK_TICK_CHUNK', 'VTABLE_LABELS_CHUNK', 'dump_sdk', 'export_labels', 'export_layout', 'merge_labels',
+    'SDK_FUNCTIONS', 'SDK_GLOBAL_NAMES', 'SDK_GLOBALS_PATH', 'SDK_PAGE_CHUNK', 'SDK_TICK_CHUNK', 'VTABLE_LABELS_CHUNK', 'dump_sdk', 'export_labels', 'export_layout', 'merge_labels',
     'sdk_path',
 ]

@@ -298,8 +298,9 @@ def layouts(lines):
     per class or struct, one per field it declares, one per enum; a line without `kind` is a field),
     or a string saying why the file cannot be used. A field's owner with no type line gets one of
     unknown size and super. An enum whose line gives no size takes it from a field that uses it.
-    report: {'lines_skipped': ['line N: why']}, plus 'globals' (the SDK dump's globals row) when there is one."""
-    classes, enums, skipped, found_globals = {}, {}, [], None
+    report: {'lines_skipped': ['line N: why']}, plus 'globals' (the SDK dump's globals row) when there is one and
+    'functions_skipped' (its function rows, which make no type) when there are any."""
+    classes, enums, skipped, found_globals, functions = {}, {}, [], None, 0
     for number, line in enumerate(lines, 1):
         line = line.strip()
         if not line:
@@ -317,6 +318,8 @@ def layouts(lines):
                 enums[row['name']] = {'size': row.get('size'), 'values': [(n, int(v)) for n, v in row['values']]}
             elif kind == 'globals':
                 found_globals = row
+            elif kind == 'function':
+                functions += 1   # an SDK dump's functions: no type, skipped (counted)
             else:
                 skipped.append(f'line {number}: unknown kind "{kind}"')
         except (ValueError, KeyError, TypeError, AttributeError) as error:
@@ -329,12 +332,14 @@ def layouts(lines):
                 if isinstance(prop, dict) and prop.get('enum') in enums and not enums[prop['enum']]['size']:
                     enums[prop['enum']]['size'] = prop.get('size') if prop.get('size') in _INTS else None
     report = {'lines_skipped': skipped}
+    if functions:
+        report['functions_skipped'] = functions
     if found_globals is not None:
         report['globals'] = found_globals
     return classes, enums, report
 
 
-GLOBAL_NAMES = ('GObjects', 'GNames', 'GWorld', 'GEngine')
+GLOBAL_NAMES = ('GObjects', 'GNames', 'GWorld', 'GEngine', 'ProcessEvent')
 
 
 def global_names(row, build):
@@ -363,7 +368,7 @@ def import_layouts(path):
     a packed struct per class or struct, an enum per enum (see declarations). Types of the
     same name are replaced. Returns the declarations' report plus 'failed': declarations IDA refused,
     each with its first 80 characters (those types are missing, the rest are in). An SDK dump's globals
-    row of this build names GObjects, GNames, GWorld and GEngine at their RVAs ('globals_named',
+    row of this build names GObjects, GNames, GWorld, GEngine and ProcessEvent at their RVAs ('globals_named',
     'globals_skipped')."""
     with open(path, encoding='utf-8') as handle:
         parsed = layouts(handle)
