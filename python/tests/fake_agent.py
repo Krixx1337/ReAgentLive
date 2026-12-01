@@ -215,7 +215,13 @@ class FakeConn(asyncio.Protocol):
                 self.busy.add(request.session)
             self.running[request.id] = request
             request.task = asyncio.ensure_future(self.serve(request))
+            request.task.add_done_callback(lambda task, request=request: self.unstarted(request, task))
         self.flush()
+
+    def unstarted(self, request, task):
+        """A cancel that came before serve's first step cancelled it unrun: answer it as serve would."""
+        if task.cancelled() and self.running.pop(request.id, None) is not None and not self.transport.is_closing():
+            self.queue_answer(request, request.id, {'ok': False, 'error': {'kind': 'limit', 'message': 'cancelled'}})
 
     async def serve(self, request):
         handler = self.fake.handlers.get(request.chunk, echo)
