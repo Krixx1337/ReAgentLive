@@ -41,6 +41,12 @@
   class and struct's own fields, all filters ANDed, any case; on obfuscated
   names filter by `type`, `class` or `struct`. A page of `max` (200) rows
   gives `after`: pass it back. A full walk spans many ticks.
+- **The SDK file:** `sdk_dump` (CLI `sdk-dump`) writes every loaded class,
+  struct and enum with its own fields to `<home>/sdk/<build key>.jsonl`
+  (layout rows plus `path`; IDA's `import_layouts` reads it). Dump once in
+  a match, then grep the file before spending live calls. A type missing
+  from it may just not be loaded: ask the live game, then dump again (a
+  re-run merges).
 - **Read rows of a DataTable:** `unreal.rows(table, {n, first, fields,
   match, nonzero})` gives `{name, row}` pages (32 by default) with `next`;
   pass `next` back as `first`. A page may span ticks (rows with FText

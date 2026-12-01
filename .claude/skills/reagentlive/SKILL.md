@@ -1,6 +1,6 @@
 ---
 name: reagentlive
-description: Read and change a running game or app through a ReAgentLive agent - Lua chunks run inside the process over the MCP tools lua_read, lua_write, describe and status, the typed reads find, get, each, read and script for Unreal objects, fields, names, bytecode and raw memory, plus scans, engine calls, text, diffs and native objects in the shipped library and starter scripts, the code tools disasm, xrefs, touches, disp_scan, sig_check, sig_bytes and labels tools on image snapshots, and export_labels / export_layout for IDA.
+description: Read and change a running game or app through a ReAgentLive agent - Lua chunks run inside the process over the MCP tools lua_read, lua_write, describe and status, the typed reads find, get, each, read and script for Unreal objects, fields, names, bytecode and raw memory, plus scans, engine calls, text, diffs and native objects in the shipped library and starter scripts, the code tools disasm, xrefs, touches, disp_scan, sig_check, sig_bytes and labels tools on image snapshots, export_labels / export_layout for IDA, and sdk_dump for a per-build SDK file.
 ---
 
 # ReAgentLive
@@ -9,8 +9,9 @@ A ReAgentLive agent runs Lua 5.5 chunks inside the target on the host's tick.
 Tools: `lua_read` (its description is the Lua cheat-sheet), `lua_write` (the
 same with writes and changing engine calls allowed), `describe`, `status`,
 the typed reads `find`, `get`, `each`, `read` and `script` (a function's
-bytecode, decoded), the code tools on snapshots, and `export_labels` /
-`export_layout` for IDA. A host started with `--project` adds its own verbs as
+bytecode, decoded), the code tools on snapshots, `export_labels` /
+`export_layout` for IDA, and `sdk_dump` (every loaded type into a per-build
+SDK file to grep). A host started with `--project` adds its own verbs as
 tools (their descriptions say what each does); prefer one over a chunk when it
 answers. The project's host notes
 win over this skill.
@@ -65,7 +66,7 @@ win over this skill.
 | start an investigation, plan more than a few calls, or a reading shows no change | [references/method.md](references/method.md) |
 | write a chunk: `args`, ticks, yields, the deadline, a long loop, a script file | [references/chunks.md](references/chunks.md) |
 | shape a result, hand a ref on, get a digest or `truncated`, or keep state in a session | [references/results-and-sessions.md](references/results-and-sessions.md) |
-| read Unreal objects, fields, FText, functions, or find which class has a field, or run a scan (`field_find`, `census`, `name_find`, `refs`, `owner`, `route`, `exec_entries`) | [references/unreal.md](references/unreal.md) |
+| read Unreal objects, fields, FText, functions, or find which class has a field, or run a scan (`field_find`, `census`, `name_find`, `refs`, `owner`, `route`, `exec_entries`), or dump or grep the SDK (`sdk_dump`) | [references/unreal.md](references/unreal.md) |
 | ask about tags, attributes, "why can't I do X", replication, a native interface getter, Blueprint or anim logic | [references/unreal-systems.md](references/unreal-systems.md) |
 | meet a new Unreal game, `prologue: "unchecked"`, or a layout group off | [references/unreal-new-engine.md](references/unreal-new-engine.md) |
 | read a native object: a module, vtable, RTTI, its inner tables, a pointer chain | [references/native-objects.md](references/native-objects.md) |
