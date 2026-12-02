@@ -40,7 +40,7 @@ CHEAT_SHEET = """Run Lua 5.5 in the target process; the result comes back as one
 - mem: read(a,n) -> bytes (string.unpack('<I4', s)); u8 u16 u32 u64 i8 i16 i32 i64 f32 f64 (a); ptr(a) (nil if no pointer); cstr(a[,max]) wstr(a[,max]); readable(a[,n]); region(a) (one a tick); regions{from,to,max} -> regions, next (a walk: loop on next); modules() -> [{name, base, size}]; sections(module) -> {base, size, sections = [{name, addr, size, writable, executable}]}; search{pattern (raw bytes: '\\x48\\x8b' or string.pack('<I8', p)) or text = 'abc', from, to, align, max} -> {hits, done, next, scanned, note} (done false: go on from next). An unreadable read raises fault: pcall it or check readable.
 - rl: emit(row) yield() budget_us() deadline_us() tick() time_us() on_game_thread() bin(s) limit(message, level) describe(filter). A chunk runs on one tick under its deadline; a long loop: if rl.budget_us() < 200 then rl.yield() end (rl.yield continues next tick).
 - No io, os, debug or require. describe lists every op with its signature, including module ops (ue.* when loaded).
-- Library (in every chunk): the typed tools are unreal.find{...}, unreal.get(x, path), unreal.each{...} (no bare find or get); also unreal.*, native.*, shape.*, diff.*: describe (filter "unreal") lists them.
+- Library (in every chunk): the typed tools are unreal.find{...}, unreal.get(x, path), unreal.each{...} (no bare find or get; find and each return the rows list first, then more and note, not the tools' {rows} wrapping); also unreal.*, native.*, shape.*, diff.*: describe (filter "unreal") lists them.
 - Errors: compile/runtime (fix the chunk), stale_ref (find it again), fault (check the address), unavailable (wait, or core ops), limit (narrow it, or raise the limit; the message names which), agent (rerun: replaced, stalled or gone).
 Example: local m = mem.modules()[1]; return {name = m.name, base = m.base, mz = mem.read(m.base, 2)}"""
 
@@ -58,7 +58,8 @@ REF_TEXT = ('An object: a ref as results print it ("ue:Class@0x7ff6...#12"), an 
 FIND_TEXT = ('Unreal objects by name text (any case) and/or class (the class or a parent): {rows: [{ref, name, '
              'class, outer}], more, note?}, at most max (200) rows, more true when there were more. exact: the '
              'whole name, case sensitive. name, class and outer also take a path name ("/Script/Pkg.Name"). live: '
-             'no Default__ or archetype objects. A whole-table walk spans ticks.')
+             'no Default__ or archetype objects. A whole-table walk spans ticks. In a chunk unreal.find{...} returns '
+             'the rows list first, then more and note (local rows, more, note = unreal.find{...}).')
 GET_TEXT = ("An Unreal object's reflected values: every field, one path (\"Health\", \"Stats.Armor\", "
             "\"Items[2].Count\"; object pointers are followed), or a list of paths. Arrays, sets and maps show "
             "their first elements (16; elements raises it) with count and truncated; nonzero leaves out zero fields. "
@@ -76,7 +77,7 @@ READ_TEXT = ('Raw bytes: n (64) at an address, or of an object at offset (its re
              'a typed layout ("u8 phase, pad 3, f32 duration, f64[3] start": types i8 u8 i16 u16 i32 u32 i64 u64 '
              'f32 f64 ptr, [n] counts, optional names, pad n gaps) decoded into {name: value} (an unnamed field '
              'under "+0x<offset>"), its size read.')
-PEEK_TEXT = ('What n (8, at most 64) qwords at an address (or an object\'s, at offset) hold, a row each {addr, '
+PEEK_TEXT = ('What n (8, at most 64) qwords at an address (or an object\'s, at offset) hold, a row each {address, '
              'offset, kind}: object (a live object: ref, name, class), module (ptr, module, rva, section, code: '
              'code or data; label where the host\'s checked labels name it), heap (region: type, protect; kind '
              'mapped or image for such memory), value (hex, i32/f32 pairs, f64, name_hint: a pooled name its low '
@@ -132,7 +133,7 @@ EXPORT_TEXT = {
     'sdk_dump': ('Walks every loaded Unreal class, script struct and enum (own fields, each class\'s own functions '
                  'with their parameters, enum values) into this '
                  "build's SDK file (<home>/sdk/<exe>-<timestamp>-<size>.jsonl, the layout rows plus path), merged "
-                 'with the rows already there, plus one globals row (GObjects, GNames, GWorld, GEngine, ProcessEvent as '
+                 'with the rows already there (or a fresh, unmerged file at `file`), plus one globals row (GObjects, GNames, GWorld, GEngine, ProcessEvent as '
                  'RVAs, and EngineVersion); '
                  'needs a game-thread tick. Returns the file, counts, unreadable owners and the globals. Writes '
                  'only the local file, never the target.'),
@@ -305,6 +306,10 @@ def export_schemas() -> dict:
                                        'description': 'Seconds per page of the walk (default 120).'},
                            'functions': {'type': 'boolean',
                                          'description': "Each class's own functions and parameters (default true)."},
+                           'file': {'type': 'string',
+                                    'description': ("Write here instead (relative to the server's folder): a "
+                                                    'fresh file from this walk alone, never merged; the '
+                                                    "build's own SDK file is left as it is.")},
                            'max_chars': {'type': 'integer', 'minimum': 0}},
         }),
     }
@@ -524,7 +529,7 @@ def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', p
                                                     max_chars=arguments.get('max_chars')))
         if name_ == 'sdk_dump':
             return result(await tools.sdk_dump(timeout=arguments.get('timeout'), functions=arguments.get('functions'),
-                                               max_chars=arguments.get('max_chars')))
+                                               file=arguments.get('file'), max_chars=arguments.get('max_chars')))
         if name_ == 'describe':
             return result(await tools.describe(arguments.get('filter'), examples=arguments.get('examples', False),
                                                session=arguments.get('session'),

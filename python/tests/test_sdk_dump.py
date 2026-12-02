@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import sys
+from pathlib import Path
 
 import pytest
 from mcp import Client as McpClient
@@ -270,6 +271,23 @@ def test_a_rerun_merges_keeping_unseen_replacing_seen_and_adding_new(fake, home)
     assert (second['types'], second['fields'], second['enums']) == (5, 13, 2)
 
 
+def test_a_caller_file_is_written_fresh_never_merged_and_the_builds_file_is_left_alone(fake, home, tmp_path):
+    types, enums = _world()
+    _serve(fake, types, enums)
+    builds = _dump(fake)
+    kept = Path(builds['path']).read_bytes()
+    _serve(fake, [types[2]], [])   # one type loaded now
+    target = tmp_path / 'mine' / 'sdk.jsonl'
+    target.parent.mkdir()
+    target.write_text('{"path": "/Script/Old.Stale", "kind": "class"}\n', encoding='utf-8')
+    fresh = _dump(fake, file=str(target))
+    assert fresh['path'] == str(target) and fresh['merged'] is False
+    assert fresh['kept'] == 0 and fresh['types'] == 1 and fresh['enums'] == 0
+    paths = {row.get('path') for row in _rows(target)}
+    assert '/Script/Old.Stale' not in paths and types[2]['path'] in paths
+    assert Path(builds['path']).read_bytes() == kept and builds['merged'] is True
+
+
 def test_one_state_dumps_to_one_file_and_a_failed_write_leaves_the_old_one(fake, home, monkeypatch):
     types, enums = _world()
     _serve(fake, types, enums, per_page=1)
@@ -361,7 +379,7 @@ def test_the_cli_verb_and_the_mcp_tool(fake, home, capsys):
 
     async def body(mcp):
         listed = {tool.name: tool for tool in (await mcp.list_tools()).tools}
-        return listed, await mcp.call_tool('sdk_dump', {}), await mcp.call_tool('sdk_dump', {'file': 'x'})
+        return listed, await mcp.call_tool('sdk_dump', {}), await mcp.call_tool('sdk_dump', {'out': 'x'})
 
     async def go():
         client = Client(fake.prefix, fake.pid, stall=5.0)
@@ -417,7 +435,7 @@ def test_ambiguous_not_found_unavailable_and_another_module_shapes(fake, home):
     types, enums = _world()
     walker = {
         'GObjects': {'status': 'found', 'rva': 0x1010, 'module': 'Core.dll', 'what': 'w', 'how': 'h'},
-        'GNames': {'status': 'outside', 'addr': 0x7ff000001000, 'what': 'w', 'how': 'h; in no loaded module'},
+        'GNames': {'status': 'outside', 'address': 0x7ff000001000, 'what': 'w', 'how': 'h; in no loaded module'},
         'GWorld': {'status': 'ambiguous', 'count': 9, 'more': True, 'candidates': [0x5a0008, 0x5a0010],
                    'what': 'w', 'how': 'h'},
         # GEngine missing: the walker gave nothing
@@ -426,7 +444,7 @@ def test_ambiguous_not_found_unavailable_and_another_module_shapes(fake, home):
     summary = _dump(fake)
     row = _rows(summary['path'])[0]
     assert row['GObjects'] == {'status': 'found', 'rva': '0x1010', 'module': 'Core.dll', 'what': 'w', 'how': 'h'}
-    assert row['GNames'] == {'status': 'outside', 'addr': '0x7ff000001000', 'what': 'w', 'how': 'h; in no loaded module'}
+    assert row['GNames'] == {'status': 'outside', 'address': '0x7ff000001000', 'what': 'w', 'how': 'h; in no loaded module'}
     assert row['GWorld'] == {'status': 'ambiguous', 'count': 9, 'more': True, 'candidates': ['0x5a0008', '0x5a0010'],
                              'what': 'w', 'how': 'h'}
     assert row['GEngine'] == {'status': 'unavailable', 'how': 'the walker gave nothing'}
@@ -464,7 +482,7 @@ def _with_functions():
         _fire(),
         {'name': 'Reset', 'flags': 0x400, 'parms_size': 0, 'exec': {'rva': 0x10, 'module': 'Core.dll'},
          'params': {}},
-        {'name': 'Spin', 'flags': 0x400, 'parms_size': 0, 'exec': {'addr': 0x7ff000002000}, 'params': {}}])
+        {'name': 'Spin', 'flags': 0x400, 'parms_size': 0, 'exec': {'address': 0x7ff000002000}, 'params': {}}])
     types[1] = dict(types[1], functions={})
     return types, enums
 

@@ -118,7 +118,7 @@ else
 end
 local info = ue.info(fn)
 local owner = info.outer and ue.info(info.outer)
-local out = {fn = fn, addr = info.address, name = info.name, owner = owner and owner.name or nil,
+local out = {fn = fn, address = info.address, name = info.name, owner = owner and owner.name or nil,
              code = rl.bin(ue.script(fn))}
 if events and owner and string.sub(info.name, 1, 16) == 'ExecuteUbergraph' then
   local ok_f, funcs = pcall(ue.funcs, info.outer)
@@ -333,7 +333,7 @@ class Tools:
                    regions: bool = True, session: str | None = None, timeout: float | None = None,
                    max_chars: int | None = None) -> Answer:
         """What n (8) qwords at an address (or an object's, at offset) hold, a row each: object, module (with
-        `label` where the host's checked labels name the value; `addr_label` the qword's own address), heap,
+        `label` where the host's checked labels name the value; `address_label` the qword's own address), heap,
         value (with name_hint) or unreadable."""
         outcome = await self.client.run(chunk=PEEK_CHUNK, args=convert_args([target, offset, n, bool(owner),
                                                                               bool(regions)]),
@@ -341,7 +341,7 @@ class Tools:
         value = outcome.envelope.get('value')
         if outcome.ok and isinstance(value, dict) and self.code.labels and isinstance(value.get('rows'), list):
             rows = [row for row in value['rows'] if isinstance(row, dict)]
-            wanted = {row.get('addr') for row in rows} | {row.get('ptr') for row in rows if row.get('kind') == 'module'}
+            wanted = {row.get('address') for row in rows} | {row.get('ptr') for row in rows if row.get('kind') == 'module'}
             try:
                 known = await self.code.label_names(wanted, outcome.notices)
             except CallFailed as error:
@@ -350,8 +350,8 @@ class Tools:
             for row in rows:
                 if row.get('kind') == 'module' and row.get('ptr') in known:
                     row['label'] = known[row['ptr']]
-                if row.get('addr') in known:
-                    row['addr_label'] = known[row['addr']]
+                if row.get('address') in known:
+                    row['address_label'] = known[row['address']]
         return self._answer('peek', outcome, session=session or None, kept=bool(session), max_chars=max_chars,
                             rename=True)
 
@@ -436,7 +436,7 @@ class Tools:
             for other in found['others']:
                 offsets = []
                 for statement in kismet.decode(bytes(other.get('code') or b'')).statements:
-                    kismet.entries(statement, found.get('addr'), offsets)
+                    kismet.entries(statement, found.get('address'), offsets)
                 events += [(offset, other.get('name')) for offset in offsets]
             value['events'] = [{'offset': kismet.target(offset), 'function': name}
                                for offset, name in sorted(events, key=lambda event: event[0])]
@@ -485,14 +485,15 @@ class Tools:
         return self._answer('export_layout', outcome, session=None, kept=False, max_chars=max_chars, options=plain)
 
     async def sdk_dump(self, *, timeout: float | None = None, functions: bool | None = None,
-                       max_chars: int | None = None) -> Answer:
-        """Walk every loaded class, struct and enum into this build's SDK file, merged with what it holds."""
+                       file: str | None = None, max_chars: int | None = None) -> Answer:
+        """Walk every loaded class, struct and enum into this build's SDK file, merged with what it holds, or
+        into `file`, written fresh."""
         started = time.monotonic()
         try:
             value = await export_module.dump_sdk(
                 self.client, timeout=export_module.DEFAULT_SDK_TIMEOUT if timeout is None else timeout,
                 functions=export_module.SDK_FUNCTIONS if functions is None else functions,
-                names=self.names.sdk_row if self.names is not None else None)
+                names=self.names.sdk_row if self.names is not None else None, file=file or None)
             envelope = {'ok': True, 'value': value}
         except CallFailed as error:
             envelope = failed(0, error.kind, error.message)

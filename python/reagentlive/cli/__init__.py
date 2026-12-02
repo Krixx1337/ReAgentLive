@@ -8,7 +8,7 @@
                                                      sig-bytes, labels-sign, labels-port, labels-check
     python -m reagentlive export-labels --file PATH [--module NAME] [--kinds exec,vtable]
     python -m reagentlive export-layout --file PATH [--closure N] TYPE...
-    python -m reagentlive sdk-dump [--timeout S] [--no-functions]   every loaded type into <home>/sdk/<build key>.jsonl (merged)
+    python -m reagentlive sdk-dump [--timeout S] [--no-functions] [--file F]   every loaded type into <home>/sdk/<build key>.jsonl (merged), or F (fresh)
     python -m reagentlive assets-export [--match T] [--max N] CLASS...   live objects to <home>/assets/<build key>/
     python -m reagentlive verb <name> [key=value...]       a --project host verb (verbs/project.py)
     python -m reagentlive mod run <file.lua>... [--name N]...   tick mods in the foreground until Ctrl+C (mod_run.py)
@@ -146,6 +146,7 @@ def parser() -> argparse.ArgumentParser:
     sdk.add_argument('--timeout', type=float, default=None, help='seconds per page of the walk (default 120)')
     sdk.add_argument('--no-functions', dest='functions', action='store_false',
                      help="leave out each class's functions (kept from an earlier dump)")
+    sdk.add_argument('--file', default=None, help="write a fresh, unmerged file here instead of the build's SDK file")
     sdk.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
     assets = commands.add_parser('assets-export', parents=[common],
                                  help="each live object of the classes to its own JSON file (this build's folder)")
@@ -238,7 +239,8 @@ async def _command(args, tools, client) -> int:
     elif args.command == 'mod':
         return await mod_run.run(tools, args.mods)
     elif args.command == 'sdk-dump':
-        answer = await tools.sdk_dump(timeout=args.timeout, functions=args.functions, max_chars=args.max_chars)
+        answer = await tools.sdk_dump(timeout=args.timeout, functions=args.functions, file=args.file,
+                                     max_chars=args.max_chars)
     elif args.command == 'assets-export':
         answer = await tools.assets_export(args.classes, match=args.match, max=args.max, timeout=args.timeout,
                                            max_chars=args.max_chars)

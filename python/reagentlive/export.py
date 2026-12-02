@@ -636,8 +636,8 @@ def _sdk_function_rows(item: dict) -> list[dict] | None:
             row['exec'] = hex(entry['rva'])
             if entry.get('module'):
                 row['exec_module'] = entry['module']
-        elif isinstance(entry, dict) and isinstance(entry.get('addr'), int):
-            row['exec_addr'] = hex(entry['addr'])
+        elif isinstance(entry, dict) and isinstance(entry.get('address'), int):
+            row['exec_addr'] = hex(entry['address'])
         row['parms_size'] = int(fn.get('parms_size') or 0)
         if fn.get('return_offset') is not None:
             row['return_offset'] = hex(int(fn['return_offset']))
@@ -653,7 +653,7 @@ def _sdk_enum_row(item: dict) -> dict:
             'path': item['path'], 'package': item.get('package'), 'flags': int(item.get('flags') or 0)}
 
 
-_GLOBAL_KEYS = ('status', 'rva', 'module', 'count', 'more', 'candidates', 'addr', 'slot', 'check', 'vtables',
+_GLOBAL_KEYS = ('status', 'rva', 'module', 'count', 'more', 'candidates', 'address', 'slot', 'check', 'vtables',
                 'agree', 'others', 'others_more', 'what', 'how')
 
 
@@ -666,13 +666,13 @@ def _sdk_globals_row(found: dict, module: str, size: int, timestamp: int) -> dic
         if not isinstance(entry, dict):
             entry = {'status': 'unavailable', 'how': 'the walker gave nothing'}
         entry = dict(entry)
-        for key in ('rva', 'addr'):
+        for key in ('rva', 'address'):
             if isinstance(entry.get(key), int) and not isinstance(entry[key], bool):
                 entry[key] = hex(entry[key])
         if isinstance(entry.get('candidates'), list):
             entry['candidates'] = [hex(int(c)) for c in entry['candidates']]
         if isinstance(entry.get('others'), list):
-            entry['others'] = [{key: hex(value) if key in ('rva', 'addr') and isinstance(value, int) else value
+            entry['others'] = [{key: hex(value) if key in ('rva', 'address') and isinstance(value, int) else value
                                 for key, value in other.items()} for other in entry['others']
                                if isinstance(other, dict)]
         row[name] = {key: entry[key] for key in _GLOBAL_KEYS if key in entry} | \
@@ -797,9 +797,10 @@ def _deadline_killed(outcome) -> bool:
 
 
 async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: int = SDK_PAGE_ROWS,
-                   functions: bool = SDK_FUNCTIONS, names=None) -> dict:
+                   functions: bool = SDK_FUNCTIONS, names=None, file: str | None = None) -> dict:
     """Walks every loaded class, script struct and enum into this build's SDK file (`sdk_path`), merged with
-    the rows already there: a type or enum seen again replaces its rows (a type's fields with it, and its
+    the rows already there, or into `file` (the caller's path), written fresh from this walk alone and never
+    merged: a type or enum seen again replaces its rows (a type's fields with it, and its
     functions when they were walked and read), one not seen is kept, a new one is added. Rows are sorted by
     path (fields by offset, functions by name): one state, one file. functions: each class's own functions.
     names: the host's names (names.HostNames.sdk_row) giving each row its `readable` name; without it no row
@@ -807,7 +808,7 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
     started = time.monotonic()
     key = _check_outcome(await client.run(chunk=MODULE_KEY_CHUNK, args=[None], timeout=min(timeout, 30.0)))
     module, size, timestamp = key['module'], int(key['size']), int(key['timestamp'])
-    path = sdk_path(module, timestamp, size)
+    path = os.path.abspath(file) if file else sdk_path(module, timestamp, size)
 
     waited = min(timeout, SDK_TICK_WAIT)
     probe = await client.run(chunk=SDK_TICK_CHUNK, timeout=waited)
@@ -863,7 +864,7 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
         error = outcome.envelope.get('error') or {}
         globals_error = f"{error.get('kind', 'agent')}: {error.get('message', '')}"
 
-    types, fields, functions_, enums, globals_row, dropped = _read_sdk(path)
+    types, fields, functions_, enums, globals_row, dropped = ({}, {}, {}, {}, None, 0) if file else _read_sdk(path)
 
     def all_paths(types, enums, fields, functions_):
         # A function's key is apart from a field's: the two may share a path.
@@ -916,6 +917,7 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
 
     result = {
         'path': path,
+        'merged': not file,
         'module': module,
         'types': len(types),
         'fields': sum(len(rows) for rows in fields.values()),
