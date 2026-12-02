@@ -40,6 +40,9 @@ from .printers import ref_text
 CONFIG = 'reagentlive.json'
 IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 PRELUDE_ROWS = 4096          # alias rows one call carries, at most
+PARTIAL_ROWS = 128           # rows one partial word adds, at most (field_find's text matches readable names)
+PARTIAL_MIN = 4              # the shortest word matched inside readable names
+LITERAL = re.compile(r"\"([^\"\\\n]*)\"|'([^'\\\n]*)'")   # a Lua string literal's text, one line
 PRELUDE_CACHE = 64
 ROW_NAME_KEYS = ('name', 'field')
 MEMBER_LINE = re.compile(r'^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)$')
@@ -142,6 +145,23 @@ class NameMap:
             return entry.name
         return None
 
+    def containing(self, word: str) -> list[str]:
+        """The readable names (as `bare` keys) holding word (a `bare` key), at most PARTIAL_ROWS; kept per map
+        version."""
+        cache = getattr(self, '_containing', None)
+        if cache is None or cache[0] != self.version:
+            cache = self._containing = (self.version, {})
+        found = cache[1].get(word)
+        if found is None:
+            found = []
+            for key in self.readable:
+                if word in key and key != word:
+                    found.append(key)
+                    if len(found) >= PARTIAL_ROWS:
+                        break
+            cache[1][word] = found
+        return found
+
     def owners(self, owner: str) -> list[str]:
         """An entry's owner and the raw names it stands for."""
         out = [owner]
@@ -238,6 +258,22 @@ def _lua_value(value) -> str:
     return '{' + ','.join(_lua_value(item) for item in value) + '}'
 
 
+def partial_words(texts) -> set[str]:
+    """Words a text filter may match inside readable names: the identifiers in a chunk's or file's string
+    literals and in plain text arguments, PARTIAL_MIN long or more, when some text calls field_find (whose
+    text filter matches part of a name); else none."""
+    if not any(isinstance(text, str) and 'field_find' in text for text in texts):
+        return set()
+    out: set[str] = set()
+    for text in texts:
+        if not isinstance(text, str):
+            continue
+        pieces = [a or b for a, b in LITERAL.findall(text)] if ('"' in text or "'" in text) else [text]
+        for piece in pieces:
+            out.update(bare(word) for word in IDENTIFIER.findall(piece) if len(word) >= PARTIAL_MIN)
+    return out
+
+
 def mentioned(texts) -> set[str]:
     """Every identifier in the texts (and in the strings of lists and maps among them), as `bare` keys."""
     out: set[str] = set()
@@ -275,6 +311,8 @@ class HostNames:
                 if self.native is not None:
                     self.native.fresh()
                     words |= {bare(m.owner) for m in self.native.members}
+                for word in sorted(partial_words(texts)):
+                    words.update(self.map.containing(word))
                 for word in sorted(words):
                     for raw, entry in self.map.readable.get(word, ()):
                         owners = tuple(self.map.owners(entry.owner)) if entry.owner else None

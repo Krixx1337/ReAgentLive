@@ -38,7 +38,7 @@ local check = check
 check.namespace(U, 'unreal')
 
 local ue, rl = ue, rl
-local type, ipairs, error, pcall, tostring, getmetatable = type, ipairs, error, pcall, tostring, getmetatable
+local type, ipairs, pairs, error, pcall, tostring, getmetatable = type, ipairs, pairs, error, pcall, tostring, getmetatable
 local mtype, mmin, mmax = math.type, math.min, math.max
 local sformat, slower, sfind = string.format, string.lower, string.find
 local tconcat, tinsert = table.concat, table.insert
@@ -154,11 +154,12 @@ function P.path(info)
   return tconcat(parts, '.')
 end
 
--- {ref, addr, index, serial?, name, class, outer?, path, flags, super?, size?}
+-- {ref, address, index, serial?, name, class, outer?, path, flags, super?, size?}
 function U.describe(x)
+  P.enter()
   local r = U.ref(x)
   local i = ue.info(r)
-  local row = {ref = r, addr = i.address, index = i.index, name = i.name, class = i.class_name, flags = i.flags,
+  local row = {ref = r, address = i.address, index = i.index, name = i.name, class = i.class_name, flags = i.flags,
                path = P.path(i)}
   if i.serial ~= 0 then row.serial = i.serial end
   if i.outer then row.outer = ue.info(i.outer).name end
@@ -203,6 +204,7 @@ P.prop_names = named
 -- inherited fields left out and naming the structs they come from.
 local FieldsOptions = {'own:boolean', 'depth:count'}
 function U.fields(x, opts)
+  P.enter()
   opts = check.options(opts, FieldsOptions, 'unreal.fields')
   local t = U.type(x)
   local depth = opts and (opts.depth or (opts.own and 1))
@@ -277,6 +279,7 @@ end
 -- matching {type, class, struct, array} declared by owner (or any owner).
 local FieldOptions = {'name', 'owner', 'type', 'class', 'struct', 'array'}
 function U.field(x, opts)
+  P.enter()
   if type(opts) == 'string' then opts = {name = opts} end
   if type(opts) ~= 'table' then error('unreal.field: give a field name or {name, owner, type, class, struct, array}', 2) end
   check.options(opts, FieldOptions, 'unreal.field')
@@ -329,6 +332,7 @@ end
 -- ProcessEvent on the object they would run another function. An interface
 -- list that does not read lists nothing more. It breathes between classes.
 function U.functions(x)
+  P.enter()
   local t, out, depth, chain = U.type(x), {}, 0, {}
   while t and depth < 64 do
     chain[#chain + 1] = t
@@ -374,19 +378,22 @@ function U.enum(x)
   return ue.enum(U.ref(x))
 end
 
--- unreal.overrides(x [, {n, offset, first, max}]): x's class (x a class or
--- an object) against its super class, by their default objects' virtual
--- tables (the table at offset, 0). Each table ends where the walk meets
--- another table (one some default object holds: its own or a native
+-- unreal.overrides(x [, {length, offset, first, max, slots}]): x's class (x
+-- a class or an object) against its super class, by their default objects'
+-- virtual tables (the table at offset, 0). Each table ends where the walk
+-- meets another table (one some default object holds: its own or a native
 -- part's, stop 'next_table'), an entry that is no code ('not_code'), an
--- unreadable one or n slots (1024, up to 4096: 'cap'). Rows are the slots
--- that differ, from slot first (0), at most max (64; more: the slot to pass
--- as first): {slot, rva, super_rva, module?, super_module? (when not the
--- process image), name? (the ProcessEvent slot)}; a slot past the super's
--- last is added (super_rva nil). differ counts them all. note: both share
--- one table (a Blueprint class), the end is a guess, or the class's table is
--- shorter than its super's.
-local OverrideOptions = {'n', 'offset', 'first', 'max'}
+-- unreadable one or length slots (1024, up to 4096: 'cap'; it bounds the
+-- table, not the rows). Rows are the slots that differ, from slot first
+-- (0), at most max (64): {slot, rva, super_rva, module?, super_module?
+-- (when not the process image), name? (the ProcessEvent slot)}; a slot past
+-- the super's last is added (super_rva nil). differ counts them all; more:
+-- true when max cut the rows, next_first then the slot to pass as first.
+-- slots (a slot or a list of them): rows for those slots alone, a slot that
+-- does not differ with same = true. note: both share one table (a Blueprint
+-- class), the end is a guess, the class's table is shorter than its super's,
+-- or first or a slot asked lies past the table's end.
+local OverrideOptions = {'length:count', 'offset:index', 'first:index', 'max:count', 'slots'}
 P.MaxDefaultBytes = 4096
 local TableBatch = 1024
 local function default_table(class, what, offset)
@@ -442,7 +449,7 @@ local function table_starts(m)
   P.table_starts = {base = m.base, set = set}
   return set
 end
--- Entry slot of the table at t: {addr, rva, name (its module)}, or nil and why past its end (no
+-- Entry slot of the table at t: {address, rva, name (its module)}, or nil and why past its end (no
 -- code, unreadable). seen keeps the modules met so far with their code sections.
 local function entry(t, slot, seen)
   local a = t + slot * 8
@@ -450,7 +457,7 @@ local function entry(t, slot, seen)
   local v = mem.u64(a)
   local function placed(m)
     for _, s in ipairs(m.code) do
-      if v >= s.addr and v - s.addr < s.size then return {addr = v, rva = v - m.base, name = m.name} end
+      if v >= s.addr and v - s.addr < s.size then return {address = v, rva = v - m.base, name = m.name} end
     end
     return nil, 'not_code'
   end
@@ -492,10 +499,19 @@ function U.overrides(x, opts)
   end
   local up = ue.super(class)
   if not up then error(sformat('unreal.overrides: %s has no super class', ue.info(class).name), 2) end
-  count_option(opts.n, 1, 4096, 'n')
+  count_option(opts.length, 1, 4096, 'length')
   count_option(opts.first, 0, 4095, 'first')
   count_option(opts.max, 1, 4096, 'max')
-  local n, offset, first, max = opts.n or 1024, opts.offset or 0, opts.first or 0, opts.max or 64
+  local n, offset, first, max = opts.length or 1024, opts.offset or 0, opts.first or 0, opts.max or 64
+  local wanted
+  if opts.slots ~= nil then
+    local list = type(opts.slots) == 'table' and opts.slots or {opts.slots}
+    wanted = {}
+    for _, s in ipairs(list) do
+      if mtype(s) ~= 'integer' or s < 0 or s > 4095 then error('unreal.overrides: slots is a slot or a list of slots, 0 to 4095', 2) end
+      wanted[s] = true
+    end
+  end
   if mtype(offset) ~= 'integer' or offset < 0 or offset % 8 ~= 0 then
     error('unreal.overrides: offset is a part\'s offset in the object, a multiple of 8', 2)
   end
@@ -517,28 +533,40 @@ function U.overrides(x, opts)
     local e, why = entry(mine, slot, seen)
     if not e then out.slots, out.stop = slot, why break end  -- changed since it was measured
     local s = slot < out.super_slots and entry(theirs, slot, seen) or nil
-    if not s or s.addr ~= e.addr then
-      out.differ = out.differ + 1
-      if slot >= first then
-        if #out.rows >= max then
-          out.more = out.more or slot
-        else
-          local row = {slot = slot, rva = e.rva, super_rva = s and s.rva or nil}
-          if e.name ~= image then row.module = e.name end
-          if s and s.name ~= image then row.super_module = s.name end
-          if slot == pe then row.name = 'ProcessEvent' end
-          out.rows[#out.rows + 1] = row
-        end
+    local differs = not s or s.address ~= e.address
+    if differs then out.differ = out.differ + 1 end
+    if (wanted and wanted[slot]) or (not wanted and differs and slot >= first) then
+      if #out.rows >= max then
+        if not out.more then out.more, out.next_first = true, slot end
+      else
+        local row = {slot = slot, rva = e.rva, super_rva = s and s.rva or nil}
+        if e.name ~= image then row.module = e.name end
+        if s and s.name ~= image then row.super_module = s.name end
+        if slot == pe then row.name = 'ProcessEvent' end
+        if not differs then row.same = true end
+        out.rows[#out.rows + 1] = row
       end
     end
     if (slot & 63) == 63 then P.breathe() end
   end
   local guess = out.stop ~= 'next_table' and not native.rtti(mine)
-  if out.slots < out.super_slots then
-    out.note = 'the class\'s table ends before its super class\'s: one of the two ends is wrong; bound them with n'
+  local past = {}
+  if wanted then
+    for s in pairs(wanted) do
+      if s >= out.slots then past[#past + 1] = s end
+    end
+    table.sort(past)
+  elseif first > 0 and first >= out.slots then
+    past[1] = first
+  end
+  if #past > 0 then
+    out.note = sformat("slot %s lies past the table's end (%d slots, stop %s): slots count from 0; length "
+      .. 'bounds the table, max the rows', tconcat(past, ', '), out.slots, out.stop)
+  elseif out.slots < out.super_slots then
+    out.note = 'the class\'s table ends before its super class\'s: one of the two ends is wrong; bound them with length'
   elseif guess then
     out.note = sformat('no run-time type information and no next table found: the end (%s) may run on into '
-      .. 'the next table (rows past its real end belong to that one): bound it with n', out.stop)
+      .. 'the next table (rows past its real end belong to that one): bound it with length', out.stop)
   end
   return out
 end

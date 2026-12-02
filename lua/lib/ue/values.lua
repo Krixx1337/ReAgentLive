@@ -27,7 +27,11 @@
 -- {hex, byte_count, truncated}; a UInt64 past 2^63 as its decimal text; an
 -- FText as its display string through ue.text, read at its address in the
 -- same step ({text = false, error} when the engine cannot make one, or for
--- bytes that were not read from memory).
+-- bytes that were not read from memory); a delegate as {object, fn} (the
+-- bound object as a weak pointer reads, the function's name; false when
+-- unbound), a multicast one as {count, bound = {{object, fn}, ...},
+-- truncated?} (its invocation list, elements at most), a sparse multicast
+-- one as {sparse = true, bound} (its list lives in engine storage).
 -- A decoded struct also indexes by a host's readable member names (those its
 -- chunk mentions: names.lua), so last.rows[1].row.Readable finds the raw
 -- key; its keys (pairs) stay the raw ones.
@@ -234,7 +238,7 @@ local function pointer(address)
   if address == 0 then return false end
   local r = ue.object(address)
   if r then return object_row(r) end
-  return {addr = address}
+  return {address = address}
 end
 
 local function weak(index, serial)
@@ -285,7 +289,7 @@ end
 local function array(prop, bytes, ctx, depth, from, limit, at)
   local data, count, capacity = sunpack('<i8i4i4', bytes)
   local inner = prop.inner
-  local out = {count = count, addr = data ~= 0 and data or nil}
+  local out = {count = count, address = data ~= 0 and data or nil}
   if count < 0 or capacity < count or not inner or inner.elem_size <= 0 or (count > 0 and data == 0) then
     out.rows_error = 'not a valid array header, or its element type is unknown'
     ctx.truncated = true
@@ -316,6 +320,38 @@ local function array(prop, bytes, ctx, depth, from, limit, at)
     out.truncated = true
     out.next = from + shown
   end
+  return out
+end
+
+-- An FScriptDelegate at pos: {object (a weak pointer as weak reads it), fn (the function's name)}, false
+-- when unbound.
+local MaxInvocations = 4096
+local function delegate(bytes, pos)
+  local index, serial, name, number = sunpack('<i4i4i4i4', bytes, pos)
+  if index == 0 and serial == 0 and name == 0 then return false end
+  return {object = weak(index, serial), fn = name_of(name, number)}
+end
+
+-- A multicast delegate's invocation list (a TArray of FScriptDelegate): {count, bound, truncated?}.
+local function invocation_list(bytes, ctx, at)
+  local data, count, capacity = sunpack('<i8i4i4', bytes)
+  if count == 0 then return {count = 0, bound = {}} end
+  if count < 0 or capacity < count or data == 0 or count > MaxInvocations then
+    ctx.truncated = true
+    return {count = count, error = 'not a valid invocation list'}
+  end
+  local shown = mmin(count, ctx.elements)
+  local mark = ctx.sources and #ctx.sources or 0
+  keep_source(ctx, at, bytes)
+  local all, why = read(ctx, data, shown * 16)
+  P.release_sources(ctx, mark)
+  if not all then
+    ctx.truncated = true
+    return {count = count, error = why}
+  end
+  local out = {count = count, bound = {}}
+  for i = 1, shown do out.bound[i] = delegate(all, (i - 1) * 16 + 1) end
+  if shown < count then out.truncated = true end
   return out
 end
 
@@ -591,7 +627,7 @@ local function instanced(bytes, ctx, depth, nest, at)
   local t, data = sunpack('<i8i8', bytes)
   if t == 0 then return false end
   local r = ue.object(t)
-  local out = {struct = r and object_row(r) or {addr = t}}
+  local out = {struct = r and object_row(r) or {address = t}}
   if not r or data == 0 or nest >= MaxStructs then return out end
   local fine, members = pcall(P.members, r, ctx.memo)
   if not fine then
@@ -681,6 +717,16 @@ decode = function(prop, bytes, ctx, depth, nest, at)
     local ok, text = pcall(ue.text, at)
     if ok then return text end
     return {text = false, error = tostring(text)}
+  end
+  if t == 'DelegateProperty' and n == 16 then
+    source_at(ctx, at, bytes)
+    return delegate(bytes, 1)
+  end
+  if (t == 'MulticastInlineDelegateProperty' or t == 'MulticastDelegateProperty') and n == 16 then
+    return invocation_list(bytes, ctx, at)
+  end
+  if t == 'MulticastSparseDelegateProperty' and n >= 1 then
+    return {sparse = true, bound = sbyte(bytes, 1) ~= 0}
   end
   if (t == 'SoftObjectProperty' or t == 'SoftClassProperty') and (n == 40 or n == 48) then return soft(bytes, ctx, at, prop) end
   if t == 'ArrayProperty' and n == 16 then

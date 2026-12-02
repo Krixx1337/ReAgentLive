@@ -100,6 +100,18 @@ def test_a_call_carries_only_the_names_it_mentions_and_the_native_members(host):
     assert names.lua_text('a"b\\c\né') == '"a\\034b\\092c\\010\\195\\169"'
 
 
+def test_a_field_find_text_carries_the_readable_names_holding_it(host):
+    # field_find's text matches part of a name: a call that runs it carries every readable name holding a
+    # quoted word (or a plain text argument), so a part of a readable name finds the obfuscated field.
+    text = host.prelude(["return unreal.field_find{text = 'peed'}"])
+    assert '"_bbb"' in text and '"_aaa"' not in text
+    assert '"_bbb"' in host.prelude(['local a = ...; return unreal.field_find{text = a}', 'spee'])
+    # Without field_find only whole names go, and short words never widen.
+    assert '"_bbb"' not in (host.prelude(["return unreal.get(x, 'peed')"]) or '')
+    assert names.partial_words(["unreal.field_find{text = 'abc'}"]) == set()
+    assert names.partial_words(['unreal.field_find{text = "FallDamage"}']) == {'falldamage'}
+
+
 def test_the_native_members_file_reads_and_appends(tmp_path, host):
     native = host.native
     native.fresh()

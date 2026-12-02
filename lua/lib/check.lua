@@ -11,7 +11,10 @@
 --   low, so it never yields;
 -- check.hint(name, names): '; did you mean A or B?' from check.near, or '';
 -- check.namespace(t, name): reading a missing key of the library table t
---   raises with the closest names; test an optional member with rawget.
+--   raises with the closest names; test an optional member with rawget;
+-- check.rows(list, where): marks a rows list a call returns first: reading
+--   a text key of it (rows.rows, rows.more) raises saying the list is the
+--   rows itself and more and note come as the next values; returns list.
 -- Kinds: string, boolean, integer, index (0 or more), count (1 or more),
 --   number, table, function; an entry without one takes any value.
 -- Example: check.options(opts, {'text:string', 'max:count', 'cursor'}, 'my.scan')
@@ -198,4 +201,20 @@ function C.namespace(t, name)
     error(name .. ' has no ' .. tostring(key) .. hint, 2)
   end})
   return t
+end
+
+-- A rows list returned first: a text key read on it is a caller expecting
+-- the typed tools' {rows, more, note} wrapping.
+local RowsMeta = {}
+function C.rows(list, where)
+  local meta = RowsMeta[where]
+  if not meta then
+    meta = {__index = function(_, key)
+      if type(key) ~= 'string' then return nil end
+      error(where .. ' returns the rows list itself (r[1], #r), not {rows = ...}; no ' .. key
+            .. ' key: take more and note as its next values (local rows, more, note = ' .. where .. '{...})', 2)
+    end}
+    RowsMeta[where] = meta
+  end
+  return setmetatable(list, meta)
 end

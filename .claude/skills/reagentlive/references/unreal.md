@@ -47,7 +47,10 @@
 - **Which class has a field** (about health, of class Y, a float, a
   struct X): `unreal.field_find{text, type, class, owner, struct}`, every
   class and struct's own fields, all filters ANDed, any case; on obfuscated
-  names filter by `type`, `class` or `struct`. A page of `max` (200) rows
+  names filter by `type`, `class` or `struct`. With the host's names on,
+  `text` also matches readable names and `class`, `owner`, `struct` take
+  them. `struct` finds fields holding that struct; a struct's own fields
+  are `owner` (a `note` says so). A page of `max` (200) rows
   gives `after` (its second value): pass it back. A full walk spans many
   ticks.
 - **The SDK file:** `sdk_dump` (CLI `sdk-dump`) writes every loaded class,
@@ -55,7 +58,8 @@
   (layout rows plus `path`; IDA's `import_layouts` reads it). Dump once in
   a match, then grep the file before spending live calls. A type missing
   from it may just not be loaded: ask the live game, then dump again (a
-  re-run merges). Each class's own functions are `"kind":"function"` rows
+  re-run merges). `file` (CLI `--file`) writes a fresh file from this walk
+  alone instead, never merged, the build's file untouched (`merged: false`). Each class's own functions are `"kind":"function"` rows
   (`<type path>:<name>`): flags, `exec` (the native entry's RVA),
   `parms_size`, `return_offset` and `params` (name, type, offset, size,
   CPF flags, held types); `functions=false` skips them. Its first row,
@@ -86,13 +90,15 @@
   path) gives its flags, exec RVA and params, out and return marked.
 - **Which virtuals a class overrides:** `unreal.overrides(class)` compares
   its default object's virtual table with its super class's and gives the
-  differing slots with both RVAs (`disasm` each), 64 at most (`more`:
-  the slot to pass as `first`; `differ` counts them all). A Blueprint
+  differing slots with both RVAs (`disasm` each), `max` (64) at most
+  (`more` true, `next_first` the slot to pass as `first`; `differ` counts
+  them all). `slots = {292, 293}` answers those slots alone (`same`: not
+  overridden); `length` bounds the table, not the rows. A Blueprint
   class shares its native parent's table: ask about that one. With no
   RTTI each table ends at the next table some default object holds
   (`stop: "next_table"`, trustworthy) or at its first entry that is no
   code (`"not_code"`, a guess: a `note` says so, and rows past the real
-  end belong to the next table); bound it with `n`. A class's table is
+  end belong to the next table); bound it with `length`. A class's table is
   never shorter than its super's: a `note` flags one that reads so.
 
 ## Proxies
@@ -114,7 +120,7 @@ return {hp = pawn.Health, x = loc.X, team = pawn.PlayerState.TeamId}
   `n` pages that container only: containers nested in its rows keep 16
   unless its fifth argument gives `{elements}`; or read a nested one by
   its path, `'Field[3].Inner'`).
-  A copy's missing member raises too; `next`, `truncated`, `from`, `addr`,
+  A copy's missing member raises too; `next`, `truncated`, `from`, `address`,
   `error` and a soft reference's `object` (none loaded) and `mismatch` read
   nil when absent.
 - `p:Fn{Name = value}`: every input by name, none left out; a world
@@ -197,7 +203,10 @@ options table and returns its rows (a list) first, then `more` (true when
 `max` cut them) or the cursor to pass back, then a summary or note (`route` answers one table):
 `local rows, more = unreal.find{...}`; a chunk returning the call itself
 answers a list of those values, so return `{rows = rows, more = more}`.
-The `find` and `each` tools always answer `{rows, more, note?}`.
+The `find` and `each` tools always answer `{rows, more, note?}`; in a
+chunk `r.rows` on the list raises saying so (`r[1]` is the first row).
+`get` with `nonzero` on an object with no non-zero fields (a package)
+answers an empty table: not a miss.
 
 Scans span ticks and finish across a loading screen: `unreal.census`
 (instances per class), `unreal.field_find` (fields by name, type or held

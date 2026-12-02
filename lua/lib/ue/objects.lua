@@ -3,7 +3,8 @@
 --   by name text and/or class (or a parent class), as rows {ref, name,
 --   class, outer}, then more (true when max cut them) and a note; first:
 --   stop at max rows (more is then nil); accept(ref, info): keep only the
---   objects it returns true for, before max. A name, class or outer may be
+--   objects it returns true for, before max (the rows list comes first: r[1],
+--   never r.rows; a text key read on it raises). A name, class or outer may be
 --   a path name (/Script/Pkg.Object: the outers' exact names joined by . or
 --   :, as describe's path and the SDK dump's path give it);
 -- unreal.each{class, fields, outer, live, max, where}: one row per object
@@ -272,7 +273,8 @@ local FindOptions = {'name:string', 'class:string', 'outer', 'exact:boolean', 'l
                      'first:boolean', 'accept:function'}
 function U.find(args)
   if type(args) == 'string' then args = {name = args} end
-  return walk(check.options(args, FindOptions, 'unreal.find') or {})
+  local rows, more, note = walk(check.options(args, FindOptions, 'unreal.find') or {})
+  return check.rows(rows, 'unreal.find'), more, note
 end
 
 -- The name-to-ref cache: what was asked (a kind and the name) to its ref,
@@ -327,7 +329,7 @@ function U.each(args)
     end)
     if ok and (not where or where(row)) then out[#out + 1] = row end
   end
-  return out, more, note
+  return check.rows(out, 'unreal.each'), more, note
 end
 
 local function short_err(err)
@@ -354,6 +356,7 @@ end
 -- owner), preferring pure getter when engine calls are on.
 local FollowOptions = {'class', 'name', 'owner', 'getter', 'index', 'array'}
 function U.follow(x, opts)
+  P.enter()
   if type(opts) ~= 'table' then error('unreal.follow: give {class, name, owner, getter, index, array}', 2) end
   check.options(opts, FollowOptions, 'unreal.follow')
   local r, how
@@ -456,6 +459,7 @@ local function from_world(steps)
     hows[#hows + 1] = step.name .. ': ' .. tostring(how)
     if not r then return nil, tconcat(hows, '; ') end
     x = r
+    P.breathe()   -- a cold step reads type chains: room for the next one, or the next tick
   end
   return x, tconcat(hows, '; ')
 end

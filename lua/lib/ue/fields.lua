@@ -15,7 +15,7 @@ local check = check
 check.namespace(U, 'unreal')
 
 local ue = ue
-local ipairs, pcall = ipairs, pcall
+local ipairs, pcall, type = ipairs, pcall, type
 local slower, sfind =
   string.lower, string.find
 
@@ -29,6 +29,10 @@ local Batch = 1024
 -- struct or one deriving from it; owner: only owners that are or derive
 -- from that class or struct. Every name is matched in any case, so the
 -- type, class and struct filters find fields whose names are obfuscated.
+-- With a host's readable names (names.lua) text also matches a field's
+-- readable name, and class, struct and owner take readable names. struct
+-- finds fields that hold the struct; a struct's own fields are owner: a
+-- note says so when struct names a struct no field holds.
 -- Rows are in table order; a page ends at max rows with after, which a
 -- next call passes back to go on (the owner's slot << 16 | the fields of
 -- it already passed). An owner whose fields do not read is counted in
@@ -57,14 +61,38 @@ local function field_row(p, owner)
   return row
 end
 
+-- A class or struct name as class_matches takes it: lower case, or the set of it and the raw names a
+-- readable one stands for.
+local function wanted(name)
+  if not name then return nil end
+  local want = slower(name)
+  local raws = P.alias_raws and P.alias_raws(name)
+  if not raws then return want end
+  local set = {[want] = true}
+  for _, raw in ipairs(raws) do set[slower(raw)] = true end
+  return set
+end
+
+-- Whether a field's raw name, or a readable name the call's prelude gives it, holds text (lower case).
+local function name_holds(p, owner, text)
+  if sfind(slower(p.name), text, 1, true) then return true end
+  if not (P.readables and P.readables[p.name]) then return false end   -- most fields: no table built
+  local readables = P.readables_of({name = p.name, owner = owner, type = p.type, size = p.size})
+  if readables then
+    for _, name in ipairs(readables) do
+      if sfind(name, text, 1, true) then return true end
+    end
+  end
+  return false
+end
+
 local FieldFindOptions = {'text:string', 'type:string', 'class:string', 'owner:string', 'struct:string', 'max:count',
                           'after:index'}
 function U.field_find(args)
   args = check.options(args, FieldFindOptions, 'unreal.field_find') or {}
   local text, max, after = args.text, args.max or 200, args.after or 0
   local kind = args.type and type_name(args.type)
-  local cls, owner, struct = args.class and slower(args.class), args.owner and slower(args.owner),
-                             args.struct and slower(args.struct)
+  local cls, owner, struct = wanted(args.class), wanted(args.owner), wanted(args.struct)
   text = text ~= '' and text and slower(text) or nil
   local from, skip = after >> 16, after & 0xFFFF
   -- Per call caches, by slot: classes of classes and structs, owners, held classes, held structs.
@@ -79,8 +107,8 @@ function U.field_find(args)
   local function holds_struct(q)
     return q and q.type == 'StructProperty' and q.struct and P.class_matches(ue.info(q.struct).index, struct, structs, state)
   end
-  local function fits(p)
-    if text and not sfind(slower(p.name), text, 1, true) then return false end
+  local function fits(p, owner_name)
+    if text and not name_holds(p, owner_name, text) then return false end
     if kind and slower(p.type) ~= kind then return false end
     if cls and not (holds_class(p) or holds_class(p.inner) or holds_class(p.value)) then return false end
     if struct and not (holds_struct(p) or holds_struct(p.inner) or holds_struct(p.value)) then return false end
@@ -88,8 +116,20 @@ function U.field_find(args)
   end
   local rows, walked, fields, unreadable = {}, 0, 0, 0
   local function page(next_after)
+    local note = state.note
+    if not note and #rows == 0 and next_after == nil and args.struct and not args.owner then
+      local ok, t = pcall(P.by_name, args.struct, 'struct', function(r) return P.is_struct(r) end)
+      if ok and t then
+        local own = "its own fields: owner = '" .. args.struct .. "', or unreal.fields('" .. args.struct .. "')"
+        if (ue.info(t).class_cast & 0x20) ~= 0 then   -- a class: class finds the fields holding one
+          note = args.struct .. " is a class: class = '" .. args.struct .. "' finds the fields holding one; " .. own
+        else
+          note = 'no field holds a ' .. args.struct .. ' struct (struct finds the fields that do); ' .. own
+        end
+      end
+    end
     return rows, next_after, {owners = walked, fields = fields, unreadable = unreadable > 0 and unreadable or nil,
-                              note = state.note}
+                              note = note}
   end
   P.enter(P.Margin)
   P.wait_game()
@@ -111,7 +151,7 @@ function U.field_find(args)
             for k = (slot == from and skip or 0) + 1, #props do
               local p = props[k]
               fields = fields + 1
-              if fits(p) then
+              if fits(p, info.name) then
                 if #rows >= max then return page(slot << 16 | (k - 1)) end
                 rows[#rows + 1] = field_row(p, info.name)
               end

@@ -30,6 +30,8 @@ local tsort = table.sort
 
 -- Readable name (lower case, no trailing '?') -> {{raw, owners?, type?, size?}}; kept for the session.
 P.aliases = P.aliases or {}
+-- Raw name -> {{name (readable, lower case), raw, owners?, type?, size?}}: the same entries the other way.
+P.readables = P.readables or {}
 
 local function bare(name)
   name = slower(name)
@@ -48,7 +50,11 @@ function P.names_add(rows)
       if e.raw == row[2] and e.type == (row[4] or nil) and e.size == (row[5] or nil) then seen = true break end
     end
     if not seen then
-      list[#list + 1] = {raw = row[2], owners = row[3] or nil, type = row[4] or nil, size = row[5] or nil}
+      local e = {raw = row[2], owners = row[3] or nil, type = row[4] or nil, size = row[5] or nil, name = key}
+      list[#list + 1] = e
+      local back = P.readables[e.raw]
+      if not back then back = {} P.readables[e.raw] = back end
+      back[#back + 1] = e
     end
   end
 end
@@ -76,6 +82,20 @@ function P.alias_find(list, want)
       if fits(e, p) then return p end
     end
   end
+end
+
+-- The readable names (lower case) the call's prelude gives member p ({name, owner?, type?, size?}), or nil.
+function P.readables_of(p)
+  local entries = P.readables[p.name]
+  if not entries then return nil end
+  local out
+  for _, e in ipairs(entries) do
+    if fits(e, p) then
+      out = out or {}
+      out[#out + 1] = e.name
+    end
+  end
+  return out
 end
 
 -- The raw names a readable one stands for whatever the owner (class and object names), or nil.
