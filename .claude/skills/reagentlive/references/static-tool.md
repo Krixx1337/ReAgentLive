@@ -54,8 +54,12 @@ for everyone. Python globals persist for the whole server, not per agent.
    path. Report its `notices` (ported, seeded, a private fallback).
 2. **Per hop, one call** (`import reagentlive_ida as rl`):
    `rl.fetch(addr, depth=1, decompile_dir=dir, grep=regex, agent=token)`;
-   read its summary, open only the files it points to; the next address
-   comes from the pseudocode. `depth` 0 for the function alone, 2 or 3
+   read its summary, open only the files it points to (`decompiled`: one
+   `path` per function, a `.c` file; nothing comes back inline); the next
+   address comes from the pseudocode. Its bytes are the build's snapshot:
+   pages no-access when it was copied fill in once the target can read
+   them (`notices` say `filled in`); code patched at run time is not in it
+   (`disasm` with `live` shows the live bytes). `depth` 0 for the function alone, 2 or 3
    only when the callees matter; `skipped` says what was left out. A
    `FetchError` carries the refusal: fix the call it names. A seeded
    function is there already: `rl.decompile_to` it.

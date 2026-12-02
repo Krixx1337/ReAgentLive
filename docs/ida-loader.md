@@ -147,8 +147,9 @@ and `save` for each address, `add_saved`s each file (types and `this`
 included), and with `decompile_dir` runs `decompile_to` over every saved
 function. It answers compactly: the saved functions, `counts` of what was
 skipped, added, joined, cut and replaced, the types, which client ran;
-`full=True` adds the lists; in a store also `stored` (saves copied into it)
-and `notices`. A store's prefix and first host labels file are its
+`full=True` adds the lists; in a store also `stored` (saves copied into it);
+`notices` carries the code tools' notices (a snapshot copied, its holes
+filled in) and a store's. A store's prefix and first host labels file are its
 defaults. A refusal raises `FetchError` before anything loads; a file that
 does not load raises `SaveError`.
 

@@ -71,7 +71,7 @@ from .layout_types import (apply_this, c_name, declarations, exec_method, global
 from .loader import FORMAT, SaveError, accept_file, add_saved, load_file, saved_types
 from .save import additions, join, methods, parse, sanitize, stubs
 from .session import (FetchError, client_python, configure, fetch, fetch_calls, finish, name, name_plan, resolve_target,
-                      run_calls, sign_summary, signed_rows, parse_result, store, workspace, workspace_files)
+                      run_calls, sign_summary, signed_rows, parse_result, store, untyped_why, workspace, workspace_files)
 
 # Dependencies first: reload() reloads them in this order.
 _MODULES = ('client', 'save', 'database', 'decompile', 'labels', 'layout_types', 'loader', 'session')

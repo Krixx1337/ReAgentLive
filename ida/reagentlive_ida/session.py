@@ -417,7 +417,8 @@ def fetch(addrs, callees=True, depth=1, decompile_dir=None, grep=None, timeout=1
     rows), 'added', 'joined', 'cut', 'stubs_replaced', 'this_skipped', 'bodies_named' (add_saved's,
     over every file)}, 'types', 'this_typed', 'decompiled': decompile_to's summaries, 'client': how the
     client ran (client_python), 'seconds': {'client', 'load', 'decompile'}}, plus 'stored' (saves
-    copied into the store) and 'notices' in a store; `full` adds each of the counted lists under its
+    copied into the store) in a store and 'notices' (the code tools' own: a snapshot copied, holes filled
+    in; a store's) when any; `full` adds each of the counted lists under its
     own key. Raises FetchError with the v2 refusal attached, SaveError when a file does not load."""
     if not 0 <= depth <= 3:
         raise ValueError('depth is 0..3 (0: the function alone, no callees)')
@@ -445,11 +446,13 @@ def fetch(addrs, callees=True, depth=1, decompile_dir=None, grep=None, timeout=1
             saved = [one['start'] for one in result.get('functions', [])] or [result.get('address')]
             out['functions'] += [start for start in saved if start and start not in out['functions']]
             out['skipped'] += result.get('skipped', [])
+            notices += [note for note in result.get('notices') or [] if note not in notices]
             if found and _keep_save(found, path, notices, agent):
                 stored += 1
         if found:
             _saved()
             out['stored'] = stored
+        if found or notices:
             out['notices'] = notices
         seconds['load'] = round(time.perf_counter() - started, 3)
         if decompile_dir:
@@ -480,6 +483,17 @@ def name_plan(current, user, owner, new_name, agent):
     return 'name'
 
 
+def untyped_why(new_name, reasons):
+    """Why name left `this` untyped, or None when there is nothing to say: a plain name (no
+    `Class::Method`) is not a method, and `Class_Method` is one only when a type matched. Plain Python."""
+    if reasons:
+        return reasons[0]
+    if '::' in new_name:
+        head = new_name.rsplit('::', 1)[0]
+        return f'{head}: no local struct type of that name (import_layouts declares the saved layouts)'
+    return None
+
+
 def name(target, new_name, agent=None):
     """IDA: name the function holding `target` (an address, '0x..' text or a name) `new_name` as
     yours (finish signs it), then type its first argument `Class *this` when the name is
@@ -487,7 +501,8 @@ def name(target, new_name, agent=None):
     call for a function found by hand, such as a native function an exec thunk reaches through its
     vtable. In a shared database, `agent` (your ida_workspace token) says who you are: a name another
     agent (or a person) gave stays, yours goes into a comment beside it and the answer says so
-    ('conflict'). Returns {'address', 'name', 'typed', 'why' when not typed, 'conflict' when kept}."""
+    ('conflict'). Returns {'address', 'name', 'typed', 'why' when a method was left untyped, 'conflict'
+    when kept}."""
     ea, why = _target(target)
     if why:
         raise ValueError(why)
@@ -516,8 +531,9 @@ def name(target, new_name, agent=None):
     _saved()
     out = {'address': f'{ea:#x}', 'name': new_name, 'typed': bool(typed['typed'])}
     if not out['typed']:
-        reasons = typed['skipped'] + [f'{label}: no decompiler' for _, label in typed['left']]
-        out['why'] = reasons[0] if reasons else f'{new_name}: no local struct type names its class'
+        why = untyped_why(new_name, typed['skipped'] + [f'{label}: no decompiler' for _, label in typed['left']])
+        if why:
+            out['why'] = why
     return out
 
 

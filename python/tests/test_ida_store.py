@@ -373,6 +373,12 @@ class NamePlan(unittest.TestCase):
         self.assertEqual(rl.name_plan('A::x', True, None, 'B::y', 'B'), 'conflict')   # a person's name
         self.assertEqual(rl.name_plan('A::x', True, 'B', 'B::y', None), 'conflict')   # no agent=: never overwrites
         self.assertEqual(rl.name_plan('fn_1000', False, None, 'B::y', 'B'), 'name')   # a file's name
+
+    def test_why_untyped_only_for_a_method(self):
+        self.assertIsNone(rl.untyped_why('sub_helper', []))
+        self.assertIsNone(rl.untyped_why('Some_Thing', []))   # Class_Method only when a type matched
+        self.assertIn('A::B: no local struct type', rl.untyped_why('A::B::run', []))
+        self.assertEqual(rl.untyped_why('A::run', ['A::run: no first argument']), 'A::run: no first argument')
         self.assertEqual(rl.name_plan('', False, None, 'B::y', None), 'name')
 
 
