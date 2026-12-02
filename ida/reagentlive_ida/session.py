@@ -15,6 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from . import client
 from .database import recorded_console
 from .decompile import _target, decompile_to
 from .labels import export_names, import_labels
@@ -23,13 +24,16 @@ from .loader import add_saved
 
 _PREFIX_ENV = 'REAGENTLIVE_PREFIX'
 _PID_ENV = 'REAGENTLIVE_PID'
-_PYTHON_ENV = 'REAGENTLIVE_PYTHON'
+_PYTHON_ENV = client.PYTHON_ENV
 _DEFAULT_PREFIX = 'reagentlive'
-_SOURCE_PYTHON = Path(__file__).resolve().parents[2] / 'python'
+_SOURCE_PYTHON = client.SOURCE
 
-# Keep the explicit workspace when reagentlive_ida.reload() reloads this module.
+# Keep the explicit workspace and the interpreters already checked when reagentlive_ida.reload() reloads
+# this module.
 if '_PROJECT' not in globals():
     _PROJECT = None
+if '_CHECKED' not in globals():
+    _CHECKED = {}   # interpreter path (or '' for "found") -> resolve()'s answer
 
 
 class FetchError(RuntimeError):
@@ -181,6 +185,15 @@ def _recorded_or_none():
         return None
 
 
+def _direct_ready():
+    """Whether this Python (IDA's) can run the client in process: msgpack importable, and the client
+    installed or in the sibling source checkout."""
+    if importlib.util.find_spec('msgpack') is None:
+        return False
+    return (importlib.util.find_spec('reagentlive') is not None
+            or (_SOURCE_PYTHON / 'reagentlive' / '__init__.py').is_file())
+
+
 def _import_client():
     """Import the Python client, falling back to the sibling source checkout for development."""
     if importlib.util.find_spec('reagentlive') is None and (_SOURCE_PYTHON / 'reagentlive' / '__init__.py').is_file():
@@ -189,11 +202,55 @@ def _import_client():
         from reagentlive.client import Client
         from reagentlive.code import CodeTools
     except ImportError as error:
-        raise FetchError(
-            f'cannot import ReAgentLive v2 client ({error}); install msgpack into this Python or pass '
-            f'python= / set {_PYTHON_ENV} to a Python with v2 dependencies'
-        ) from error
+        raise FetchError(f'cannot import ReAgentLive v2 client in this Python ({error})') from error
     return Client, CodeTools
+
+
+def _checked(python):
+    """resolve()'s answer for one interpreter, kept for the IDA session; raises FetchError when it cannot
+    run the client."""
+    found = _CHECKED.get(python)
+    if found is None:
+        found = client.resolve(python, _SOURCE_PYTHON)
+        if 'error' in found:
+            raise FetchError(f'{python} cannot run the ReAgentLive client: {found["error"]} (install msgpack '
+                             f'there, or pass python= another interpreter)')
+        _CHECKED[python] = found
+    return found
+
+
+def _found():
+    """The first interpreter on this machine that runs the client (client.find), kept for the IDA session;
+    raises FetchError naming each one tried."""
+    found = _CHECKED.get('')
+    if found is None:
+        tried = []
+        found = client.find(_SOURCE_PYTHON, tried)
+        if found is None:
+            listed = '; '.join(f"{row['python']}: {row['error']}" for row in tried) or 'none found'
+            raise FetchError("no Python runs the ReAgentLive client (it needs msgpack): IDA's lacks it and so "
+                             f'does every other one tried ({listed}). Run `python -I ida/ida_setup.py --install`, '
+                             'which installs it')
+        _CHECKED[''] = found
+    return found
+
+
+def client_python(python=None, recorded=None):
+    """How fetch and finish run the client now: {'mode': 'workspace' | 'direct' | 'subprocess', 'python',
+    'command'} (no IDA needed). Raises FetchError when nothing can run it."""
+    if _PROJECT is not None:
+        command, _, _ = _workspace_runtime(_PROJECT)
+        return {'mode': 'workspace', 'python': str(command), 'command': [str(command), '-I', '-m', 'reagentlive']}
+    chosen = python or os.environ.get(_PYTHON_ENV) or (recorded or {}).get('python')
+    if isinstance(chosen, (list, tuple)):
+        return {'mode': 'subprocess', 'python': str(chosen[0]), 'command': list(chosen)}
+    if chosen:
+        found = _checked(str(chosen))
+    elif _direct_ready():
+        return {'mode': 'direct', 'python': sys.executable, 'command': None}
+    else:
+        found = _found()
+    return {'mode': 'subprocess', 'python': found['python'], 'command': found['command']}
 
 
 def _run_async(coro):
@@ -228,8 +285,8 @@ def _run_direct(calls, *, prefix, pid, timeout):
 def _run_subprocess(command, calls, *, prefix, pid, timeout, helper=None):
     """Runs `calls` ([{verb, args}]) through an isolated Python executable
     or custom command list (`command`), one v2 CLI invocation per call."""
-    base = list(command) if isinstance(command, (list, tuple)) else [str(command), '-I', '-m', 'reagentlive']
-    env = {**os.environ, 'REAGENTLIVE_CODE': str(helper)} if helper is not None else None
+    base = list(command)
+    env = client.clean_env({'REAGENTLIVE_CODE': str(helper)} if helper is not None else None)
 
     results = []
     for call in calls:
@@ -255,33 +312,36 @@ def _run_subprocess(command, calls, *, prefix, pid, timeout, helper=None):
 
 
 def run_calls(calls, *, prefix=None, pid=None, python=None, timeout=120, recorded=None):
-    """Run calls with the configured workspace or the caller's standalone client."""
+    """Run calls with the configured workspace, the caller's interpreter (python=, REAGENTLIVE_PYTHON or the
+    recorded one: an interpreter path, checked once, or a whole argv list used as given), IDA's own Python
+    when it has the client and msgpack, else the first interpreter on this machine that runs the client."""
     helper = None
-    if _PROJECT is None:
-        command = python or os.environ.get(_PYTHON_ENV) or (recorded or {}).get('python')
-    else:
+    if _PROJECT is not None:
         if python is not None:
             raise FetchError('Clear the workspace with configure(None) before overriding python=')
-        command, workspace_prefix, helper = _workspace_runtime(_PROJECT)
+        _, workspace_prefix, helper = _workspace_runtime(_PROJECT)
         prefix = prefix or workspace_prefix
     resolved_prefix, resolved_pid = resolve_target(prefix, pid, recorded)
-    if command:
-        return _run_subprocess(command, calls, prefix=resolved_prefix, pid=resolved_pid, timeout=timeout, helper=helper)
-    return _run_direct(calls, prefix=resolved_prefix, pid=resolved_pid, timeout=timeout)
+    how = client_python(python, recorded)
+    if how['mode'] == 'direct':
+        return _run_direct(calls, prefix=resolved_prefix, pid=resolved_pid, timeout=timeout)
+    return _run_subprocess(how['command'], calls, prefix=resolved_prefix, pid=resolved_pid, timeout=timeout,
+                           helper=helper)
 
 
 def fetch(addrs, callees=True, depth=1, decompile_dir=None, grep=None, timeout=120, *,
-          prefix=None, pid=None, python=None, labels=None):
+          prefix=None, pid=None, python=None, labels=None, full=False):
     """IDA: save the functions at `addrs` from the live process through ReAgentLive v2 and add them
     to the open database in one call: runs one `disasm` save per address (`save.callees` = `depth`,
     0..3; 0 or `callees` false: the function alone; optional `labels` file into `save.labels`), then
     `add_saved` for each file, then with `decompile_dir` `decompile_to` every saved function (`grep`
     as `decompile_to` takes it).
 
-    Returns {'functions': ['0x..' every saved function], 'skipped': the helper's skipped rows,
-    'added', 'joined', 'cut', 'stubs_replaced' (add_saved's, over every file), 'types', 'this_typed',
-    'this_skipped', 'bodies_named', 'decompiled': decompile_to's summaries,
-    'seconds': {'client', 'load', 'decompile'}}.
+    Returns {'functions': ['0x..' every saved function], 'counts': {'skipped' (the helper's skipped
+    rows), 'added', 'joined', 'cut', 'stubs_replaced', 'this_skipped', 'bodies_named' (add_saved's,
+    over every file)}, 'types', 'this_typed', 'decompiled': decompile_to's summaries, 'client': how the
+    client ran (client_python), 'seconds': {'client', 'load', 'decompile'}}; `full` adds each of the
+    counted lists under its own key.
     Raises FetchError with the v2 refusal attached, SaveError when a file does not load."""
     if not 0 <= depth <= 3:
         raise ValueError('depth is 0..3 (0: the function alone, no callees)')
@@ -310,6 +370,13 @@ def fetch(addrs, callees=True, depth=1, decompile_dir=None, grep=None, timeout=1
             out['decompiled'] = decompile_to([int(start, 16) for start in out['functions']], decompile_dir, grep)
             seconds['decompile'] = round(time.perf_counter() - started, 3)
         out['seconds'] = seconds
+        how = client_python(python, recorded)
+        out['client'] = {'mode': how['mode'], 'python': how['python']}
+        listed = ('skipped', 'added', 'joined', 'cut', 'stubs_replaced', 'this_skipped', 'bodies_named')
+        out['counts'] = {key: len(out[key]) for key in listed}
+        if not full:
+            for key in listed:
+                del out[key]
         return out
     finally:
         shutil.rmtree(folder, ignore_errors=True)

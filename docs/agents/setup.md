@@ -240,9 +240,10 @@ import reagentlive_ida as rl
 rl.configure(r'C:\reversing\my-target')
 ```
 
-For a preview checkout without `reagentlive.json`, pass `python=` and `prefix=`
-to `rl.fetch(...)` / `rl.finish(...)` (or set `REAGENTLIVE_PYTHON`,
-`REAGENTLIVE_PREFIX` and `REAGENTLIVE_CODE` in the environment). Keep the
+For a preview checkout without `reagentlive.json`, pass `prefix=` to
+`rl.fetch(...)` / `rl.finish(...)` (or set `REAGENTLIVE_PREFIX` and
+`REAGENTLIVE_CODE`); the interpreter is found by itself (`ida_setup.py`
+`client` says which; `python=` pins one). Keep the
 checkout/bundle and workspace in place.
 
 ## Report

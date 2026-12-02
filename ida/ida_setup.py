@@ -18,6 +18,7 @@ old), then checks: it overwrites an edited stub too.
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -46,6 +47,42 @@ def body_digest(path):
     """A text file's SHA-256 with CRLF read as LF (a checkout may convert line endings), hex."""
     with open(path, 'rb') as handle:
         return hashlib.sha256(handle.read().replace(b'\r\n', b'\n')).hexdigest()
+
+
+def _client_module():
+    """reagentlive_ida/client.py, loaded by path (the package itself imports IDA-side modules)."""
+    spec = importlib.util.spec_from_file_location('reagentlive_ida_client',
+                                                  os.path.join(REPO_IDA, 'reagentlive_ida', 'client.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def client_check(python, client=None):
+    """How fetch runs the client from IDA's Python `python`: {'mode': 'direct', 'python', 'checked'} when it
+    imports the client (the checkout's, as IDA does) and msgpack; else {'mode': 'subprocess', 'python',
+    'source', 'checked'} for the first interpreter that does; else {'mode': None, 'tried': [...]}."""
+    client = client or _client_module()
+    own = client.probe(python, client.SOURCE) if python else {'error': 'no IDA Python'}
+    if 'error' not in own:
+        return {'mode': 'direct', 'python': python, 'checked': own}
+    tried = [{'python': python, 'error': own['error']}] if python else []
+    found = client.find(client.SOURCE, tried)
+    if found is None:
+        return {'mode': None, 'tried': tried}
+    return {'mode': 'subprocess', 'python': found['python'], 'source': found['source'], 'checked': found['checked']}
+
+
+def install_msgpack(python, client=None):
+    """pip install msgpack into `python` (IDA's), isolated: what pip said last."""
+    client = client or _client_module()
+    try:
+        ran = subprocess.run([python, '-I', '-m', 'pip', 'install', '--disable-pip-version-check', 'msgpack>=1.0'],
+                             capture_output=True, text=True, timeout=600, env=client.clean_env())
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f'pip failed to run: {error}'
+    lines = (ran.stdout + ran.stderr).strip().splitlines()
+    return lines[-1] if lines else f'exit {ran.returncode}'
 
 
 def default_loaders():
@@ -176,6 +213,15 @@ def main(argv=None):
             parser.error('no loaders folder: pass --loaders')
         report['installed_now'] = install(args.loaders, args.python)
     report.update(check(args.loaders, imported_from(args.python)))
+    report['client'] = client_check(args.python)
+    if report['client']['mode'] is None and args.install:
+        report['installed_now']['msgpack'] = install_msgpack(args.python)
+        report['client'] = client_check(args.python)
+    if report['client']['mode'] is None:
+        report['why'].append('no Python runs the v2 client for fetch (each one tried lacks msgpack or the client): '
+                             "--install installs msgpack into IDA's Python")
+        if report['state'] == 'current':
+            report['state'] = 'stale'
     print(json.dumps(report, indent=1))
     return {'current': 0, 'stale': 1, 'missing': 2}[report['state']]
 

@@ -25,7 +25,11 @@ static-tool reference.
   package from another folder) or `missing`; the exit code is 0, 1 or 2 to
   match. A stub that is not current says `edited`: true when it matches no
   stub version ReAgentLive shipped (`SHIPPED` in the script), so `--install`
-  would overwrite someone's edits.
+  would overwrite someone's edits. `client` proves `fetch` can run the
+  Python client, by a dry run of the same command: `mode` `direct` (IDA's
+  Python has `msgpack`), `subprocess` (`python`: the interpreter `fetch`
+  picks by itself) or null (`state` is then not `current`; `--install`
+  installs `msgpack` into IDA's Python).
 - **Nothing to copy after an update:** IDA runs the package where it was
   set up from. A running IDA session keeps what it imported: `rl.reload()`
   loads it again, or restart IDA. Code older than a save refuses it at the
@@ -33,9 +37,14 @@ static-tool reference.
   names silently missing.
 - **Which target:** `fetch` and `finish` run the ReAgentLive Python client:
   the workspace `configure(project)` selected, else `prefix=`/`pid=` (or
-  `REAGENTLIVE_PREFIX`, `REAGENTLIVE_PID`). If IDA's embedded Python lacks
-  `msgpack`, pass `python=<exe>` or set `REAGENTLIVE_PYTHON` to run
-  `python -m reagentlive` as a subprocess.
+  `REAGENTLIVE_PREFIX`, `REAGENTLIVE_PID`). The client runs in IDA's Python
+  when it has `msgpack`; else in the first interpreter on the machine that
+  runs it (`REAGENTLIVE_PYTHON`, the `py` launcher's list, `python` on
+  PATH), checked once by a dry run. The child runs with `-E -P` and no
+  `PYTHON*` variables (IDA's `PYTHONHOME` would break another version), and
+  reaches a checkout's client through a bootstrap, not `PYTHONPATH`.
+  `python=<exe>` (or a whole argv list) pins one; `rl.client_python()` says
+  which runs.
 
 ## Opening a save
 
@@ -85,12 +94,14 @@ after it.
 
 ## From an address to pseudocode in one call
 
-`fetch(addrs, callees=True, depth=1, decompile_dir=None, grep=None, timeout=120, *, prefix=None, pid=None, python=None, labels=None)`,
+`fetch(addrs, callees=True, depth=1, decompile_dir=None, grep=None, timeout=120, *, prefix=None, pid=None, python=None, labels=None, full=False)`,
 on an open save database, is the whole loop: it runs `disasm` with `whole`
 and `save` for each address, `add_saved`s each file (types and `this`
 included), and with `decompile_dir` runs `decompile_to` over every saved
-function. A refusal raises `FetchError` before anything loads; a file
-that does not load raises `SaveError`.
+function. It answers compactly: the saved functions, `counts` of what was
+skipped, added, joined, cut and replaced, the types, which client ran;
+`full=True` adds the lists. A refusal raises `FetchError` before anything
+loads; a file that does not load raises `SaveError`.
 
 ```python
 import reagentlive_ida as rl

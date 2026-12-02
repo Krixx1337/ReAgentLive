@@ -4,8 +4,10 @@ Setup: [setup, IDA](../../../../docs/agents/setup.md#6-optional-ida-integration)
 Loader behaviour (saves, workspace, types, labels files): [IDA loader](../../../../docs/ida-loader.md).
 Before the first `fetch` of a session run `python -I ida/ida_setup.py`
 (read-only). `stale` or `missing`: run it again with `--install` yourself
-and report what it wrote (`path_file`, `stub`, `removed`); it touches only
-ReAgentLive's own files. Ask the user first only when a `why` says a stub
+and report what it wrote (`path_file`, `stub`, `removed`, `msgpack`); it
+touches only ReAgentLive's own files and installs `msgpack` into IDA's
+Python only when no interpreter runs the client. Its `client` is proved by
+a dry run: `fetch` needs no `python=` then. Ask the user first only when a `why` says a stub
 was edited by hand: `--install` overwrites it. In an IDA session open since
 an update, `rl.reload()` first.
 

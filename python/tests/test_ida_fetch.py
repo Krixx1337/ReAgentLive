@@ -145,10 +145,12 @@ class Fetch(unittest.TestCase):
         self.assertIn('save.callees=2', lines[0])
         self.assertEqual(self.added, [[0x140001000, 0x140001100], [0x140002000, 0x140002100]])
         self.assertEqual(out['functions'], ['0x140001000', '0x140001100', '0x140002000', '0x140002100'])
-        self.assertEqual(len(out['skipped']), 2)
+        self.assertEqual(out['counts']['skipped'], 2)
         self.assertEqual(out['types'], 2)
         self.assertEqual(out['this_typed'], 2)
-        self.assertEqual(len(out['added']), 4)
+        self.assertEqual(out['counts']['added'], 4)
+        self.assertNotIn('added', out)   # compact by default: counts, the lists only with full
+        self.assertEqual(out['client'], {'mode': 'subprocess', 'python': sys.executable})
         self.assertEqual(self.decompiled, [([0x140001000, 0x140001100, 0x140002000, 0x140002100], 'out', 'this')])
         self.assertEqual(set(out['seconds']), {'client', 'load', 'decompile'})
 
@@ -198,8 +200,10 @@ class Fetch(unittest.TestCase):
                 os.environ['REAGENTLIVE_PYTHON'] = saved_env
 
     def test_without_callees_one_function_each_and_no_decompile(self):
-        out = rl.fetch(0x140001000, callees=False, python=self.command)
+        out = rl.fetch(0x140001000, callees=False, python=self.command, full=True)
         self.assertEqual(out['functions'], ['0x140001000'])
+        self.assertEqual(len(out['added']), 1)
+        self.assertEqual(out['counts']['added'], 1)
         self.assertNotIn('decompiled', out)
         self.assertEqual(self.decompiled, [])
 
@@ -221,6 +225,57 @@ class Fetch(unittest.TestCase):
     def test_bad_python_executable_raises_fetch_error(self):
         with self.assertRaises(rl.FetchError):
             rl.fetch(0x140001000, python=os.path.join(self.dir, 'no-such-python.exe'))
+
+
+class ClientPython(unittest.TestCase):
+    """Which interpreter fetch runs the client in, proved by a dry run, with a clean environment."""
+
+    def setUp(self):
+        self.addCleanup(rl.session._CHECKED.clear)
+        rl.session._CHECKED.clear()
+
+    def test_clean_env_drops_every_python_variable(self):
+        with mock.patch.dict(os.environ, {'PYTHONHOME': 'C:/ida/python313', 'PYTHONPATH': 'x', 'KEEP': '1'}):
+            env = rl.client.clean_env({'REAGENTLIVE_CODE': 'h'})
+        self.assertNotIn('PYTHONHOME', env)
+        self.assertNotIn('PYTHONPATH', env)
+        self.assertEqual((env['KEEP'], env['REAGENTLIVE_CODE'], env['PYTHONIOENCODING']), ('1', 'h', 'utf-8'))
+
+    def test_this_python_runs_the_checkout_client_through_the_bootstrap(self):
+        # The test Python has msgpack (the suite needs it) and the checkout's client, not an installed one
+        # under -I with PYTHON* stripped: resolve proves it and gives the bootstrap command, no PYTHONPATH.
+        with mock.patch.dict(os.environ, {'PYTHONHOME': os.path.join(self_dir(), 'no-such-home')}):
+            found = rl.client.resolve(sys.executable)
+        self.assertNotIn('error', found, found)
+        self.assertEqual(found['command'][:4], [sys.executable, '-E', '-P', '-c'] if found['source'] else
+                         [sys.executable, '-E', '-P', '-m'])
+        self.assertIn('msgpack', found['checked'])
+
+    def test_an_interpreter_without_msgpack_is_refused_with_why(self):
+        with mock.patch.object(rl.client, 'probe', return_value={'error': "No module named 'msgpack'"}):
+            with self.assertRaisesRegex(rl.FetchError, 'msgpack'):
+                rl.session.client_python(python='C:/py/python.exe')
+
+    def test_without_a_choice_ida_python_then_the_first_that_works(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('REAGENTLIVE_PYTHON', None)
+            with mock.patch.object(rl.session, '_direct_ready', return_value=True):
+                self.assertEqual(rl.session.client_python()['mode'], 'direct')
+            found = {'python': 'C:/py314/python.exe', 'command': ['C:/py314/python.exe', '-I', '-c', 'boot'],
+                     'source': 'src', 'checked': {}}
+            with mock.patch.object(rl.session, '_direct_ready', return_value=False),                     mock.patch.object(rl.session.client, 'find', return_value=found) as find:
+                how = rl.session.client_python()
+                rl.session.client_python()
+            self.assertEqual((how['mode'], how['command']), ('subprocess', found['command']))
+            self.assertEqual(find.call_count, 1)   # kept for the session
+            rl.session._CHECKED.clear()
+            with mock.patch.object(rl.session, '_direct_ready', return_value=False),                     mock.patch.object(rl.session.client, 'find', return_value=None):
+                with self.assertRaisesRegex(rl.FetchError, 'ida_setup.py --install'):
+                    rl.session.client_python()
+
+
+def self_dir():
+    return os.path.dirname(os.path.abspath(__file__))
 
 
 class WorkspaceRuntime(unittest.TestCase):
@@ -282,11 +337,14 @@ class WorkspaceRuntime(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs['env']['REAGENTLIVE_CODE'], str(helper))
             with self.assertRaisesRegex(rl.FetchError, 'configure\\(None\\)'):
                 rl.run_calls(calls, python='override')
+            self.assertNotIn('PYTHONPATH', run.call_args.kwargs['env'])
             rl.configure(None)
-            rl.run_calls(calls, prefix='other')
-            self.assertEqual(run.call_args.args[0][:7],
-                             ['old-python', '-I', '-m', 'reagentlive', 'disasm', '--prefix', 'other'])
-            self.assertIsNone(run.call_args.kwargs['env'])
+            checked = {'python': 'old-python', 'command': ['old-python', '-E', '-P', '-m', 'reagentlive'], 'source': None}
+            with mock.patch.object(rl.session.client, 'resolve', return_value=checked):
+                rl.run_calls(calls, prefix='other')
+            self.assertEqual(run.call_args.args[0][:8],
+                             ['old-python', '-E', '-P', '-m', 'reagentlive', 'disasm', '--prefix', 'other'])
+            self.assertNotIn('PYTHONPATH', run.call_args.kwargs['env'])
 
     def test_bound_runtime_disappearance_fails_instead_of_falling_back(self):
         _, helper = self.release('first')
