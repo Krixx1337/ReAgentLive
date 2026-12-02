@@ -26,6 +26,7 @@ from mcp.server.lowlevel import NotificationOptions, Server
 from ..budget import DEFAULT_MAX_CHARS
 from ..budget.result import refusal
 from ..client.client import DEFAULT_TIMEOUT, MAX_TIMEOUT
+from ..code.verbs import _number
 from ..runtime import ParentWatch
 from ..verbs import Tools
 from ..verbs.project import Project
@@ -65,7 +66,8 @@ GET_TEXT = ("An Unreal object's reflected values: every field, one path (\"Healt
             "\"Items[2].Count\"; object pointers are followed), or a list of paths. Arrays, sets and maps show "
             "their first elements (16; elements raises it) with count and truncated; nonzero leaves out zero fields. "
             "A Function object with no paths gives its flags, exec (RVA), parms_size and params (out or ret marked). "
-            "A DataTable's rows are no field: its RowMap shows their count; unreal.rows in lua_read reads them. "
+            "A DataTable's rows are no field: its RowMap shows their count (a CurveTable's: its first curves with "
+            "their keys); unreal.rows in lua_read reads them. "
             "Paths step into an InstancedStruct's payload (Items[2].value.Field).")
 EACH_TEXT = ("One row per live instance of an Unreal class (or a subclass) with the chosen fields' values: "
              "{rows: [{ref, name, <path>: value}], more, note?}; a path that fails gives {error}.")
@@ -96,19 +98,21 @@ CODE_NOTE = (' Runs in the code helper on a snapshot of the module (copied once 
              'ranges: live [[address, length], ...] reads those bytes from the target instead (code changed at run '
              'time). A scan whose range still held such holes says so (holes, a notice): no rows there is not '
              'proof of none. Every address (live too): a number, "0x..." text, {module, rva} or {base, offset}; '
-             'sizes and counts a number or "0x..." text.')
+             'sizes, counts and offsets (count, range, offsets, width, imm, slot, len, offset, view.cursor, view.limit, '
+             'save.callees) a number or "0x..." text.')
 CODE_TEXT = {
-    'disasm': 'Instructions at addr (count, default 24), or the whole function (whole: from the exception-table entry '
-              'holding addr, bounds "pdata"; without one the analysed function holding addr, bounds "analysis", '
-              'function.start_sure saying how its start was found: exported, pointer (a code pointer such as a vtable '
-              'entry), called (from two sites or more), called_once or prelude; asked when no known start holds addr '
-              'and it was analysed as a start itself; start true (addr is a start you know: a vtable entry; it '
-              'implies whole) gives given; function.coverage incomplete (coverage_why) when the analysis met a '
-              'snapshot hole); save {file, '
+    'disasm': 'Instructions at addr (count, default 24), or the whole function (whole) holding addr, listed from '
+              'its start (inside: addr, when it lies inside): the exception-table entry holding addr, bounds "pdata"; '
+              'without one the analysed function holding addr, bounds "analysis", function.start_sure saying how its '
+              'start was found: exported, pointer (a code pointer such as a vtable entry), called (from two sites or '
+              'more), called_once or prelude; start true (addr is a start you know: a vtable entry; it implies '
+              'whole) gives given; function.coverage incomplete (coverage_why) when the analysis met a snapshot '
+              'hole. bounds "unplaced": no function could be placed (no known start holds addr, or its code could '
+              'not be analysed): listed from addr itself, no function claimed, its size the listing\'s. save {file, '
               'callees 0..3 (0: the function alone), labels} writes the whole function (save implies whole, takes '
-              'no count; refused from an asked start) and its read-only data for a static tool; jumps steps through '
-              'up to 3 direct jumps; view {cursor} continues at next_cursor (also where max_chars cut the listing). '
-              'Keep count small.',
+              'no count; refused unplaced unless start) and its read-only data for a static tool; jumps steps '
+              'through up to 3 direct jumps; view {cursor} continues at next_cursor (also where max_chars cut the '
+              'listing; keep the other arguments). Keep count small.',
     'xrefs': 'What points at addr: rel32 fields and stored pointers in a module (the one holding addr, or module), '
              'each with its function; loose adds unverified hits; kinds counts every hit. view {limit (64; 0 all), '
              'cursor} pages the rows (next_cursor, total_rows). The module\'s writable sections are read live. Calls '
@@ -159,7 +163,7 @@ EXPORT_TEXT = {
                  'only the local file, never the target.'),
     'assets_export': ('Writes each live object of the classes (and subclasses; no Default__ or archetypes) to '
                       'its own JSON file, <home>/assets/<build key>/<Class>/<path>.json (non-zero reflected values, '
-                      "a DataTable's rows; nested object refs left out so builds compare; names: raw to readable "
+                      "a DataTable's or CurveTable's rows; nested object refs left out so builds compare; names: raw to readable "
                       'when the host\'s names are on), with index.json; a class asked again replaces its folder. '
                       'match: names holding it; at most max (2000) objects a call. Returns dir, counts per class, '
                       'skipped classes and failed objects with why (a class with no objects: why, as its why), never '
@@ -236,6 +240,7 @@ def typed_schemas() -> dict:
         return {'type': 'object', 'additionalProperties': False, 'required': required,
                 'properties': {**properties, **common}}
     paths = {'anyOf': [{'type': 'string'}, {'type': 'array', 'items': {'type': 'string'}}]}
+    number = {'anyOf': [{'type': 'integer'}, {'type': 'string'}], 'description': 'A number or "0x..." text.'}
     return {
         'find': (FIND_TEXT, schema({'name': {'type': 'string'}, 'class': {'type': 'string'}, 'outer': target,
                                     'exact': {'type': 'boolean'}, 'live': {'type': 'boolean'},
@@ -245,11 +250,9 @@ def typed_schemas() -> dict:
         'each': (EACH_TEXT, schema({'class': {'type': 'string'}, 'fields': {'type': 'array', 'items': {'type': 'string'}},
                                     'outer': target, 'live': {'type': 'boolean'},
                                     'max': {'type': 'integer', 'minimum': 1}}, ['class'])),
-        'read': (READ_TEXT, schema({'target': target, 'n': {'type': 'integer', 'minimum': 0},
-                                    'offset': {'type': 'integer', 'minimum': 0}, 'layout': {'type': 'string'}},
+        'read': (READ_TEXT, schema({'target': target, 'n': number, 'offset': number, 'layout': {'type': 'string'}},
                                    ['target'])),
-        'peek': (PEEK_TEXT, schema({'target': target, 'n': {'type': 'integer', 'minimum': 1, 'maximum': 64},
-                                    'offset': {'type': 'integer', 'minimum': 0}, 'owner': {'type': 'boolean'},
+        'peek': (PEEK_TEXT, schema({'target': target, 'n': number, 'offset': number, 'owner': {'type': 'boolean'},
                                     'regions': {'type': 'boolean'}}, ['target'])),
         'script': (SCRIPT_TEXT, schema({'object': target, 'function': {'type': 'string'}, 'raw': {'type': 'boolean'},
                                         'entry': {'type': 'integer', 'minimum': 0},
@@ -261,8 +264,9 @@ def typed_schemas() -> dict:
 def code_schemas() -> dict:
     address = {'anyOf': [{'type': 'string'}, {'type': 'integer'}, {'type': 'object'}],
                'description': 'A number, "0x..." text, {module, rva} or {base, offset}.'}
-    number = {'anyOf': [{'type': 'integer'}, {'type': 'string'}]}
-    numbers = {'type': 'array', 'items': {'anyOf': [{'type': 'integer'}, {'type': 'string'}]}}
+    number = {'anyOf': [{'type': 'integer'}, {'type': 'string'}], 'description': 'A number or "0x..." text.'}
+    numbers = {'type': 'array', 'items': {'anyOf': [{'type': 'integer'}, {'type': 'string'}]},
+               'description': 'Numbers or "0x..." texts.'}
     texts = {'type': 'array', 'items': {'type': 'string'}}
     flag, text, obj = {'type': 'boolean'}, {'type': 'string'}, {'type': 'object'}
     common = {'live': {'type': 'array', 'description': 'Ranges [address, length] read from the target, not the '
@@ -481,6 +485,9 @@ def _call(arguments: dict) -> dict:
     return {key: arguments[key] for key in ('session', 'timeout', 'max_chars') if key in arguments}
 
 
+# The typed tools' number arguments (a number or "0x..." text, as the code tools take them): their bounds.
+TYPED_NUMBERS = {'read': {'n': (0, None), 'offset': (0, None)}, 'peek': {'n': (1, 64), 'offset': (0, None)}}
+
 TYPED = {
     'find': lambda tools, a: tools.find(name=a.get('name'), cls=a.get('class'), outer=a.get('outer'),
                                         exact=a.get('exact', False), live=a.get('live', False), max=a.get('max'),
@@ -549,6 +556,16 @@ def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', p
                                                     arguments['name'], timeout=arguments.get('timeout'),
                                                     max_chars=arguments.get('max_chars')))
         if name_ in TYPED:
+            for key, (low, high) in TYPED_NUMBERS.get(name_, {}).items():
+                if key in arguments:
+                    value = _number(arguments[key])
+                    if value is None:
+                        return refused(f'{key} must be a number or "0x..." text, not {arguments[key]!r}')
+                    if value < low:
+                        return refused(f'{key} must be at least {low}, not {value}')
+                    if high is not None and value > high:
+                        return refused(f'{key} must be at most {high}, not {value}')
+                    arguments[key] = value
             return result(await TYPED[name_](tools, arguments))
         if name_ in verbs:
             verb = verbs[name_]

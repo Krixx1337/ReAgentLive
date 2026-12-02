@@ -58,19 +58,22 @@
 - `disasm` with `whole` gives every instruction, the constants its loads
   read and its strings: read a formula there instead of reading each
   constant. `jumps` steps through a jump stub; an `import` names an API.
-- `whole` from any address inside a function the exception table lists
-  starts at that entry's exact start (`bounds` `pdata`). Where it has no
-  entry (a leaf, or a packed image that leaves functions out) it gives the
-  analysed function whose blocks hold the address (`bounds` `analysis`):
-  its end follows the control flow, so a tail jump ends it. `function.start_sure`
+- `whole` from any address inside a function lists that function from
+  its start (`inside`: the address you gave). With an exception-table
+  entry that is the entry's exact start (`bounds` `pdata`). Without one (a
+  leaf, or a packed image that leaves functions out) it is the analysed
+  function whose blocks hold the address (`bounds` `analysis`): its end
+  follows the control flow, so a tail jump ends it. `function.start_sure`
   says how its start was found: `exported`, `pointer` (a code pointer: a
   vtable entry, a callback), `called` (from two sites or more),
-  `called_once` (one site: often a false hit) or `prelude`. `asked`: no
-  known start holds the address, so it was analysed as a start itself and
-  may be mid-function; `save` refuses it. `xrefs` with no rows lists
-  `near_starts`, call targets a few bytes off. An `unlisted` `xrefs` or
-  `touches` row's `function.start_sure`, and a `vcalls` row's
+  `called_once` (one site: often a false hit) or `prelude`. An `unlisted`
+  `xrefs` or `touches` row's `function.start_sure`, and a `vcalls` row's
   `start_sure`, say the same.
+- `bounds` `unplaced`: no function could be placed there (no known start
+  holds the address, or its code could not be analysed). The listing runs
+  from your address with no `function`: it may start mid-function and its
+  `size` is no function's; `save` refuses it. `xrefs` on the address (no
+  rows: `near_starts`, call targets a few bytes off) finds a start.
 - `function.coverage` `incomplete` (`coverage_why`): the analysis met a
   snapshot hole, so the function may be cut short there. Live bytes the
   call read do not fill it in.
@@ -79,7 +82,10 @@
 - `save` writes the whole function (it implies `whole`, takes no
   `count`); `save.callees` 0 to 3, 0 the function alone.
 - A listing past `max_chars` keeps the instructions that fit and gives
-  `next_cursor`: `view {cursor}` with the same arguments lists the rest.
+  `next_cursor`: the same call plus `view {cursor: next_cursor}` lists the
+  rest, page by page; don't page by hand with `count`.
+- Sizes, counts and offsets (`count`, `range`, `offsets`, `len`, `slot`,
+  `view.cursor`, `peek` and `read` `offset`) take a number or `"0x..."` text.
 - `touches` needs an address in a native function of the same class.
   Copies and constructors rank first when offsets are common: `access`
   `read` finds the code that consumes the block. `unlisted` rows are code

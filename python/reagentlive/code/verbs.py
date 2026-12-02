@@ -123,7 +123,9 @@ class Answer:
 
 def _number(value) -> int | None:
     """The one number reader of every address, size and count, as the helper's: an integer, a float that is a
-    whole number (some JSON writers send integers so), or decimal or "0x..." text (spaces around it ignored)."""
+    whole number (some JSON writers send integers so), or decimal or "0x..." text (spaces around it ignored, and
+    one pair of double quotes: some MCP clients pass a union-typed argument's text with the quotes it was written
+    with)."""
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
@@ -132,6 +134,8 @@ def _number(value) -> int | None:
         return int(value) if value.is_integer() else None
     if isinstance(value, str):
         text = value.strip()
+        if len(text) >= 2 and text[0] == text[-1] == '"':
+            text = text[1:-1]
         try:
             return int(text, 16) if text[:2].lower() == '0x' else int(text, 10)
         except ValueError:
@@ -370,11 +374,11 @@ def explain_stop(value: dict, snapshots: list, live, notices: list[str], modules
 
 
 def explain_bounds(value: dict, args: dict, notices: list[str]):
-    """A `whole` no exception-table entry bounds. `bounds analysis`: the analysed function holding the address
-    (`function.start_sure` says how its start was found); a notice only when no known start holds it
-    (`asked`: listed as if it started there) or the function touched a snapshot hole (`coverage`). `bounds walk`
-    (nothing to analyse): from the address to the first end no forward branch passes. The notice goes first,
-    before a snapshot's; a page asked with view.cursor gets none."""
+    """A `whole` listing's bounds, first among the notices. `inside`: the address asked lies inside the function
+    listed from its start (pdata or analysis). `bounds analysis`: a notice only when the function touched a
+    snapshot hole (`coverage`). `bounds unplaced`: nothing places a function (no known start holds the address,
+    or its code could not be analysed): listed from the address, no function claimed. A page asked with
+    view.cursor gets none."""
     view = args.get('view')
     if isinstance(view, dict) and 'cursor' in view:
         return
@@ -382,24 +386,25 @@ def explain_bounds(value: dict, args: dict, notices: list[str]):
     function = value.get('function') if isinstance(value.get('function'), dict) else {}
     if address is None:
         return
-    if value.get('bounds') == 'walk':
-        notices.insert(0, f'disasm whole walked from {address:#x} (bounds walk): no exception-table entry holds it '
-                          f'and its code could not be analysed, so the listing may start mid-function and run on '
-                          f'into the next one. Start at a known start (a call target, an xrefs hit) or give a small '
-                          f'count.')
+    inside = _number(value.get('inside'))
+    if inside is not None:
+        notices.insert(0, f'disasm whole: {inside:#x} lies inside the function at {address:#x} (bounds '
+                          f'{value.get("bounds")}{", start_sure " + str(function["start_sure"]) if function.get("start_sure") else ""}), '
+                          f'so it is listed from that start; view {{cursor: "{inside:#x}"}} lists from {inside:#x} '
+                          f'itself')
+    if value.get('bounds') == 'unplaced':
+        end = ('to where the code analysed from it ends' if value.get('stop') == 'flow end'
+               else 'to the first end no forward branch passes')
+        notices.insert(0, f'disasm whole at {address:#x} (bounds unplaced): no function could be placed there (no '
+                          f'known start: call target, code pointer or export, holds it, or its code could not be '
+                          f'analysed), so it is listed from the address {end}. It may start mid-function, and its '
+                          f"size is the listing's, not a function's. xrefs on the address or a start before it, or "
+                          f'start: true on a start you know, gives the whole function')
         return
-    if value.get('bounds') != 'analysis':
-        return
-    said = []
-    if function.get('start_sure') == 'asked':
-        said.append(f'no known start (call target, code pointer, export) holds {address:#x}, so it was analysed as '
-                    f'if a function started there (start_sure asked): it may be mid-function. xrefs on a start '
-                    f'before it, or start: true on one you know, gives the whole function')
-    if function.get('coverage'):
-        said.append(f'the function touches a snapshot hole (coverage {function["coverage"]}: '
-                    f'{function.get("coverage_why", "")}): its blocks may stop short or hold missing bytes')
-    if said:
-        notices.insert(0, f'disasm whole at {address:#x} (bounds analysis): ' + '; '.join(said))
+    if value.get('bounds') == 'analysis' and function.get('coverage'):
+        notices.insert(0, f'disasm whole at {address:#x} (bounds analysis): the function touches a snapshot hole '
+                          f'(coverage {function["coverage"]}: {function.get("coverage_why", "")}): its blocks may '
+                          f'stop short or hold missing bytes')
 
 
 def explain_near(value, notices: list[str]):
@@ -507,8 +512,9 @@ def fit_disasm(value: dict, max_chars: int, options: Options, notices: list[str]
         return value
     out = page(lo)
     if 'next_cursor' in out:
-        notices.append(f'disasm: {lo} of {len(rows)} instructions fit max_chars {max_chars}; view {{cursor: '
-                       f'"{out["next_cursor"]}"}} with the same arguments lists the rest, or give a smaller count')
+        notices.append(f'disasm: {lo} of {len(rows)} instructions fit max_chars {max_chars}. For the rest, call '
+                       f'disasm again with the same arguments plus view: {{cursor: "{out["next_cursor"]}"}} (each '
+                       f'page gives the next next_cursor); no need to page by hand with count')
     return out
 
 

@@ -102,28 +102,34 @@ def test_xrefs_with_near_starts_names_them():
     assert notices == []
 
 
-def test_an_asked_start_and_a_hole_are_said_first():
+def test_a_hole_and_an_address_inside_are_said_first():
     notices = ['snapshot']
-    explain_bounds({'bounds': 'analysis', 'address': '0x140001250',
-                    'function': {'start': '0x140001250', 'end': '0x140001287', 'start_sure': 'asked',
+    explain_bounds({'bounds': 'analysis', 'address': '0x140001240', 'inside': '0x140001250',
+                    'function': {'start': '0x140001240', 'end': '0x140001287', 'start_sure': 'called',
                                  'coverage': 'incomplete', 'coverage_why': 'a block runs into a snapshot hole'}},
                    {}, notices)
-    assert notices[0].startswith('disasm whole at 0x140001250 (bounds analysis): no known start')
-    assert 'start_sure asked' in notices[0] and 'a block runs into a snapshot hole' in notices[0]
-    # A start the analysis found, every byte readable: start_sure says it all, no notice.
+    assert notices[0].startswith('disasm whole at 0x140001240 (bounds analysis): the function touches a snapshot hole')
+    assert notices[1].startswith('disasm whole: 0x140001250 lies inside the function at 0x140001240 (bounds '
+                                 'analysis, start_sure called)')
+    assert 'view {cursor: "0x140001250"}' in notices[1] and notices[2] == 'snapshot'
+    # A start the analysis found, every byte readable, asked at the start: start_sure says it all, no notice.
     notices = []
     explain_bounds({'bounds': 'analysis', 'address': '0x140001240',
                     'function': {'start': '0x140001240', 'end': '0x140001287', 'start_sure': 'pointer'}}, {}, notices)
     assert notices == []
     # A page asked with view.cursor gets none.
-    explain_bounds({'bounds': 'walk', 'address': '0x140001240'}, {'view': {'cursor': 1}}, notices)
+    explain_bounds({'bounds': 'unplaced', 'address': '0x140001240'}, {'view': {'cursor': 1}}, notices)
     assert notices == []
 
 
-def test_a_walk_says_it_may_start_mid_function():
+def test_an_unplaced_listing_says_it_claims_no_function():
     notices = []
-    explain_bounds({'bounds': 'walk', 'address': '0x140001139'}, {}, notices)
-    assert notices[0].startswith('disasm whole walked from 0x140001139 (bounds walk)')
+    explain_bounds({'bounds': 'unplaced', 'address': '0x140001139', 'stop': 'flow end'}, {}, notices)
+    assert notices[0].startswith('disasm whole at 0x140001139 (bounds unplaced): no function could be placed')
+    assert 'where the code analysed from it ends' in notices[0] and "not a function's" in notices[0]
+    notices = []
+    explain_bounds({'bounds': 'unplaced', 'address': '0x140001139', 'stop': 'walk end'}, {}, notices)
+    assert 'the first end no forward branch passes' in notices[0]
 
 
 def test_every_address_form_reads_the_same_and_a_refusal_shows_what_it_got():
@@ -139,6 +145,7 @@ def test_every_address_form_reads_the_same_and_a_refusal_shows_what_it_got():
     with pytest.raises(CallFailed, match='past the image of Game.exe'):
         address_of({'module': 'Game.exe', 'rva': 0x2000000}, MODULES)
     assert _number('0x40000') == 0x40000 and _number(' 64 ') == 64 and _number(2.0) == 2 and _number('x') is None
+    assert _number('"0x100000"') == 0x100000   # a client's union-typed text with its quotes
 
 
 def test_live_ranges_take_every_address_form():

@@ -72,7 +72,8 @@ async def _seed(code, store: str, build: dict, labels: list[str], addr, cap: int
         save = {'file': path, 'callees': 1}
         if rows:
             save['labels'] = named
-        answer = await code.call('disasm', {'addr': f'{address:#x}', 'whole': True, 'save': save}, max_chars=0)
+        # Labelled functions and addr are starts the caller knows: saved from there, never a containing one.
+        answer = await code.call('disasm', {'addr': f'{address:#x}', 'start': True, 'save': save}, max_chars=0)
         if answer.ok and os.path.isfile(path):
             out['saved'] += 1
             out['files'].append(path)
