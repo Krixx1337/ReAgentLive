@@ -1,6 +1,6 @@
 ---
 name: reagentlive
-description: Read and change a running game or app through a ReAgentLive agent - Lua chunks run inside the process over the MCP tools lua_read, lua_write, describe and status, the typed reads find, get, each, read, peek and script for Unreal objects, fields, names, bytecode and raw memory, plus scans, engine calls, text, diffs and native objects in the shipped library and starter scripts, the code tools disasm, xrefs, touches, disp_scan, sig_check, sig_bytes and labels tools on image snapshots, export_labels / export_layout for IDA, sdk_dump for a per-build SDK file, assets_export for live objects as files, native_member for a host's native members file, and tick mods (mod_start, mod_stop, mod_list) that run Lua every game tick.
+description: Read and change a running game or app through a ReAgentLive agent - Lua chunks run inside the process over the MCP tools lua_read, lua_write, describe and status, the typed reads find, get, each, read, peek and script for Unreal objects, fields, names, bytecode and raw memory, plus scans, engine calls, text, diffs and native objects in the shipped library and starter scripts, the code tools disasm, xrefs, touches, disp_scan, vcalls, sig_check, sig_bytes and labels tools on image snapshots, export_labels / export_layout for IDA, sdk_dump for a per-build SDK file, assets_export for live objects as files, native_member for a host's native members file, and tick mods (mod_start, mod_stop, mod_list) that run Lua every game tick.
 ---
 
 # ReAgentLive
@@ -89,7 +89,7 @@ most 2 at once; errors restart it, 3 turn it off; `mod_stop` runs
 | read a native object: a module, vtable, RTTI, its inner tables, a pointer chain, or what a global's qwords hold (`peek`) | [references/native-objects.md](references/native-objects.md) |
 | need state no reflected field shows: padding, an unreflected object or container, a memory search, which bytes react | [references/hidden-state.md](references/hidden-state.md) |
 | call an engine function (`call_pure`, `call`) or write the target | [references/engine-calls-and-writes.md](references/engine-calls-and-writes.md) |
-| use `disasm`, `xrefs`, `touches`, `disp_scan` or export tools; follow a native getter or virtual call; name an unreflected system | [references/code-tools.md](references/code-tools.md) |
+| use `disasm`, `xrefs`, `touches`, `disp_scan`, `vcalls` or export tools; follow a native getter or virtual call or find its callers; name an unreflected system | [references/code-tools.md](references/code-tools.md) |
 | decompile live functions in IDA (saves, `rl.fetch`, the workspace database) | [references/static-tool.md](references/static-tool.md) |
 | make or check a byte signature (`sig_check`, `sig_bytes`), or sign or port a labels file | [references/signatures.md](references/signatures.md) |
 | write, start or debug a tick mod (`mod_start`, `mod_list`) | [references/tick-mods.md](references/tick-mods.md) |

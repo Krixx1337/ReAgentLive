@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from reagentlive.client.connection import CallFailed
-from reagentlive.code.verbs import explain_near, explain_stop, explain_walk, outside_note, touched
+from reagentlive.code.verbs import _page, _view, explain_near, explain_stop, explain_walk, lift_note, outside_note, touched
 
 MODULES = [{'name': 'Game.exe', 'base': 0x140000000, 'size': 0x1000000},
            {'name': 'kernel32.dll', 'base': 0x7ff800000000, 'size': 0x100000}]
@@ -25,6 +25,26 @@ def test_an_unknown_module_lists_the_loaded_ones():
 
 def test_no_module_named_defaults_to_the_main_one():
     assert touched('disp-scan', {'offsets': [16]}, MODULES) == MODULES[:1]
+
+
+def test_vcalls_reads_the_main_module_and_the_vtable_module_and_pages_its_rows():
+    assert touched('vcalls', {'slot': 128}, MODULES) == MODULES[:1]
+    assert touched('vcalls', {'slot': 128, 'vtable': '0x7ff800001000'}, MODULES) == MODULES
+    # A row cursor is no address.
+    assert touched('vcalls', {'slot': 1, 'view': {'cursor': 64}}, MODULES) == MODULES[:1]
+    rows = [{'address': hex(0x140001000 + i)} for i in range(70)]
+    page = _page({'rows': rows, 'ranks': {'virtual': 70}}, *_view({'limit': 64}, 'vcalls'))
+    assert len(page['rows']) == 64 and page['next_cursor'] == 64 and page['total_rows'] == 70
+    with pytest.raises(CallFailed) as raised:
+        _view({'start': 1}, 'vcalls')
+    assert 'vcalls: view takes' in str(raised.value)
+
+
+def test_a_note_leads_the_notices():
+    notices = ['snapshot copied']
+    value = {'note': 'most code in this range has no exception-table entry', 'rows': []}
+    lift_note('disp-scan', value, notices)
+    assert notices[0].startswith('disp_scan: most code') and 'note' not in value
 
 SNAP = SimpleNamespace(base=0x140000000, size=0x1000000, unreadable=[(0x2000, 0x1000)])
 NO_ACCESS = 'unreadable: page no-access in the target (e.g. packed code), when its snapshot was copied'
@@ -86,3 +106,14 @@ def test_a_guessed_walk_names_the_likeliest_start():
     explain_walk({'bounds': 'walk', 'address': '0x140001250', 'start_sure': 'guess',
                   'piece': {'start': '0x1400010a0', 'end': '0x140001287'}}, {}, notices)
     assert 'The likeliest start walking back is 0x1400010a0' in notices[0]
+    # Right after a return, off the 16-byte grid: no piece, but the aligned start is named as likelier.
+    notices = []
+    explain_walk({'bounds': 'walk', 'address': '0x14000109d', 'start_sure': 'guess'}, {}, notices)
+    assert 'aligned prologue a few bytes on is likelier' in notices[0]
+
+
+def test_a_kept_start_says_why():
+    for sure, why in (('called', 'a call targets it'), ('given', 'start says so')):
+        notices = []
+        explain_walk({'bounds': 'walk', 'address': '0x140001139', 'start_sure': sure}, {}, notices)
+        assert why in notices[0] and 'never walked back' in notices[0]

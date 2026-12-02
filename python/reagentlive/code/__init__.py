@@ -1,4 +1,4 @@
-"""The code verbs (disasm, xrefs, touches, disp-scan, sig-check, sig-bytes and the labels verbs) on the
+"""The code verbs (disasm, xrefs, touches, disp-scan, vcalls, sig-check, sig-bytes and the labels verbs) on the
 code helper, `reagentlive-code.exe`, over image snapshots and live ranges fetched through the DLL.
 
     code = CodeTools(client)

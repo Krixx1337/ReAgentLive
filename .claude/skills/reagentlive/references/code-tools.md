@@ -52,11 +52,19 @@
   back to a start (`bounds` `walk`) and says how sure: `start_sure`
   `prologue` (one decodes on to your address), `boundary` (after padding,
   no prologue: a leaf?) or `guess` (no start decodes on to it: a
-  mid-instruction address, or the previous function's tail; `piece.start`
-  is the likeliest start). `xrefs` with no rows lists `near_starts`, call
-  targets a few bytes off: a walked start may be one of them. An `unlisted`
-  `xrefs` or `touches` row's `function.start_sure` says the same. The end
-  is a heuristic: past a tail jump a walk may run into the next function.
+  mid-instruction address, the previous function's tail, or junk before
+  the real start; `piece.start` is the likeliest start). Real starts sit on
+  16-byte boundaries: an unaligned `guess` right after a return is usually
+  junk, the aligned prologue a few bytes on the start. `xrefs` with no rows
+  lists `near_starts`, call targets a few bytes off: a walked start may be
+  one of them. An `unlisted` `xrefs` or `touches` row's
+  `function.start_sure` says the same. The end is a heuristic: past a tail
+  jump a walk may run into the next function.
+- A start you know is never walked back: a call target (`start_sure`
+  `called`), an aligned prologue at the address, or `start: true` for one
+  you know otherwise, such as a vtable entry (`given`).
+- `save` writes the whole function (it implies `whole`, takes no
+  `count`); `save.callees` 0 to 3, 0 the function alone.
 - A listing past `max_chars` keeps the instructions that fit and gives
   `next_cursor`: `view {cursor}` with the same arguments lists the rest.
 - `touches` needs an address in a native function of the same class.
@@ -70,8 +78,13 @@
   `access` is `read` or `write`. `same_base` keeps functions with an
   exception-table entry that use every offset on one base register
   anywhere in the function (code outside every entry is left out); none
-  found, its `note` gives each offset's hits alone. A struct copied to
+  found, its notice gives each offset's hits alone. A struct copied to
   another register counts as a second base: drop `same_base` then.
+- Most code outside every exception-table entry (a packed image; the first
+  notice says so): `same_base` finds nothing and a common offset hits
+  thousands of places. Narrow to functions you know (`touches` near one),
+  follow `xrefs` from a class or object pointer (its vtable, a global
+  holding it), and for virtuals use `unreal.overrides` and `vcalls`.
 - More than a page or two of `disp_scan`: loop over `next_cursor` in one
   script, never call after call.
 - A native getter: its exec, then each `call`'s target is the next hop;
@@ -83,6 +96,15 @@
 - Which slots a reflected class overrides against its super class:
   `unreal.overrides` (the Unreal reference), not a hand diff of two tables.
 
+- **Who calls slot N of class X:** `vcalls` `{slot: N, vtable: table}`
+  (the table: `native.vtable(cdo).table_addr`; `cdo` the class's default
+  object). Every class's slot N matches, so read `rank`: `exact` (X's table
+  loaded by `lea`), `method` (the caller is one of X's own virtuals calling
+  through an object's table, often `this`), `virtual` (an object's table:
+  any class), `unsure`, `other_table`. `slot_target` is X's function there.
+  A `virtual` row is X's only if its receiver is an X: read the caller.
+  Calls loading the slot into a register first (`mov rax, [rax+N]; call
+  rax`, control-flow guard code) are not listed.
 - `mov rax, [rcx]` then `call [rax+N]`: the receiver is often an interface
   part inside the object, not its first table. `native.parts` lists every
   part; slot = N / 8 of that part (`native.vtable(x, {offset = part, n =

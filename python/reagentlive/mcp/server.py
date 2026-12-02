@@ -1,6 +1,6 @@
 """The v2 MCP server: `lua_read`, `lua_write`, `describe`, `status`, the typed reads (`find`, `get`,
 `each`, `read`, `peek` over the shipped library, and `script`, a function's bytecode decoded) and the code verbs
-(`disasm`, `xrefs`, `touches`, `disp_scan`, `sig_check`, `sig_bytes`, `labels_sign`, `labels_port`,
+(`disasm`, `xrefs`, `touches`, `disp_scan`, `vcalls`, `sig_check`, `sig_bytes`, `labels_sign`, `labels_port`,
 `labels_check`, in the code helper on image snapshots) and the tick mods (`mod_start`, `mod_stop`, `mod_list`,
 which loop in this process) on one client.
 
@@ -96,10 +96,12 @@ CODE_NOTE = (' Runs in the code helper on a snapshot of the module (copied once 
 CODE_TEXT = {
     'disasm': 'Instructions at addr (count, default 24), or the whole function (whole: from the exception-table entry '
               'holding addr, bounds "pdata"; without one a walk from the function start found walking back, bounds '
-              '"walk", start_sure prologue, boundary or guess); save {file, callees, labels} '
-              'with whole writes it and its read-only data for a static tool; jumps steps through up to 3 direct '
-              'jumps; view {cursor} continues at next_cursor (also where max_chars cut the listing). Keep count '
-              'small; whole from an address no exception-table entry holds walks (a notice says so).',
+              '"walk", start_sure prologue, boundary or guess; a call target, an aligned prologue at addr, or start '
+              'true (addr is a start you know: a vtable entry) is kept, start_sure called or given); save {file, '
+              'callees 0..3 (0: the function alone), labels} writes the whole function (save implies whole, takes '
+              'no count) and its read-only data for a static tool; jumps steps through up to 3 direct jumps; view '
+              '{cursor} continues at next_cursor (also where max_chars cut the listing). Keep count small; whole '
+              'from an address no exception-table entry holds walks (a notice says so).',
     'xrefs': 'What points at addr: rel32 fields and stored pointers in a module (the one holding addr, or module), '
              'each with its function; loose adds unverified hits; kinds counts every hit. view {limit (64; 0 all), '
              'cursor} pages the rows (next_cursor, total_rows). The module\'s writable sections are read live.',
@@ -108,7 +110,16 @@ CODE_TEXT = {
     'disp_scan': 'Instructions in the main module with a [reg + disp] operand at offsets (up to 8), paged: access '
                  '(any: reads, writes and lea; read; write), width, imm, bases, view {cursor, limit}; same_base keeps '
                  'only functions (exception-table entries) using every offset on one base register (a note says '
-                 'the hits of each offset when none do). Each call scans up to 8 s.',
+                 'the hits of each offset when none do). Each call scans up to 8 s. Where most code has no '
+                 'exception-table entry a notice says same_base cannot work and what to use instead.',
+    'vcalls': ('Who calls virtual slot `slot` (byte offset slot*8): every call or jmp qword [reg + slot*8] in the '
+               'main module, with its caller and where the base register came from (receiver: table = loaded from '
+               'an object [reg], part = [reg+d], vtable = a known table by lea, other, unknown). The same slot of '
+               'every class matches too, so each row has a rank, best first: exact (lea of vtable), method (the '
+               'caller is a function of vtable and calls through the table of an object), virtual, unsure, '
+               'other_table. vtable (the class table: native.vtable(x).table_addr) ranks its calls first and gives '
+               'slot_target; view {limit (64; 0 all), cursor} pages the rows (next_cursor, total_rows). Calls '
+               'through a register loaded from the slot (mov rax, [rax+N]; call rax) are not found.'),
     'sig_check': 'Is a byte signature ("48 8b ?? 89") unique in a module (module, default the exe), and where it '
                  'lands: expect, offset, resolve ("next,field[,size]"); or file, a JSON-lines file of them (each line '
                  '{pattern, module, rva, offset, resolve, name}; name is echoed). Up to 1024 bytes; its longest '
@@ -244,13 +255,14 @@ def code_schemas() -> dict:
                             'description': f'Result budget (default {DEFAULT_MAX_CHARS}; 0 none): past it disasm '
                                            'lists the instructions that fit with next_cursor, the others a digest.'}}
     shapes = {
-        'disasm': ({'addr': address, 'count': number, 'whole': flag, 'save': obj, 'jumps': flag, 'meta': flag,
-                    'view': obj}, ['addr']),
+        'disasm': ({'addr': address, 'count': number, 'whole': flag, 'start': flag, 'save': obj, 'jumps': flag,
+                    'meta': flag, 'view': obj}, ['addr']),
         'xrefs': ({'addr': address, 'module': text, 'loose': flag, 'view': obj}, ['addr']),
         'touches': ({'addr': address, 'offsets': numbers, 'range': number, 'access': text, 'bases': texts},
                     ['addr', 'offsets']),
         'disp_scan': ({'offsets': numbers, 'access': text, 'width': number, 'imm': number, 'bases': texts,
                        'same_base': flag, 'view': obj}, ['offsets']),
+        'vcalls': ({'slot': number, 'vtable': address, 'view': obj}, ['slot']),
         'sig_check': ({'pattern': text, 'file': text, 'module': text, 'expect': address, 'offset': number,
                        'resolve': text}, []),
         'sig_bytes': ({'addr': address, 'len': number}, ['addr']),

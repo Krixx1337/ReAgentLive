@@ -41,7 +41,7 @@ def test_the_tool_list_and_the_read_only_server(fake):
         return {tool.name: tool for tool in (await mcp.list_tools()).tools}
     full = mcp_session(fake, tools)
     typed = {'find', 'get', 'each', 'read', 'peek', 'script'}
-    code = {'disasm', 'xrefs', 'touches', 'disp_scan', 'sig_check', 'sig_bytes', 'labels_sign', 'labels_port',
+    code = {'disasm', 'xrefs', 'touches', 'disp_scan', 'vcalls', 'sig_check', 'sig_bytes', 'labels_sign', 'labels_port',
             'labels_check'}
     exports = {'export_labels', 'export_layout', 'sdk_dump', 'assets_export'}
     mods = {'mod_start', 'mod_stop', 'mod_list'}

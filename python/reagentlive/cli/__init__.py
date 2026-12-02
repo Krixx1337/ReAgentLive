@@ -4,8 +4,8 @@
     python -m reagentlive describe [filter] [--examples]
     python -m reagentlive game-thread [state|find|arm|off] [--force] [--wait-ms N]
     python -m reagentlive status
-    python -m reagentlive <code verb> [key=value...] [--live A:N]   disasm, xrefs, touches, disp-scan, sig-check,
-                                                     sig-bytes, labels-sign, labels-port, labels-check
+    python -m reagentlive <code verb> [key=value...] [--live A:N]   disasm, xrefs, touches, disp-scan, vcalls,
+                                                     sig-check, sig-bytes, labels-sign, labels-port, labels-check
     python -m reagentlive export-labels --file PATH [--module NAME] [--kinds exec,vtable]
     python -m reagentlive export-layout --file PATH [--closure N] TYPE...
     python -m reagentlive sdk-dump [--timeout S] [--no-functions] [--file F]   every loaded type into <home>/sdk/<build key>.jsonl (merged), or F (fresh)

@@ -52,13 +52,15 @@ LIVE_CAP = 64 << 20       # live bytes one call sends at most; past it the rest 
 MODULES_CHUNK = 'return mem.modules()'
 MODULES_LISTED = 40       # loaded module names an unknown-module error lists
 SECTIONS_CHUNK = 'local m = ...\nreturn mem.sections(m)'
-TIMEOUTS = {'disasm': 60.0, 'sig-bytes': 60.0, 'touches': 120.0, 'disp-scan': 120.0, 'xrefs': 300.0,
+TIMEOUTS = {'disasm': 60.0, 'sig-bytes': 60.0, 'touches': 120.0, 'disp-scan': 120.0, 'vcalls': 120.0, 'xrefs': 300.0,
             'sig-check': 300.0, 'labels-check': 600.0, 'labels-port': 600.0, 'labels-sign': None}
 VERBS = tuple(TIMEOUTS)
-MAIN_DEFAULT = {'disp-scan', 'sig-check', 'labels-sign', 'labels-port', 'labels-check'}
+MAIN_DEFAULT = {'disp-scan', 'vcalls', 'sig-check', 'labels-sign', 'labels-port', 'labels-check'}
 PATH_KEYS = (('file',), ('save', 'file'), ('save', 'labels'))
-XREFS_LIMIT = 64          # xrefs rows per page by default (view.limit; 0: all)
-LABELLED = frozenset({'disasm', 'xrefs', 'touches', 'disp-scan'})   # the verbs whose addresses get label names
+XREFS_LIMIT = 64          # xrefs and vcalls rows per page by default (view.limit; 0: all)
+PAGED = frozenset({'xrefs', 'vcalls'})   # the verbs whose rows this client pages (view {cursor, limit})
+NOTED = frozenset({'touches', 'disp-scan', 'vcalls'})   # the verbs whose `note` leads the notices
+LABELLED = frozenset({'disasm', 'xrefs', 'touches', 'disp-scan', 'vcalls'})   # the verbs whose addresses get label names
 LABEL_RANKS = {'user': 0, 'global': 1, 'exec': 2, 'interface': 3}
 _HEX_TEXT = re.compile(r'0x[0-9a-fA-F]{1,16}')
 DISASM_ROOM = 1000        # characters a disasm page leaves under max_chars for the status, notices and keys
@@ -67,6 +69,7 @@ HINT = 'narrow the arguments'
 HINTS = {'disasm': 'give a smaller count, or page with view {cursor: next_cursor}',
          'xrefs': 'page the rows with view {limit, cursor: next_cursor}, or name module',
          'disp-scan': 'page with view {limit, cursor: next_cursor}, or give fewer offsets or bases',
+         'vcalls': 'page the rows with view {limit, cursor: next_cursor}',
          'labels-check': 'give view {limit}, or status (the kinds of rows to keep)',
          'touches': 'give fewer offsets, a smaller range, an access or bases'}
 
@@ -134,10 +137,10 @@ def touched(verb: str, args: dict, modules: list[dict]) -> list[dict]:
         at = _number(value)
         if at is not None:
             add(_holding(at, modules))
-    for key in ('addr', 'expect'):
+    for key in ('addr', 'expect', 'vtable'):
         address(args.get(key))
     view = args.get('view')
-    if isinstance(view, dict):
+    if isinstance(view, dict) and verb not in PAGED:
         address(view.get('cursor'))
     if isinstance(args.get('module'), str):
         add(_loaded(args['module'], modules))
@@ -168,19 +171,20 @@ def _file_modules(path: str) -> list[str]:
     return names
 
 
-def _view(view) -> tuple[int, int]:
-    """xrefs' view {cursor, limit}: the first row (a next_cursor) and the rows at most (0: all)."""
+def _view(view, verb: str = 'xrefs') -> tuple[int, int]:
+    """A paged verb's view {cursor, limit}: the first row (a next_cursor) and the rows at most (0: all)."""
     view = view or {}
     if not isinstance(view, dict) or set(view) - {'cursor', 'limit'}:
-        raise CallFailed('runtime', 'xrefs: view takes {cursor, limit}')
+        raise CallFailed('runtime', f'{verb}: view takes {{cursor, limit}}')
     cursor, limit = _number(view.get('cursor', 0)), _number(view.get('limit', XREFS_LIMIT))
     if cursor is None or limit is None or cursor < 0 or limit < 0:
-        raise CallFailed('runtime', 'xrefs: view.cursor and view.limit are numbers, 0 or more')
+        raise CallFailed('runtime', f'{verb}: view.cursor and view.limit are numbers, 0 or more')
     return cursor, limit
 
 
 def _page(value, cursor: int, limit: int):
-    """xrefs' rows from cursor, at most limit, with next_cursor when more follow; kinds still counts all."""
+    """A paged verb's rows from cursor, at most limit, with next_cursor when more follow; its counts (xrefs'
+    kinds, vcalls' ranks) still count all."""
     if not isinstance(value, dict) or not isinstance(value.get('rows'), list):
         return value
     rows = value['rows']
@@ -307,6 +311,12 @@ def explain_walk(value: dict, args: dict, notices: list[str]):
     if address is None or _number(piece.get('start')) == address:
         return
     sure = value.get('start_sure')
+    if sure in ('called', 'given'):
+        why = 'a call targets it' if sure == 'called' else 'start says so'
+        notices.insert(0, f'disasm whole walked from {address:#x} (bounds walk): no exception-table entry holds it; '
+                          f'kept as the start ({why}, start_sure {sure}), never walked back. The end is a heuristic: '
+                          f'past a tail jump it may run on into the next function')
+        return
     if sure in ('prologue', 'boundary'):
         found = 'a prologue' if sure == 'prologue' else 'padding or a 16-byte boundary, no prologue (a leaf?)'
         notices.insert(0, f'disasm whole walked from {address:#x} (bounds walk): no exception-table entry holds it; '
@@ -315,7 +325,9 @@ def explain_walk(value: dict, args: dict, notices: list[str]):
         return
     likely = _number(piece.get('start'))
     start = (f' The likeliest start walking back is {likely:#x} (no decode from it lands on {address:#x}: is the '
-             f'address mid-instruction?); try disasm whole there.' if likely is not None and likely < address else '')
+             f'address mid-instruction?); try disasm whole there.' if likely is not None and likely < address else
+             ' Junk often sits between a return and the real start, which compilers align to 16 bytes: an aligned '
+             'prologue a few bytes on is likelier.' if address % 16 else '')
     notices.insert(0, f'disasm whole walked from {address:#x} (bounds walk): no exception-table entry holds it, so '
                       f'the listing may start mid-function and run on into the next one. bounds pdata needs an '
                       f'address inside a function the exception table lists; else start at a known start (a call '
@@ -334,6 +346,13 @@ def explain_near(value, notices: list[str]):
     notices.append(f'xrefs: nothing references {address:#x}, but calls or jumps land near it: {shown}. A start '
                    f'walked back (start_sure guess or boundary) may be off by a few bytes: try xrefs or disasm whole '
                    f'there')
+
+
+def lift_note(verb: str, value, notices: list[str]):
+    """A touches, disp_scan or vcalls `note` (code outside every exception-table entry, same_base finding
+    nothing, how vcalls ranks) as the first notice, so it reads before the rows."""
+    if isinstance(value, dict) and isinstance(value.get('note'), str):
+        notices.insert(0, f'{verb.replace("-", "_")}: {value.pop("note")}')
 
 
 def labelled(value, known: dict[int, str], depth: int = 0):
@@ -569,12 +588,14 @@ class CodeTools:
             if verb not in TIMEOUTS:
                 raise CallFailed('runtime', f'no code verb {verb!r}: {", ".join(VERBS)}')
             args = dict(args or {})
-            page = _view(args.pop('view', None)) if verb == 'xrefs' else None
+            page = _view(args.pop('view', None), verb) if verb in PAGED else None
             answer = await self._request(verb, _absolute(args), live, notices,
                                          TIMEOUTS[verb] if timeout is None else timeout)
             if page is not None and answer.get('ok'):
                 answer['value'] = _page(answer.get('value'), *page)
                 explain_near(answer['value'], notices)
+            if verb in NOTED and answer.get('ok'):
+                lift_note(verb, answer.get('value'), notices)
             if verb in LABELLED and self.labels and answer.get('ok') and answer.get('value') is not None:
                 known = await self._known(answer['value'], self.last_snapshots, notices)
                 if known:
@@ -608,5 +629,5 @@ class CodeTools:
         await self.helper.close()
 
 
-__all__ = ['Answer', 'CodeTools', 'LIVE_CAP', 'TIMEOUTS', 'VERBS', 'explain_near', 'explain_stop', 'outside_note', 'pages', 'parse_live',
-           'touched']
+__all__ = ['Answer', 'CodeTools', 'LIVE_CAP', 'TIMEOUTS', 'VERBS', 'explain_near', 'explain_stop', 'lift_note', 'outside_note',
+           'pages', 'parse_live', 'touched']
