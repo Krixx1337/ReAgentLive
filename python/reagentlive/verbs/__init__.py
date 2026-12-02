@@ -59,12 +59,12 @@ end
 return s"""
 GAME_THREAD_ADDR_KEYS = frozenset({'viewport', 'table', 'draw', 'entry'})
 # The typed reads: fixed chunks over the library; their args convert as lua_read's do. find and each
-# answer one shape, {rows, more, note?}: rows a list (empty too), more true when max cut it.
+# answer one shape, {rows, more, note?}: rows a list (empty too), more true when max cut it; each adds failed?.
 FIND_CHUNK = ('local options = ...\nlocal rows, more, note = unreal.find(options)\n'
               'return {rows = rows, more = more == true, note = note}')
 GET_CHUNK = 'local object, paths, options = ...\nreturn unreal.get(object, paths, options)'
-EACH_CHUNK = ('local options = ...\nlocal rows, more, note = unreal.each(options)\n'
-              'return {rows = rows, more = more == true, note = note}')
+EACH_CHUNK = ('local options = ...\nlocal rows, more, note, failed = unreal.each(options)\n'
+              'return {rows = rows, more = more == true, note = note, failed = failed}')
 READ_CHUNK = """local target, offset, n, layout = ...
 local L
 if layout then
@@ -98,11 +98,12 @@ if ue and unreal then return unreal.peek(a, {n = n, owner = owner, regions = reg
 if owner then error('peek: owner needs the ue module', 0) end
 return native.peek(a, {n = n, regions = regions})"""
 NATIVE_MEMBER_CHUNK = 'local object, offset, text = ...\nreturn unreal._.native_place(object, offset, text)'
-# script: the function and its bytecode (with the class's other scripts for an uber graph, whose events
+# script: the function and its bytecode (with the size of the engine's Vector struct, which says whether
+# vector constants hold doubles or floats, and the class's other scripts for an uber graph, whose events
 # enter it), then the decoded operands' names in one call. Properties are named by pairing each struct's
 # property chain (ChildProperties, then each FField's Next) with ue.props, which lists the same chain in
 # order: the function, its class chain, the called functions and the types the named properties hold.
-SCRIPT_CHUNK = """local target, name, events = ...
+SCRIPT_CHUNK = """local target, name, decode, events = ...
 local fn
 if name then
   local want, hit, loose = string.lower(name)
@@ -121,6 +122,10 @@ local info = ue.info(fn)
 local owner = info.outer and ue.info(info.outer)
 local out = {fn = fn, address = info.address, name = info.name, owner = owner and owner.name or nil,
              code = rl.bin(ue.script(fn))}
+if decode then
+  local ok, size = pcall(function() return select(2, ue.super(unreal.struct('Vector'))) end)
+  if ok then out.vector_size = size end
+end
 if events and owner and string.sub(info.name, 1, 16) == 'ExecuteUbergraph' then
   local ok_f, funcs = pcall(ue.funcs, info.outer)
   if ok_f then
@@ -385,17 +390,19 @@ class Tools:
                      to: int | None = None, match: str | None = None, session: str | None = None,
                      timeout: float | None = None, max_chars: int | None = None) -> Answer:
         """A Blueprint function's bytecode as statements: {function, ref, size, statements [{offset, op, text}],
-        stopped?, events?, functions?}. object is the function (a ref, its text, an address or a name), or an
-        object or class with `function` its name (Owner:Name picks one). raw: the bytes, undecoded. entry: one
-        event from that offset to its return, pop or goto; to: statements before it (with entry: to there).
-        match: statements whose text or op contains it, any case."""
+        stopped?, events?, functions?, matched?}. object is the function (a ref, its text, an address or a name),
+        or an object or class with `function` its name (Owner:Name picks one). raw: the bytes, undecoded. entry:
+        one event, the statements reachable from that offset (gotos, branches and pushes followed); to: statements
+        before it (with entry: from entry to there, in order). An uber graph read whole lists its events. match:
+        statements whose text or op contains it, any case; matched says how many of how many."""
         def answer(outcome):
             return self._answer('script', outcome, session=session or None, kept=bool(session), max_chars=max_chars)
 
         for name, given in (('entry', entry), ('to', to)):
             if given is not None and given < 0:
                 return answer(Outcome(failed(0, 'runtime', f'script: {name} must be at least 0, got {given}'), 0, None))
-        first =await self.client.run(chunk=SCRIPT_CHUNK, args=convert_args([object, function]) + [not raw],
+        first = await self.client.run(chunk=SCRIPT_CHUNK,
+                                      args=convert_args([object, function]) + [not raw, not raw and entry is None],
                                       session=session, timeout=timeout)
         found = first.envelope.get('value')
         if not first.ok or not isinstance(found, dict):
@@ -409,7 +416,8 @@ class Tools:
         if not code:
             return answer(_joined(first, first, {**head, 'statements': [],
                                                  'stopped': 'no bytecode (a native function)'}))
-        decoded = kismet.decode(code, entry or 0, entry is not None and to is None)
+        wide = {24: True, 12: False}.get(found.get('vector_size'))
+        decoded = kismet.decode(code, entry or 0, entry is not None and to is None, wide)
         statements = [s for s in decoded.statements if to is None or s.offset < to]
         operands = kismet.Operands()
         for statement in statements:
@@ -432,6 +440,8 @@ class Tools:
             rows.append({'offset': kismet.target(statement.offset), 'op': op, 'text': text})
             _calls(statement, symbols, refs, calls)
         value['statements'] = rows
+        if want:
+            value['matched'] = f'{len(rows)} of {len(statements)} statements'
         if decoded.stopped:
             value['stopped'] = decoded.stopped
         if calls:
@@ -440,7 +450,7 @@ class Tools:
             events = []
             for other in found['others']:
                 offsets = []
-                for statement in kismet.decode(bytes(other.get('code') or b'')).statements:
+                for statement in kismet.decode(bytes(other.get('code') or b''), wide=wide).statements:
                     kismet.entries(statement, found.get('address'), offsets)
                 events += [(offset, other.get('name')) for offset in offsets]
             value['events'] = [{'offset': kismet.target(offset), 'function': name}

@@ -9,10 +9,14 @@ resolved symbols.
         collect(statement, operands)
     texts = [render(statement, symbols) for statement in decoded.statements]
 
-Opcodes and operand sizes are UE5's public Script.h and ScriptCore.cpp: a property
-or object operand is an 8-byte pointer, a script name 12 bytes (comparison index,
-display index, number), a skip or jump offset 4 bytes. An opcode not listed stops
-the decode (`stopped`); nothing is guessed. Pure.
+Opcodes and operand sizes are UE4's and UE5's public Script.h and
+ScriptSerialization.h: a property or object operand is an 8-byte pointer, a script
+name 12 bytes (comparison index, display index, number), a skip or jump offset 4
+bytes. The two generations share every opcode (UE5 only adds some); they differ in
+the cast tokens (both sets decode, as their values do not overlap) and in vector,
+rotator and transform constants: doubles in UE5, floats in UE4 (`wide`: the
+caller reads it from the engine's Vector struct, 24 or 12 bytes). An opcode not
+listed stops the decode (`stopped`); nothing is guessed. Pure.
 """
 from __future__ import annotations
 
@@ -52,8 +56,12 @@ INLINE_EVENT = 4
 
 
 class cast:
-    """ECastToken (EX_Cast's first operand)."""
+    """ECastToken (EX_Cast's first operand): UE5's, then UE4's (EX_PrimitiveCast)."""
     ObjectToInterface, ObjectToBool, InterfaceToBool, DoubleToFloat, FloatToDouble = 0x00, 0x01, 0x02, 0x03, 0x04
+    ObjectToInterface4, ObjectToBool4, InterfaceToBool4 = 0x46, 0x47, 0x49
+
+
+CASTS = frozenset(vars(cast)[name] for name in vars(cast) if not name.startswith('_'))
 
 
 class text:
@@ -81,7 +89,8 @@ class Expr:
     """One expression. Which members hold what depends on `op` (Reader.expression's cases)."""
     offset: int = 0                 # of the opcode byte
     op: int = 0
-    sub: int = 0                    # cast token, text literal type, assert's debug flag, instrumentation type
+    sub: int = 0                    # cast token, text literal type, assert's debug flag, instrumentation type;
+                                    # a vector, rotator or transform constant: 1 when its components are floats
     pointer: int = 0                # property, function, class or object; Context: the r-value property
     pointer2: int = 0               # MapConst: the value property
     name: ScriptName = field(default_factory=ScriptName)
@@ -103,8 +112,8 @@ _FORMATS = {1: '<B', 2: '<H', 4: '<I', 8: '<Q'}
 
 
 class Reader:
-    def __init__(self, data: bytes, at: int):
-        self.data, self.at, self.error = data, at, ''
+    def __init__(self, data: bytes, at: int, wide: bool | None = True):
+        self.data, self.at, self.error, self.wide = data, at, '', wide
 
     @property
     def failed(self) -> bool:
@@ -139,6 +148,14 @@ class Reader:
     def u64(self): return self.read('<Q')
     def f32(self): return float(self.read('<f'))
     def f64(self): return float(self.read('<d'))
+
+    def reals(self, e: Expr, n: int) -> list[float]:
+        """A vector's, rotator's or transform's n components: doubles (UE5) or floats (UE4)."""
+        if self.wide is None:
+            self.fail(f'0x{e.op:02x} at +0x{e.offset:x}: vector constants unreadable, the engine generation is unknown')
+            return []
+        e.sub = 0 if self.wide else 1
+        return [self.f64() if self.wide else self.f32() for _ in range(n)]
 
     def script_name(self) -> ScriptName:
         index = self.i32()
@@ -260,11 +277,11 @@ class Reader:
         elif op in (ex.NameConst, ex.InstanceDelegate):
             e.name = self.script_name()
         elif op in (ex.RotationConst, ex.VectorConst):
-            e.values = [self.f64() for _ in range(3)]
+            e.values = self.reals(e, 3)
         elif op == ex.Vector3fConst:
             e.values = [self.f32() for _ in range(3)]
         elif op == ex.TransformConst:
-            e.values = [self.f64() for _ in range(10)]
+            e.values = self.reals(e, 10)
         elif op in (ex.ByteConst, ex.IntConstByte):
             e.integer = self.u8()
         elif op == ex.BitFieldConst:   # a bool member's value
@@ -289,7 +306,7 @@ class Reader:
                 self.fail(f'unknown text literal 0x{e.sub:02x} at +0x{e.offset:x}')
         elif op == ex.Cast:
             e.sub = self.u8()
-            if e.sub > cast.FloatToDouble:
+            if e.sub not in CASTS:
                 self.fail(f'unknown cast 0x{e.sub:02x} at +0x{e.offset:x}')
             else:
                 child()
@@ -345,28 +362,55 @@ _TWO_CHILDREN = frozenset({ex.LetBool, ex.LetObj, ex.LetWeakObjPtr, ex.LetDelega
                            ex.AddMulticastDelegate, ex.RemoveMulticastDelegate, ex.ArrayGetByRef})
 
 
-def ends_event(op: int) -> bool:
-    return op in (ex.Return, ex.PopExecutionFlow, ex.EndOfScript, ex.Jump, ex.ComputedJump)
+# Statements after which the next one does not run: a return, a pop (to a pushed offset, or out), a goto,
+# a computed goto (a latent action's resume, or the uber graph's dispatch) and the end.
+_NO_FALL_THROUGH = frozenset({ex.Return, ex.PopExecutionFlow, ex.EndOfScript, ex.Jump, ex.ComputedJump})
 
 
-def decode(code: bytes, start: int = 0, event: bool = False) -> Decoded:
+def decode(code: bytes, start: int = 0, event: bool = False, wide: bool | None = True) -> Decoded:
     """Statements from `start` to EX_EndOfScript (or the end of the bytes). An event (an
-    uber-graph entry) stops after its first return, pop, goto, computed goto or end, so it
-    reads alone."""
+    uber-graph entry) reads the statements reachable from `start`, in offset order: each
+    goto, branch and push is followed, and a path ends at a return, pop, goto, computed goto
+    or the end. wide: vector constants hold doubles (UE5), else floats (UE4); None: unknown."""
     code = bytes(code)
     out = Decoded()
     if start >= len(code):
         out.stopped = f'offset +0x{start:x} is past the end (+0x{len(code):x})'
         return out
-    reader = Reader(code, start)
+    if event:
+        return _reachable(code, start, wide)
+    reader = Reader(code, start, wide)
     while not reader.done():
         e = Expr()
         if not reader.expression(e):
             out.stopped = reader.error
             break
         out.statements.append(e)
-        if e.op == ex.EndOfScript or (event and ends_event(e.op)):
+        if e.op == ex.EndOfScript:
             break
+    return out
+
+
+def _reachable(code: bytes, start: int, wide: bool | None) -> Decoded:
+    out, seen, todo = Decoded(), {}, [start]
+    while todo:
+        at = todo.pop()
+        while at not in seen:
+            if at >= len(code):
+                out.stopped = out.stopped or f'a path runs past the end (+0x{len(code):x})'
+                break
+            reader = Reader(code, at, wide)
+            e = Expr()
+            if not reader.expression(e):
+                out.stopped = out.stopped or reader.error
+                break
+            seen[at] = e
+            if e.op in (ex.Jump, ex.JumpIfNot, ex.PushExecutionFlow):
+                todo.append(e.target)
+            if e.op in _NO_FALL_THROUGH:
+                break
+            at = reader.at
+    out.statements = [seen[at] for at in sorted(seen)]
     return out
 
 
@@ -657,12 +701,12 @@ class Printer:
         if op == ex.SkipOffsetConst:
             return target(e.target)
         if op in (ex.VectorConst, ex.Vector3fConst):
-            single = op == ex.Vector3fConst
+            single = op == ex.Vector3fConst or e.sub == 1
             return f'Vector({value(0, single)}, {value(1, single)}, {value(2, single)})'
         if op == ex.RotationConst:
-            return f'Rotator({value(0)}, {value(1)}, {value(2)})'
+            return f'Rotator({value(0, e.sub == 1)}, {value(1, e.sub == 1)}, {value(2, e.sub == 1)})'
         if op == ex.TransformConst:
-            return 'Transform(' + ', '.join(value(i) for i in range(10)) + ')'
+            return 'Transform(' + ', '.join(value(i, e.sub == 1) for i in range(10)) + ')'
         if op == ex.TextConst:
             if e.sub == text.Empty:
                 return 'Text()'
@@ -674,7 +718,7 @@ class Printer:
                 return f'float({at(0)})'
             if e.sub == cast.FloatToDouble:
                 return f'double({at(0)})'
-            if e.sub in (cast.ObjectToBool, cast.InterfaceToBool):
+            if e.sub in (cast.ObjectToBool, cast.InterfaceToBool, cast.ObjectToBool4, cast.InterfaceToBool4):
                 return f'bool({at(0)})'
             return f'interface({at(0)})'
         if op == ex.MetaCast:

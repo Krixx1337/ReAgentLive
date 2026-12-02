@@ -68,14 +68,18 @@ GET_TEXT = ("An Unreal object's reflected values: every field, one path (\"Healt
             "A Function object with no paths gives its flags, exec (RVA), parms_size and params (out or ret marked). "
             "A DataTable's rows are no field: its RowMap shows their count (a CurveTable's: its first curves with "
             "their keys); unreal.rows in lua_read reads them. "
-            "Paths step into an InstancedStruct's payload (Items[2].value.Field).")
+            "Paths step into an InstancedStruct's payload (Items[2].value.Field). A null object pointer reads as "
+            "false (nonzero leaves it out); a weak pointer to a freed object as {index, serial, gone}.")
 EACH_TEXT = ("One row per live instance of an Unreal class (or a subclass) with the chosen fields' values: "
-             "{rows: [{ref, name, <path>: value}], more, note?}; a path that fails gives {error}.")
+             "{rows: [{ref, name, <path>: value}], more, note?, failed?}; a path that fails gives {error}, or, when "
+             "it failed the same way on every row, leaves the rows and failed {path: error} names it once. A null "
+             "object pointer reads as false; a weak pointer to a freed object as {index, serial, gone}.")
 SCRIPT_TEXT = ("A Blueprint function's bytecode as statements with offsets, its operands named (properties, "
-               "functions with their owner, names); an uber graph adds the events entering it. object: the function, "
-               "or an object or class with function its name (Owner:Name picks one). entry: one event from that "
-               "offset; to: statements before it; match: text or op containing it. raw: the bytes. An unknown "
-               "opcode stops the decode (stopped).")
+               "functions with their owner, names); an uber graph read whole adds the events entering it. object: "
+               "the function, or an object or class with function its name (Owner:Name picks one). entry: one event, "
+               "the statements reachable from that offset (gotos, branches and pushes followed); to: statements "
+               "before it (with entry: from entry to there); match: text or op containing it (matched: how many). "
+               "raw: the bytes. An unknown opcode stops the decode (stopped).")
 READ_TEXT = ('Raw bytes: n (64) at an address, or of an object at offset (its ref checked first), as hex; or layout, '
              'a typed layout ("u8 phase, pad 3, f32 duration, f64[3] start": types i8 u8 i16 u16 i32 u32 i64 u64 '
              'f32 f64 ptr, [n] counts, optional names, pad n gaps) decoded into {name: value} (an unnamed field '

@@ -70,7 +70,7 @@ def test_script_decodes_the_bytecode_and_names_its_operands_in_one_more_call(fak
     assert out['functions'] == [{'name': 'KismetMathLibrary:Greater_DoubleDouble', 'ref': 'ue:Function@0x20000100#40'}]
 
     first, second = fake.requests
-    assert first.args == ['Mine_C', 'IsFaster', True]
+    assert first.args == ['Mine_C', 'IsFaster', True, True]
     assert second.args[0] == FN
     assert second.args[1:] == [[Greater], sorted({Speed, Wide, Limit, Result, Vehicle}), [GetSpeed, Alive]]
     assert answer.record['tool'] == 'script' and answer.record['ok'] is True
@@ -87,11 +87,16 @@ def test_script_takes_a_ref_text_entry_to_and_match(fake):
     async def body(tools):
         return (await tools.script('ue:Function@0x7ff600001000#12', match='(SPEED)'),
                 await tools.script('0x7ff600001000', entry=third),
-                await tools.script(FN, to=third))
-    matched, event, before = run(fake, body)
-    assert fake.requests[0].args == [FN, None, True]           # the ref text arrives as its ref value
+                await tools.script(FN, to=third),
+                await tools.script(FN, match='nothing like it'))
+    matched, event, before, none = run(fake, body)
+    assert fake.requests[0].args == [FN, None, True, True]     # the ref text arrives as its ref value
     assert fake.requests[2].args[0] == 0x7ff600001000          # hex text as the address
+    assert fake.requests[2].args[3] is False                   # an event read asks for no event list
     assert [row['text'] for row in value(matched)['statements']] == ['SpeedDouble = double(Speed)']
+    assert value(matched)['matched'] == '1 of 5 statements'
+    assert value(none)['statements'] == [] and value(none)['matched'] == '0 of 5 statements'
+    assert 'matched' not in value(event)
     assert [row['offset'] for row in value(event)['statements']] == [f'+0x{third:x}', f'+0x{code.rindex(0x14):x}',
                                                                      f'+0x{len(code) - 1:x}']
     assert [row['op'] for row in value(before)['statements']] == ['Let', 'Let']
@@ -200,3 +205,25 @@ def test_uber_graph_still_decodes_when_events_unavailable(fake):
     assert [row['text'] for row in out['statements']] == ['Faster = true', 'return', 'end']
     assert 'events' not in out
     assert 'uber graph events unavailable' in out['note']
+
+
+def test_the_vector_structs_size_picks_float_or_double_constants(fake):
+    sizes = iter([12, 24, None])
+
+    async def bytecode(request, conn):
+        b = Bytes()
+        b.op(ex.VectorConst).f32(1.0).f32(2.0).f32(3.0).op(ex.EndOfScript)
+        found = {'fn': FN, 'address': 1, 'name': 'F', 'code': bytes(b.b)}
+        size = next(sizes)
+        if size is not None:
+            found['vector_size'] = size
+        return found
+    fake.on(SCRIPT_CHUNK, bytecode)
+    fake.on(SYMBOLS_CHUNK, symbols)
+
+    async def body(tools):
+        return await tools.script(FN), await tools.script(FN), await tools.script(FN)
+    floats, doubles, unknown = run(fake, body)
+    assert [row['text'] for row in value(floats)['statements']] == ['Vector(1.0, 2.0, 3.0)', 'end']
+    assert 'stopped' in value(doubles)
+    assert value(unknown)['stopped'].endswith('the engine generation is unknown')

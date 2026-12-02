@@ -1,10 +1,10 @@
 """The Kismet decoder (reagentlive.kismet) on synthetic bytecode shaped like a compiled
 Blueprint's: the native decoder's test vectors, so both decoders agree statement for
-statement, plus edge cases. Pointers and names are made up."""
+statement, plus edge cases. Pointers and names are made up, except in the captured UE4 event."""
 import struct
 
-from reagentlive.kismet import (INLINE_EVENT, Object, Operands, Property, Symbols, cast, collect, decode, entries, ex,
-                                op_name, real, render)
+from reagentlive.kismet import (INLINE_EVENT, NAMES, Object, Operands, Property, Symbols, cast, collect, decode,
+                                entries, ex, op_name, real, render)
 
 
 class Bytes:
@@ -283,3 +283,97 @@ def test_vectors_text_and_containers_render():
     assert decoded.stopped == ''
     assert texts(decoded) == ['Vector(1.0, -2.5, 0.0)', 'Vector(0.25, 1.0, 3.0)', 'Text("a")', 'Items = {1: true}',
                               '[0, 1]', 'CastClass<GameplayTag>(Vehicle)']
+
+
+# Engine generations: UE4 cast tokens, float vectors, the opcode table
+
+def test_ue4_primitive_casts_decode_beside_ue5_casts():
+    b = Bytes()
+    b.op(ex.LetBool).local(Result).op(ex.Cast).op(cast.ObjectToBool4).local(Vehicle)
+    b.op(ex.LetBool).local(Result).op(ex.Cast).op(cast.InterfaceToBool4).local(Vehicle)
+    b.op(ex.Let).ptr(0).local(Vehicle).op(ex.Cast).op(cast.ObjectToInterface4).local(Vehicle)
+    b.op(ex.LetBool).local(Result).op(ex.Cast).op(cast.ObjectToBool).local(Vehicle)
+    b.op(ex.LetBool).local(Result).op(ex.Cast).op(cast.InterfaceToBool).local(Vehicle)
+    b.op(ex.Let).ptr(0).local(Limit).op(ex.Cast).op(cast.DoubleToFloat).local(Wide)
+    b.op(ex.EndOfScript)
+    decoded = decode(b.b)
+    assert decoded.stopped == ''
+    assert texts(decoded) == ['Faster = bool(Vehicle)', 'Faster = bool(Vehicle)', 'Vehicle = interface(Vehicle)',
+                              'Faster = bool(Vehicle)', 'Faster = bool(Vehicle)', 'Limit = float(SpeedDouble)', 'end']
+    for unknown in (0x05, 0x45, 0x48):
+        odd = Bytes()
+        odd.op(ex.Cast).op(unknown).local(Speed)
+        assert decode(odd.b).stopped == f'unknown cast 0x{unknown:02x} at +0x0'
+
+
+# An event's opening statements as a UE4 build compiled them (pointers as captured): the comparison at
+# +0xea takes a float vector constant, then a float tolerance. Read as doubles, the vector ran 12 bytes
+# into the next statement and the decode stopped at a pointer's byte.
+UE4_EVENT = bytes.fromhex(
+    '5f0000331e79bb0100006820b2d56dbb010000172080e78477bb01000016140080321e79bb0100006840022a5cbb0100000000331e79'
+    'bb010000164f0080321e79bb0100005f0080381e79bb0100001ca053235cbb01000016190000331e79bb010000320000000000000000'
+    '000000455dfb25005dfb2500000000000080381e79bb01000000803a1e79bb0100000000321e79bb0100000080521e79bb0100001614'
+    '0000521e79bb0100006840022a5cbb0100000000321e79bb010000164f0000521e79bb010000071509000000003a1e79bb0100005f00'
+    '80381e79bb0100001ca053235cbb01000016140000381e79bb01000068e043de6dbb0100000080391e79bb0100002300000000000000'
+    '00000000001e17b7d138160f80371e79bb0100000080371e79bb010000190080381e79bb0100000a00000080371e79bb0100001ce019'
+    '806dbb010000161400003e1e79bb0100000000381e79bb010000')
+
+
+def test_ue4_vector_constants_hold_floats():
+    narrow = decode(UE4_EVENT, wide=False)
+    assert narrow.stopped == ''
+    assert [s.offset for s in narrow.statements][-4:] == [0xd6, 0xea, 0x119, 0x14b]
+    comparison = narrow.statements[-3]
+    assert render(comparison, Symbols()).endswith('(prop@0x1bb791e3980, Vector(0.0, 0.0, 0.0), 1e-04)')
+    assert decode(UE4_EVENT, wide=True).stopped == 'unknown 0xbb at +0x131'
+    assert decode(UE4_EVENT, wide=None).stopped == \
+        '0x23 at +0x106: vector constants unreadable, the engine generation is unknown'
+
+    b = Bytes()
+    b.op(ex.RotationConst).f32(0.5).f32(90.0).f32(-1.0)
+    b.op(ex.TransformConst)
+    for v in (0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 3.0, 1.0, 1.0, 1.0):
+        b.f32(v)
+    b.op(ex.VectorConst).f32(0.1).f32(0.0).f32(0.0)
+    decoded = decode(b.b, wide=False)
+    assert decoded.stopped == ''
+    assert texts(decoded) == ['Rotator(0.5, 90.0, -1.0)',
+                              'Transform(0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 3.0, 1.0, 1.0, 1.0)', 'Vector(0.1, 0.0, 0.0)']
+
+
+# Script.h's opcodes no engine generation defines (UE4 and UE5; 0x47 and 0x49 are kept free for UE4's
+# cast tokens), and the list terminators read by their list: every other byte up to the last opcode decodes.
+UNUSED = {0x03, 0x05, 0x08, 0x0A, 0x0D, 0x0E, 0x10, 0x47, 0x49, 0x56, 0x57, 0x58, 0x59, 0x6E, 0x6F}
+TERMINATORS = {ex.EndFunctionParms, ex.EndStructConst, ex.EndArray, ex.EndSet, ex.EndMap, ex.EndSetConst,
+               ex.EndMapConst, ex.EndArrayConst}
+
+
+def test_every_opcode_of_either_generation_is_known():
+    assert set(range(ex.AutoRtfmAbort + 1)) - UNUSED - TERMINATORS == set(NAMES)
+    for op in UNUSED:
+        assert decode(bytes([op])).stopped == f'unknown 0x{op:02x} at +0x0'
+
+
+def test_an_event_follows_its_branches_and_pushes_past_a_pop():
+    b = Bytes()
+    b.op(ex.ComputedJump).local(Speed)                      # the dispatch, never part of the event
+    entry = len(b)
+    b.op(ex.PushExecutionFlow).u32(0)                       # patched: the sequence's second pin
+    b.op(ex.JumpIfNot).u32(0).local(Result)                 # patched: past the pop
+    b.op(ex.LetBool).local(Result).op(ex.True_)
+    b.op(ex.PopExecutionFlow)
+    branch = len(b)
+    b.op(ex.LetBool).local(Result).op(ex.False_)
+    b.op(ex.PopExecutionFlow)
+    b.op(ex.Let).ptr(Speed).local(Speed).op(ex.IntOne)     # another event's, never reached
+    b.op(ex.Return).op(ex.Nothing)
+    pin = len(b)
+    b.op(ex.Let).ptr(Speed).local(Speed).op(ex.IntZero)
+    b.op(ex.Return).op(ex.Nothing)
+    b.op(ex.EndOfScript)
+    b.b[entry + 1:entry + 5] = struct.pack('<I', pin)
+    b.b[entry + 6:entry + 10] = struct.pack('<I', branch)
+    one = decode(b.b, entry, True)
+    assert one.stopped == ''
+    assert texts(one) == [f'push +0x{pin:x}', f'if !Faster goto +0x{branch:x}', 'Faster = true', 'pop',
+                          'Faster = false', 'pop', 'Speed = 0', 'return']

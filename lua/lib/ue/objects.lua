@@ -317,8 +317,10 @@ end
 
 -- unreal.each{class, fields = {paths}, outer, live (default true), max
 -- (default 200), where = function(row) ... end}: rows {ref, name, <path> =
--- value}; a path that fails gives {error = message} in its place. More and
--- a note as find returns them.
+-- value}; a path that fails gives {error = message} in its place, unless it
+-- failed the same way on every row of two or more: then it leaves the rows and failed
+-- {[path] = message} names it once. More and a note as find returns them,
+-- then failed (nil when none).
 local EachOptions = {'class:string', 'fields:table', 'outer', 'live:boolean', 'max:count', 'where:function',
                      'elements:count', 'nonzero:boolean'}
 function U.each(args)
@@ -341,7 +343,22 @@ function U.each(args)
     end)
     if ok and (not where or where(row)) then out[#out + 1] = row end
   end
-  return check.rows(out, 'unreal.each'), more, note
+  local failed
+  for _, path in ipairs(#out > 1 and paths or {}) do
+    local first = out[1][path]
+    local message = type(first) == 'table' and first.error
+    for i = 2, #out do
+      local v = out[i][path]
+      if not message then break end
+      if type(v) ~= 'table' or v.error ~= message then message = nil end
+    end
+    if message then
+      failed = failed or {}
+      failed[path] = message
+      for _, row in ipairs(out) do row[path] = nil end
+    end
+  end
+  return check.rows(out, 'unreal.each'), more, note, failed
 end
 
 local function short_err(err)

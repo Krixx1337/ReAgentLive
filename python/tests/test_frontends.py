@@ -108,8 +108,9 @@ def test_the_typed_reads_call_the_library_with_converted_args(fake):
     find, get, each, read, missing = mcp_session(fake, body)
     assert not find.is_error and text(find) == '[{"name":"Actor_0","ref":"ue:Actor@0x7ff600001000#12"}]'
     assert 'unreal.find(options)' in seen[0][0]
-    for chunk in (FIND_CHUNK, EACH_CHUNK):   # one shape whatever the walk found: {rows, more, note?}
-        assert chunk.endswith('return {rows = rows, more = more == true, note = note}')
+    # one shape whatever the walk found: {rows, more, note?}; each adds failed?
+    assert FIND_CHUNK.endswith('return {rows = rows, more = more == true, note = note}')
+    assert EACH_CHUNK.endswith('return {rows = rows, more = more == true, note = note, failed = failed}')
     assert seen[0][1] == [{'class': 'Actor', 'live': True, 'max': 5}]
     assert seen[0][2] and all(name.startswith('lib/') for name in seen[0][2])   # the library goes along
     assert seen[1][1] == [{'ref': [12, 0, 0x7ff600001000], 'kind': 'ue', 'class': 'Actor'}, ['Health', 'Stats.Armor'], {}]
@@ -138,7 +139,7 @@ def test_the_script_tool_runs_both_chunks_and_checks_its_arguments(fake):
     assert not ok.is_error
     out = result_of(text(ok))
     assert out['function'] == 'Actor_C:Tick' and out['statements'] == [{'offset': '+0x0', 'op': 'Nothing', 'text': 'nop'}]
-    assert fake.requests[0].args == [{'ref': [14, 0, 0x7ff600002000], 'kind': 'ue', 'class': 'Actor_C'}, 'Tick', True]
+    assert fake.requests[0].args == [{'ref': [14, 0, 0x7ff600002000], 'kind': 'ue', 'class': 'Actor_C'}, 'Tick', True, True]
     assert fake.requests[0].body.get('mutating') is None and fake.requests[1].body.get('mutating') is None
     assert missing.is_error and 'script needs object' in text(missing)
     assert negative.is_error and 'entry must be at least 0' in text(negative)

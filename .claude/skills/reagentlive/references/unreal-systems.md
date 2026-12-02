@@ -86,9 +86,9 @@
   A native function has no bytecode. Check a design doc's formula the
   same way before trusting it.
 - **Event graphs:** `script` on `ExecuteUbergraph_<Class>` lists the
-  events entering it; `entry` set to one event's offset decodes that
-  event. A `stopped` decode is sound up to the stop; read past it only
-  around the offset it names.
+  events entering it; `entry` set to one event's offset decodes the
+  statements that event reaches (no event list then). A `stopped` decode
+  is sound up to the stop; read past it only around the offset it names.
 - **Which Blueprints read a name or tag:** `unreal.refs{name = ...}`, then
   `script` on each hit.
 - **Which Blueprints call a function:** `unreal.refs{fn = ...}` (a ref,
