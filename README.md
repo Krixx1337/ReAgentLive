@@ -8,23 +8,31 @@ while it runs and comes back with the real answer, in minutes.
 
 ## What it looks like
 
-You're stuck on a level. You ask:
+**Explore**
+
+> **You:** How does damage actually work in this game?
+>
+> **AI:** Each hit is the weapon's base damage, plus 2% per strength
+> point, minus half the target's armor. Headshots multiply it by 1.5.
+> Here are the values for every weapon you own, read live from the game.
+
+**Change**
 
 > **You:** This level is too hard for me. Make it easier.
+>
+> **AI:** Enemies on this level have 50% more health and hit 40% harder.
+> I've set both back to normal. Want them weaker still?
 
-Your AI goes to work inside the game:
+**Mod**
 
-1. Finds the enemies around you and reads their live stats.
-2. Finds what makes this level harder than the last one: enemies here have
-   **50%** more health and hit **40%** harder.
-3. Brings both back down and checks the change took.
-4. Turns that into a mod, so every enemy that spawns later gets it too.
+> **You:** Make a mod that doubles the money from every pickup.
+>
+> **AI:** Done. It runs every frame and doubles each pickup as you grab
+> it. Say the word and I'll switch it off.
 
-> **AI:** This level gives enemies 50% more health and 40% more damage.
-> I've set both back to normal. Enemies that spawn from now on get the
-> same treatment. Want them weaker still?
-
-No dumps, no rebuilds, no reverse engineering skills. (The numbers are made
+Behind each answer, your AI searched the running game, read the real
+values, followed the code that uses them and checked its own work. No
+dumps, no rebuilds, no reverse engineering skills. (The numbers are made
 up; the steps are real.)
 
 ## What you can do
@@ -38,8 +46,8 @@ up; the steps are real.)
   tooltip.
 
 **Mod it by describing it**
-- *"Make reloads twice as fast."* *"Give me more stamina."* *"Double my
-  money."*
+- *"Make reloads twice as fast."* *"Give me more stamina."* *"Let me jump
+  higher."*
 - Your AI finds the right values, tries the change live, and turns it into
   a mod that keeps running.
 - No coding, no tools to learn. You describe it, your AI builds it.
