@@ -30,6 +30,12 @@ With the host's labels files (`labels`, from its names config: names.py), `disas
 or `<key>_label`. Only this build's signed rows (module, image size and timestamp of a snapshot the call
 read) whose signature `labels-check` finds where the row says: the first answer showing one checks the
 file for that build in one helper pass, kept per build and file version.
+
+Labels follow a patch by themselves: the first call that reads a module's snapshot when a labels file holds
+signed rows of that module for other builds and none for this one runs `labels-port` on the file once (under
+the file's lock, ida_store.labels_lock) and says what it ported in a notice. The build's store manifest
+(ida_store) records it, so no later process ports that file for that build again; `labels-port` itself only
+adds rows, so a port never rewrites one already there.
 """
 from __future__ import annotations
 
@@ -44,6 +50,7 @@ from ..budget.render import dumps
 from ..client.client import Client, Outcome, failed
 from ..client.connection import CallFailed
 from ..client.snapshot import CopyFailed, SnapshotCache, copy_range
+from .. import ida_store
 from ..log import CallLog
 from .helper import Helper
 
@@ -72,6 +79,29 @@ HINTS = {'disasm': 'give a smaller count, or page with view {cursor: next_cursor
          'vcalls': 'page the rows with view {limit, cursor: next_cursor}',
          'labels-check': 'give view {limit}, or status (the kinds of rows to keep)',
          'touches': 'give fewer offsets, a smaller range, an access or bases'}
+
+
+def _wants_port(path: str, build: dict) -> bool:
+    """Whether a labels file holds signed rows of the build's module for other builds and none of this build."""
+    try:
+        with open(path, encoding='utf-8') as handle:
+            rows = [row for row in map(_row, handle) if row is not None]
+    except OSError:
+        return False
+    module = build['module'].lower()
+    mine = [row for row in rows if str(row.get('module', '')).lower() == module]
+    if any(row.get('module_size') == build['module_size'] and row.get('timestamp') == build['timestamp']
+           for row in mine):
+        return False
+    return any('sig' in row for row in mine)
+
+
+def _row(line: str):
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return None
+    return row if isinstance(row, dict) else None
 
 
 @dataclass
@@ -424,6 +454,7 @@ class CodeTools:
         self.labels: list[str] = []      # the host's labels files (names.HostNames.labels), when names are on
         self.checked: dict[tuple, dict[int, tuple[str, str]]] = {}   # (file, version, build) -> {rva: (name, kind)}
         self.last_snapshots: list = []   # the snapshots the last request read
+        self.ported: set[tuple[str, str]] = set()   # (labels file, build key) this process looked at for a port
 
     async def _value(self, chunk: str, args=None):
         outcome = await self.client.run(chunk=chunk, args=args or [], timeout=30)
@@ -550,6 +581,54 @@ class CodeTools:
                         best[address] = (rank, name)
         return {address: name for address, (_, name) in best.items()}
 
+    async def port_labels(self, snapshots: list, notices: list[str]) -> list[dict]:
+        """Ports each labels file to a build it holds no row of while it holds signed rows of other builds of the
+        same module (the module docstring): once per file and build, the result as a notice. Returns the port results
+        {path, module, ported, missing, ambiguous} it ran."""
+        done = []
+        for snap in snapshots:
+            build = {'module': snap.module, 'module_size': snap.size, 'timestamp': snap.timestamp}
+            for path in self.labels:
+                key = (os.path.normcase(os.path.abspath(path)), snap.key)
+                if key in self.ported:
+                    continue
+                self.ported.add(key)
+                if not _wants_port(path, build):
+                    continue
+                store = ida_store.store_dir(build)
+                if path in ((ida_store.read_manifest(store) or {}).get('ports') or {}):
+                    continue
+                kept = self.last_snapshots
+                try:
+                    with ida_store.labels_lock(path):
+                        if not _wants_port(path, build):   # another process ported it meanwhile
+                            continue
+                        answer = await self._request('labels-port', {'file': path, 'module': snap.module}, None, [],
+                                                     TIMEOUTS['labels-port'])
+                except ida_store.LockTimeout as error:
+                    self.ported.discard(key)
+                    notices.append(f'labels: not ported to this build of {snap.module} now: {error}')
+                    continue
+                finally:
+                    self.last_snapshots = kept
+                if not answer.get('ok'):
+                    notices.append(f'labels: {path} did not port to this build of {snap.module} '
+                                   f'({(answer.get("error") or {}).get("message", "")})')
+                    continue
+                value = answer.get('value') or {}
+                result = {'path': path, 'module': snap.module,
+                          **{k: value.get(k, 0) for k in ('ported', 'missing', 'ambiguous')}}
+                os.makedirs(store, exist_ok=True)
+                try:
+                    ida_store.update_manifest(store, lambda m: m.setdefault('ports', {}).__setitem__(
+                        path, {key: result[key] for key in ('ported', 'missing', 'ambiguous')}))
+                except ida_store.LockTimeout:
+                    pass   # unrecorded: the file now holds this build's rows, so no later call ports it anyway
+                done.append(result)
+                notices.append(f'labels: a new build of {snap.module}: ported {result["ported"]} names from older '
+                               f'builds into {path} ({result["missing"]} missing, {result["ambiguous"]} ambiguous)')
+        return done
+
     async def label_names(self, addresses, notices: list[str]) -> dict[int, str]:
         """The label names of addresses outside the code verbs (peek's values), as `_known` gives them. A module
         is snapshotted (once per build) only when a labels file holds a signed row of its name at one of the
@@ -596,6 +675,8 @@ class CodeTools:
                 explain_near(answer['value'], notices)
             if verb in NOTED and answer.get('ok'):
                 lift_note(verb, answer.get('value'), notices)
+            if self.labels and answer.get('ok') and self.last_snapshots and not verb.startswith('labels-'):
+                await self.port_labels(self.last_snapshots, notices)
             if verb in LABELLED and self.labels and answer.get('ok') and answer.get('value') is not None:
                 known = await self._known(answer['value'], self.last_snapshots, notices)
                 if known:
