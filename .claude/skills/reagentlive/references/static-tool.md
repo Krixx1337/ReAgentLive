@@ -1,7 +1,7 @@
 # IDA on live functions
 
 Setup: [setup, IDA](../../../../docs/agents/setup.md#6-optional-ida-integration).
-Loader behaviour (saves, workspace, types, labels files): [IDA loader](../../../../docs/ida-loader.md).
+Loader behaviour (saves, workspaces, types, labels files): [IDA loader](../../../../docs/ida-loader.md).
 Before the first `fetch` of a session run `python -I ida/ida_setup.py`
 (read-only). `stale` or `missing`: run it again with `--install` yourself
 and report what it wrote (`path_file`, `stub`, `removed`, `msgpack`); it
@@ -15,30 +15,56 @@ an update, `rl.reload()` first.
 
 - Whole functions, decompiling, types, call graphs: IDA. One address, a
   constant, what points here: the code tools, no database.
-- No analysed database of this build, or not worth one (hours on a large
-  image, again after every patch): one workspace database of saves.
+- No analysed database of this build: the build's workspace (below).
 - A full database of the same build: open it at `module` + `rva` and
   `rl.import_labels` the labels files (`export_labels` writes them).
 
+## Modes
+
+`ida_workspace` answers which database to open:
+
+- **default (shared):** the build's own database, kept between sessions
+  and grown by every agent. The first call for a build makes it: labels
+  ported to the new build, every labelled function plus its callees
+  saved and named. Use it for real work.
+- **`fresh`:** a private, empty database in a temporary folder; nothing
+  goes back. **Evaluations and blind runs always use it**, so they stay
+  cold. Give `addr`, the first function.
+- **`fresh` with `seed`:** private, but named from the host's labels.
+
+## The IDA server may be shared by several agents
+
+One IDA server serves you and your sub-agents. Its current database is
+one setting for all of them, and an open with `set_current` changes it
+for everyone. Python globals persist for the whole server, not per agent.
+
+- Open with `set_current` false. Pass that `instance_id` to every
+  `execute_python` and `close_database` call, never relying on the current database.
+- Keep nothing in Python globals between calls: use each call's return value.
+- Pass your `agent` token (from `ida_workspace`) to `rl.fetch`, `rl.name`
+  and `rl.finish`.
+- Every agent opening the same path shares one database, one call at a
+  time. A name another agent gave stays: yours lands in a comment and the
+  answer says `conflict`. Never rename it by hand.
+
 ## The loop
 
-1. **Save the first function:** `disasm` with `whole` and `save` `{file,
-   callees: 1}`, from the function's start, to an absolute path.
-2. **Open that file in IDA** (the loader claims it): the workspace for the
-   whole investigation, never one database per function.
-   `rl.workspace(files)` brings the labels in (most rows land outside a
-   save database: not a failure); `rl.decompile_to(starts, dir, grep)`
-   gives the first save's pseudocode.
-3. **Per hop, one call** (`import reagentlive_ida as rl`):
-   `rl.fetch(addr, depth=1, decompile_dir=dir, grep=regex)`; read its
-   summary, open only the files it points to; the next address comes
-   from the pseudocode. `depth` 0 for the function alone, 2 or 3 only when
-   the callees matter; `skipped` says what was left out. A `FetchError`
-   carries the refusal: fix the call it names.
-4. **Name as you go** (`rl.name(addr, 'Class::Method')` also types `this`
-   when the save holds the class), then before closing `rl.finish(names_file)`:
-   your names exported and signed, so they survive a patch. Report its
-   `unsigned_rows`; then close the database.
+1. **Open the build's workspace:** `ida_workspace` (with `addr` when
+   nothing is labelled yet), then IDA `open_database` on its `open`
+   path. Report its `notices` (ported, seeded, a private fallback).
+2. **Per hop, one call** (`import reagentlive_ida as rl`):
+   `rl.fetch(addr, depth=1, decompile_dir=dir, grep=regex, agent=token)`;
+   read its summary, open only the files it points to; the next address
+   comes from the pseudocode. `depth` 0 for the function alone, 2 or 3
+   only when the callees matter; `skipped` says what was left out. A
+   `FetchError` carries the refusal: fix the call it names. A seeded
+   function is there already: `rl.decompile_to` it.
+3. **Name as you go:** `rl.name(addr, 'Class::Method', agent=token)`
+   (it also types `this` when the save holds the class). Names are kept
+   only through `rl.finish`.
+4. **Finish:** `rl.finish(agent=token)` signs your names and writes the
+   signed ones into the host's labels file (a fresh database: its own
+   file). Report `unsigned_rows` (not written) and any `pending`.
 
 - **A UFunction's exec is a thunk** that unpacks the parameters, not the
   body. Fetch it with callees: the loader names the body `Class::Method`
@@ -54,8 +80,8 @@ an update, `rl.reload()` first.
 
 ## Hygiene
 
-- Each work cycle: list the open databases and close every headless one
-  that is neither the workspace nor a reference; leaked workers pile up.
-  Delete a stale database file before reopening a save of the same name.
-- After the target updates: a new full database (RVAs move), then
-  `labels_port` and import the labels again.
+- `close_database` closes a database for every agent on the server. A
+  sub-agent leaves the shared workspace open; whoever started the agents
+  closes it once all are done, plus any `fresh` one it no longer reads.
+  Leaked workers pile up: list the open databases each work cycle.
+- A store `busy` notice means a private copy was used: say so in the report.

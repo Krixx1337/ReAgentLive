@@ -8,7 +8,10 @@
   signature (below) in its row's `sig` (`{pattern, offset}` or `{pattern,
   resolve}`), re-verified with `labels_check`. A failed row carries
   `sig_failed` and later calls skip it: rerun freely, `retry` redoes them;
-  delete the mark when you write a hand-made `sig`.
+  delete the mark when you write a hand-made `sig`. A new build gets its
+  port by itself (host labels on): the first code call on it runs
+  `labels_port` once and says so in a notice. `rl.finish` writes only
+  names that signed.
 - **Everything else** (a host's runtime patterns): made as below, checked
   with `sig_check`.
 

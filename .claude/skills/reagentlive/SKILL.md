@@ -1,6 +1,6 @@
 ---
 name: reagentlive
-description: Read and change a running game or app through a ReAgentLive agent - Lua chunks run inside the process over the MCP tools lua_read, lua_write, describe and status, the typed reads find, get, each, read, peek and script for Unreal objects, fields, names, bytecode and raw memory, plus scans, engine calls, text, diffs and native objects in the shipped library and starter scripts, the code tools disasm, xrefs, touches, disp_scan, vcalls, sig_check, sig_bytes and labels tools on image snapshots, export_labels / export_layout for IDA, sdk_dump for a per-build SDK file, assets_export for live objects as files, native_member for a host's native members file, and tick mods (mod_start, mod_stop, mod_list) that run Lua every game tick.
+description: Read and change a running game or app through a ReAgentLive agent - Lua chunks run inside the process over the MCP tools lua_read, lua_write, describe and status, the typed reads find, get, each, read, peek and script for Unreal objects, fields, names, bytecode and raw memory, plus scans, engine calls, text, diffs and native objects in the shipped library and starter scripts, the code tools disasm, xrefs, touches, disp_scan, vcalls, sig_check, sig_bytes and labels tools on image snapshots, export_labels / export_layout and ida_workspace (the build's shared database) for IDA, sdk_dump for a per-build SDK file, assets_export for live objects as files, native_member for a host's native members file, and tick mods (mod_start, mod_stop, mod_list) that run Lua every game tick.
 ---
 
 # ReAgentLive
@@ -10,7 +10,7 @@ Tools: `lua_read` (its description is the Lua cheat-sheet), `lua_write` (the
 same with writes and changing engine calls allowed), `describe`, `status`,
 the typed reads `find`, `get`, `each`, `read`, `peek` (what a few qwords
 hold) and `script` (a function's bytecode, decoded), the code tools on
-snapshots, `export_labels` / `export_layout` for IDA, `sdk_dump` (every
+snapshots, `export_labels` / `export_layout` and `ida_workspace` for IDA, `sdk_dump` (every
 loaded type into a per-build SDK file to grep), `assets_export` (live
 objects of some classes as files), tick mods (`mod_start`, `mod_stop`, `mod_list`) and
 `reload` (the server's Python, after a change: `status` `code`). A host started with `--project` adds its own verbs as
@@ -101,7 +101,7 @@ most 2 at once; errors restart it, 3 turn it off; `mod_stop` runs
 | need state no reflected field shows: padding, an unreflected object or container, a memory search, which bytes react | [references/hidden-state.md](references/hidden-state.md) |
 | call an engine function (`call_pure`, `call`) or write the target | [references/engine-calls-and-writes.md](references/engine-calls-and-writes.md) |
 | use `disasm`, `xrefs`, `touches`, `disp_scan`, `vcalls` or export tools; follow a native getter or virtual call or find its callers; name an unreflected system | [references/code-tools.md](references/code-tools.md) |
-| decompile live functions in IDA (saves, `rl.fetch`, the workspace database) | [references/static-tool.md](references/static-tool.md) |
+| decompile live functions in IDA (the build's shared workspace, `fresh` ones, `rl.fetch`, parallel agents) | [references/static-tool.md](references/static-tool.md) |
 | make or check a byte signature (`sig_check`, `sig_bytes`), or sign or port a labels file | [references/signatures.md](references/signatures.md) |
 | write, start or debug a tick mod (`mod_start`, `mod_list`) | [references/tick-mods.md](references/tick-mods.md) |
 | read `status`, see an error kind, a module or the tick is off, or check a Python fix is live | [references/errors.md](references/errors.md) |

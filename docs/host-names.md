@@ -108,3 +108,11 @@ file holds a signed row at one of them. A row counts only where `labels_check` f
 signature in place; the first answer showing one checks the file once for
 that build (a notice says so), and later calls reuse it. A user name wins
 over a global one, and both over derived kinds.
+
+A new build ports itself: the first code call that reads a module a file
+holds signed rows of for other builds and none for this one runs
+`labels_port` on the file once, under the file's lock, and a notice says
+what was ported, missing and ambiguous. The build's IDA store manifest
+([IDA loader](ida-loader.md#one-database-per-build)) records it, so no
+later process ports that file to that build again; the port only adds
+rows.
