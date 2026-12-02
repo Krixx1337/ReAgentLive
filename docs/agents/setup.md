@@ -33,7 +33,7 @@ Until release bundles are published, use a clone of this repository and its
 prebuilt `bin/`. One clone serves every workspace:
 
 ```powershell
-git clone --branch v2-preview --single-branch https://github.com/Krixx1337/ReAgentLive.git C:\reagentlive
+git clone --branch main --single-branch https://github.com/Krixx1337/ReAgentLive.git C:\reagentlive
 New-Item -ItemType Directory -Force C:\reversing\my-target | Out-Null
 python -m venv C:\reversing\my-target\.reagentlive\venv
 C:\reversing\my-target\.reagentlive\venv\Scripts\python.exe -m pip install "C:\reagentlive[mcp]"

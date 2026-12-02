@@ -84,7 +84,7 @@ Packed and protected programs included. Runs on 64-bit Windows.
 Paste this into your AI assistant:
 
 ```text
-Read https://raw.githubusercontent.com/Krixx1337/ReAgentLive/v2-preview/docs/agents/setup.md and follow it.
+Read https://raw.githubusercontent.com/Krixx1337/ReAgentLive/main/docs/agents/setup.md and follow it.
 ```
 
 It installs everything and checks that it works. You load ReAgentLive into
