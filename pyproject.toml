@@ -8,7 +8,7 @@ dependencies = ["msgpack>=1.0"]
 
 [project.optional-dependencies]
 mcp = ["mcp>=2"]
-test = ["pytest>=8", "mcp>=2"]
+test = ["pytest>=8", "pytest-xdist>=3", "mcp>=2"]
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -39,3 +39,4 @@ packages = [
 testpaths = ["python/tests"]
 pythonpath = ["python", "ida"]
 addopts = "-ra"
+markers = ["timing: asserts on wall-clock timing or process lifetimes; run alone, not beside other tests"]

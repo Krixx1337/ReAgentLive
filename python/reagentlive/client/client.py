@@ -447,7 +447,7 @@ class Client:
                 future.set_exception(task.exception())
         sender.add_done_callback(sent)
         view = self.view
-        last_tick, moved = view.tick(), time.monotonic()
+        last_tick, moved = view.tick(), deadline - timeout   # the call's own start, so a stall time equal to the timeout wins
         stall = min(self.stall, timeout)   # a timeout shorter than the stall time still sees a stall
         try:
             while True:

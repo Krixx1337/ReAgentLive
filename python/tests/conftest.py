@@ -62,3 +62,15 @@ def target(fake):
         prefix, _, pid = named.rpartition(':')
         return prefix, int(pid)
     return fake.prefix, fake.pid
+
+
+# Tests that assert on wall-clock timing, CPU time or stalls flake when other workers load the
+# machine. They carry the `timing` marker: the parallel pass skips them (`-n auto -m "not timing"`)
+# and a second pass runs only them, alone (`-m timing`).
+TIMING_MODULES = ('test_lifecycle',)
+
+
+def pytest_collection_modifyitems(items):
+    for item in items:
+        if item.module.__name__ in TIMING_MODULES:
+            item.add_marker(pytest.mark.timing)
