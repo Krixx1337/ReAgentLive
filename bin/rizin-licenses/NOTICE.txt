@@ -1,0 +1,15 @@
+reagentlive-code.exe loads Rizin 0.9.1 for function analysis.
+
+The rz_*-0.9.dll files beside it are the unmodified libraries of Rizin's
+official Windows release, rizin-windows-shared64-v0.9.1.zip:
+https://github.com/rizinorg/rizin/releases/tag/v0.9.1
+
+Rizin is licensed under the GNU Lesser General Public License version 3
+(COPYING.LESSER, which supplements COPYING); parts of it carry the other
+licenses in LICENSES/. Its source code for this version:
+https://github.com/rizinorg/rizin/tree/v0.9.1
+
+You may replace these DLLs with your own build of the same Rizin version.
+
+vcruntime140.dll is Microsoft's Visual C++ runtime, redistributed with the
+application under the Visual Studio license terms.

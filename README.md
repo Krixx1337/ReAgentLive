@@ -5,8 +5,9 @@
 ReAgentLive runs Lua inside a Windows x64 game or application. Its Python
 client exposes MCP tools, a CLI and IDA integration. Prebuilt binaries —
 `bin/reagentlive-core.dll` (generic Windows x64), `bin/reagentlive-unreal.dll`
-(Unreal Engine) and `bin/reagentlive-code.exe` (shared code helper) — live in
-`bin/` during preview; no C++ tools or game SDK are needed to use them.
+(Unreal Engine) and `bin/reagentlive-code.exe` (shared code helper, with the analysis libraries
+it loads beside it) — live in `bin/` during preview; no C++ tools or game SDK
+are needed to use them.
 
 Use it with single-player or offline software you own. It provides no
 anti-cheat bypass.
@@ -53,7 +54,7 @@ There is no public native embedding SDK or C++ module interface.
 | `scripts/` | Release-bundle PowerShell setup wrapper (`setup.ps1`) |
 | `docs/` | [User guides](docs/README.md) and agent procedures |
 | `.claude/skills/reagentlive/` | Investigation skill for AI agents |
-| `bin/` | Prebuilt preview binaries (`reagentlive-core.dll`, `reagentlive-unreal.dll`, `reagentlive-code.exe`) and `SHA256SUMS.txt` |
+| `bin/` | Prebuilt preview binaries (`reagentlive-core.dll`, `reagentlive-unreal.dll`, `reagentlive-code.exe` and the libraries it loads), `SHA256SUMS.txt`, and the libraries' licenses and notice (`rizin-licenses/`) |
 
 ## Working on the public source
 
