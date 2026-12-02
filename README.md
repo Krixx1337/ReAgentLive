@@ -75,6 +75,8 @@ Packed and protected programs included. Runs on 64-bit Windows.
   back in a few minutes of your AI working on its own.
 - **Made for AI.** Every tool is built for an AI assistant to drive: Claude
   Code, Codex, Cursor or any assistant with MCP. You just talk to it.
+- **Mods you can read and share.** Every mod your AI builds is a small Lua
+  script: open it, tweak it, pass it to a friend.
 - **Pro tools when you want them.** IDA integration for the deep dives.
 
 ## Get started
