@@ -1,8 +1,9 @@
-"""A host's names (names.py): the config, the map, renaming results, the prelude a call carries, the native
-members file, the SDK rows, the code tools' labels; and their path through the MCP server over the fake agent."""
+"""A host's names (names.py): the config, the map, renaming results and error text, the prelude a call carries
+and the map it loads once, the native members file, the SDK rows, the code tools' labels; and their path through the MCP server over the fake agent."""
 import asyncio
 import json
 import os
+import pathlib
 
 import pytest
 
@@ -16,6 +17,8 @@ from reagentlive.log import CallLog
 from reagentlive.mcp import build
 from reagentlive.verbs import GET_CHUNK, NATIVE_MEMBER_CHUNK, Tools
 from reagentlive.verbs.project import ProjectError, load as load_project
+
+from fake_agent import Error
 
 
 def write(path, data):
@@ -70,12 +73,12 @@ def test_the_map_names_rows_only_where_their_checks_hold(host):
 def test_a_broken_or_missing_map_names_nothing(tmp_path, host):
     write(tmp_path / 'names.json', {'names': {'_x': 5}})
     assert host.rename({'_aaa': 1}) == ({'_aaa': 1}, {})
-    assert 'a readable name' in host.status()['map']['error']
+    assert 'a display name' in host.status()['map']['error']
     os.remove(tmp_path / 'names.json')
     assert host.status()['map']['error'].endswith('missing')
 
 
-def test_results_show_readable_names_with_the_raw_ones(host):
+def test_results_show_display_names_with_the_raw_ones(host):
     value = [{'name': '_bbb', 'owner': 'Pawn', 'type': 'FloatProperty', 'size': 4, 'offset': 8},
              {'name': '_ccc', 'owner': '_kkk', 'size': 4},
              {'_aaa': 75, 'Other': 1, 'inner': {'_kkk': {'name': 'x'}}},
@@ -89,27 +92,6 @@ def test_results_show_readable_names_with_the_raw_ones(host):
     assert renamed == {'Health': '_aaa', 'Tank': '_kkk'}
     document = json.loads(render({'ok': True, 'value': shown[2]}, names=renamed).text)
     assert document['names'] == renamed and document['Health'] == 75
-
-
-def test_a_call_carries_only_the_names_it_mentions_and_the_native_members(host):
-    text = host.prelude(['return unreal.get(x, "Health.Tank")', 'local s = 1', ['Speed', {'k': 'Nothing'}]])
-    assert 'P.names_add{' in text and '"_aaa"' in text and '"_bbb"' in text and '"_ccc"' not in text
-    assert '{"Speed?","_bbb",{"Pawn"},"FloatProperty",4}' in text
-    assert 'P.natives_set{{"Pawn",1336,"f64[3]","Start",1597636608,2}}' in text
-    assert 'P.names_add{' not in host.prelude(['return 1'])   # natives still go: a get may show them
-    assert names.lua_text('a"b\\c\né') == '"a\\034b\\092c\\010\\195\\169"'
-
-
-def test_a_field_find_text_carries_the_readable_names_holding_it(host):
-    # field_find's text matches part of a name: a call that runs it carries every readable name holding a
-    # quoted word (or a plain text argument), so a part of a readable name finds the obfuscated field.
-    text = host.prelude(["return unreal.field_find{text = 'peed'}"])
-    assert '"_bbb"' in text and '"_aaa"' not in text
-    assert '"_bbb"' in host.prelude(['local a = ...; return unreal.field_find{text = a}', 'spee'])
-    # Without field_find only whole names go, and short words never widen.
-    assert '"_bbb"' not in (host.prelude(["return unreal.get(x, 'peed')"]) or '')
-    assert names.partial_words(["unreal.field_find{text = 'abc'}"]) == set()
-    assert names.partial_words(['unreal.field_find{text = "FallDamage"}']) == {'falldamage'}
 
 
 def test_the_native_members_file_reads_and_appends(tmp_path, host):
@@ -176,7 +158,7 @@ def test_the_server_sends_the_prelude_renames_results_and_appends_members(fake, 
     assert 'native_member' in listed
     files = list(seen[0])
     assert files[-1] == 'names' and all(name.startswith('lib/') for name in files[:-1])
-    assert '"_aaa"' in seen[0]['names']
+    assert 'P.names_use("names:' in seen[0]['names'] and '_aaa' not in seen[0]['names']   # the map stays out
     assert json.loads(got.content[0].text) == {'names': {'Health': '_aaa'}, 'Health': 75, 'Plain': 1}
     assert not placed.is_error and json.loads(placed.content[0].text)['line'] == 'Pawn 0x548 u8 Phase 5f3a0000'
     host.native.fresh()
@@ -195,3 +177,81 @@ def test_names_off_exposes_nothing(fake):
     value = json.loads(got.content[0].text)
     assert 'native_member' not in listed and 'names' not in value and '_aaa' in value
     assert 'names' not in value['files']
+
+
+def test_the_prelude_names_the_map_and_its_loader_carries_all_of_it(tmp_path, host):
+    prelude = host.prelude()
+    ident = host.map.loader()[0]
+    assert ident.startswith('names:') and f'P.names_use("{ident}")' in prelude.text
+    assert 'P.natives_set{{"Pawn",1336,"f64[3]","Start",1597636608,2}}' in prelude.text
+    assert host.prelude() is prelude                                   # built once while nothing changes
+    assert prelude.ident == ident and prelude.loader_args[0] == ident
+    loader = ''.join(prelude.parts)
+    assert loader.startswith('_aaa\tHealth\n')
+    assert '_bbb\tSpeed?\t\tFloatProperty\t4\n' not in loader
+    assert '_bbb\tSpeed?\tPawn\tFloatProperty\t4\n' in loader
+    assert '_ccc\tArmor\t_kkk\t\t\n' in loader                         # an owner and the raw names it stands for
+    assert '_ccc\tShield\tOther\t\t\n' in loader
+    assert prelude.missing({'ok': False, 'error': {'kind': 'runtime', 'message': f'names map not held: {ident}'}})
+    assert not prelude.missing({'ok': False, 'error': {'kind': 'runtime', 'message': 'other'}})
+    # A changed map is another table; a big one goes in parts of whole lines, each at most LOADER_PART.
+    write(pathlib.Path(host.map.path), {'names': {f'_r{i:06d}': f'Name{i}' for i in range(30000)}})
+    changed = host.prelude()
+    assert changed.text != prelude.text and changed.ident != ident and len(changed.parts) >= 2
+    assert all(len(part) <= names.LOADER_PART and part.endswith('\n') for part in changed.parts)
+    assert ''.join(changed.parts).count('\n') == 30000
+    assert names.lua_text('a"b\\c\né') == '"a\\034b\\092c\\010\\195\\169"'
+
+
+def test_a_map_with_tabs_or_spaced_owners_is_refused(host):
+    write(pathlib.Path(host.map.path), {'names': {'_a': 'Tab\there'}})
+    assert 'control characters' in host.status()['map']['error']
+    assert 'P.names_use(nil)' in host.prelude().text                  # a broken map names nothing
+    write(pathlib.Path(host.map.path), {'names': {'_a': {'name': 'X', 'owner': 'Two words'}}})
+    assert 'no spaces' in host.status()['map']['error']
+
+
+def test_errors_show_display_names(host):
+    text, shown = host.rename_text('no field _bbbx on _kkk; did you mean _aaa?')
+    assert text == 'no field _bbbx on Tank; did you mean Health?' and shown == {'Tank': '_kkk', 'Health': '_aaa'}
+
+
+def test_a_call_loads_the_map_once_when_the_agent_lacks_it(fake, host):
+    """The prelude names the map; an agent without it fails the call before its chunk, and the client loads the
+    map with a call of its own, then sends the call again. Later calls carry the prelude alone."""
+    seen, held = [], set()
+
+    async def get(request, conn):
+        seen.append(list({f['name'] for f in request.body.get('files', [])}))
+        ident = host.map.loader()[0]
+        if ident not in held:
+            return Error('runtime', f'names map not held: {ident}')
+        return {'_aaa': 1}
+    fake.on(GET_CHUNK, get)
+
+    async def load(request, conn):
+        seen.append(['loader'])
+        assert not request.body.get('files') and request.args[0] == host.map.loader()[0]
+        assert ''.join(request.args[1:]).startswith('_aaa\tHealth\n')
+        held.add(request.args[0])
+        return [1, 1]
+    fake.on(names.LOADER_CHUNK, load)
+
+    async def body(mcp):
+        return (await mcp.call_tool('get', {'object': '0x10'}), await mcp.call_tool('get', {'object': '0x10'}))
+    first, second = mcp_session(fake, host, body)
+    assert not first.is_error and json.loads(first.content[0].text)['Health'] == 1
+    assert not second.is_error
+    assert [files == ['loader'] for files in seen] == [False, True, False, False]
+    assert 'loaded the host' in first.content[0].text
+
+
+def test_an_error_message_shows_display_names(fake, host):
+    async def get(request, conn):
+        return Error('runtime', 'unreal.get: _kkk has no field _zzz; did you mean _aaa?')
+    fake.on(GET_CHUNK, get)
+
+    async def body(mcp):
+        return await mcp.call_tool('get', {'object': '0x10'})
+    got = mcp_session(fake, host, body)
+    assert got.is_error and 'Tank has no field _zzz; did you mean Health?' in got.content[0].text

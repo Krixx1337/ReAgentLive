@@ -1,24 +1,29 @@
-"""A host's names: readable names for obfuscated reflected names, native members reflection does not list,
-and the labels files whose confirmed names annotate the code tools. All three come from the host's
-`reagentlive.json` (the `--project` folder's, or the nearest one above it), under one switch:
+"""A host's names: display names for raw reflected names, native members reflection does not list, and the
+labels files whose confirmed names annotate the code tools. All three come from the host's `reagentlive.json`
+(the `--project` folder's, or the nearest one above it), under one switch:
 
     "names": {"enabled": true, "map": "names.json", "native": "native-members.txt", "labels": ["labels.jsonl"]}
 
-Paths are relative to that file. `enabled` false (a blind test) exposes none of them anywhere.
+Paths are relative to that file. `enabled` false (a blind test) exposes none of them anywhere and sends nothing.
 
-The names map is a neutral file the host produces; ReAgentLive knows nothing of how names were hidden:
+The names map is a neutral file the host produces; ReAgentLive knows nothing of where its names came from:
 
-    {"names": {"<raw>": "<Readable>" | {"name", "owner"?, "type"?, "size"?} | [{...}, ...]}}
+    {"names": {"<raw>": "<Display>" | {"name", "owner"?, "type"?, "size"?} | [{...}, ...]}}
 
 A plain string names the raw token wherever it appears. An entry with an owner (the declaring struct's
-name, raw or readable), a property type or a size names only a member matching them, so a stale file never
+name, raw or display), a property type or a size names only a member matching them, so a stale file never
 mislabels a moved field; where a value carries no owner, type or size (a map key) it keeps the raw name.
 
-Where names apply: here, in the client. Results are renamed after they arrive (rows' `name` with `raw`
-beside it; map keys and other text under the document's `names`, readable to raw). A call carries, ahead of
-its own Lua (the prelude), only the entries whose readable names its chunk, files and args mention, plus
-the native members file; the library resolves path steps, fields, functions and classes through them
-(lua/lib/ue/names.lua). The whole map never enters the target.
+Where names apply:
+- In the target (lua/lib/ue/names.lua): the whole map goes into the agent once, as an agent-held text table
+  (rl.dict_load) keyed by the map's hash, and stays there for the agent's life, across calls, sessions and
+  clients. Each call's prelude only names it (P.names_use); when the agent lacks it (a new agent, or its cap
+  dropped it) the call fails before its chunk runs; the client then loads the map with a call of its own
+  (`LOADER_CHUNK`, a part a tick) and sends the call again. The library's lookups, comparisons and text
+  searches go through it.
+- Here, in the client: results are rendered with display names after they arrive (rows' `name` with `raw`
+  beside it; map keys and other text under the document's `names`, display to raw), and an error's message
+  shows display names for the raw words it holds.
 
 The native members file is the host's, one member per line, `#` comments:
 
@@ -26,10 +31,11 @@ The native members file is the host's, one member per line, `#` comments:
 
 type as a typed layout's (native.layout), a trailing `?` on Name for an unconfirmed name, timestamp the
 process image's PE timestamp when it was labelled (hex). A later line for the same owner and offset
-replaces an earlier one. `native_member` appends one.
+replaces an earlier one. `native_member` appends one. It goes whole with every call.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -39,13 +45,11 @@ from .printers import ref_text
 
 CONFIG = 'reagentlive.json'
 IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
-PRELUDE_ROWS = 4096          # alias rows one call carries, at most
-PARTIAL_ROWS = 128           # rows one partial word adds, at most (field_find's text matches readable names)
-PARTIAL_MIN = 4              # the shortest word matched inside readable names
-LITERAL = re.compile(r"\"([^\"\\\n]*)\"|'([^'\\\n]*)'")   # a Lua string literal's text, one line
-PRELUDE_CACHE = 64
 ROW_NAME_KEYS = ('name', 'field')
 MEMBER_LINE = re.compile(r'^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)$')
+LOADER_PART = 256 << 10    # map text one rl.dict_load takes, at most: about a millisecond of the agent's tick
+MISSING = 'names map not held: '   # names.lua's P.NamesMissing: the agent lacks the map the prelude names
+CONTROL = re.compile(r'[\x00-\x1f]')
 
 
 class NamesError(Exception):
@@ -65,23 +69,28 @@ class Entry:
 
 
 def bare(name: str) -> str:
-    """A readable name as paths match it: any case, the trailing '?' optional."""
+    """A display name as lookups match it: any case, the trailing '?' optional."""
     name = name.lower()
     return name[:-1] if name.endswith('?') else name
 
 
 def _entry(raw: str, value, path: str) -> Entry:
     if isinstance(value, str) and value:
-        return Entry(value)
-    if isinstance(value, dict) and isinstance(value.get('name'), str) and value['name']:
+        entry = Entry(value)
+    elif isinstance(value, dict) and isinstance(value.get('name'), str) and value['name']:
         extra = set(value) - {'name', 'owner', 'type', 'size'}
         size = value.get('size')
         if extra or not isinstance(value.get('owner', ''), str) or not isinstance(value.get('type', ''), str) or \
                 (size is not None and (isinstance(size, bool) or not isinstance(size, int) or size < 0)):
             raise NamesError(f'{path}: {raw}: an entry is {{name, owner?, type?, size?}} (owner and type text, '
                              'size an integer)')
-        return Entry(value['name'], value.get('owner') or None, value.get('type') or None, size)
-    raise NamesError(f'{path}: {raw}: a readable name, {{name, owner?, type?, size?}} or a list of them')
+        entry = Entry(value['name'], value.get('owner') or None, value.get('type') or None, size)
+    else:
+        raise NamesError(f'{path}: {raw}: a display name, {{name, owner?, type?, size?}} or a list of them')
+    texts = [raw, entry.name, entry.owner or '', entry.type or '']
+    if any(CONTROL.search(text) for text in texts) or any(' ' in text for text in texts[2:]):
+        raise NamesError(f'{path}: {raw}: names hold no control characters (owner and type no spaces either)')
+    return entry
 
 
 class NameMap:
@@ -91,9 +100,10 @@ class NameMap:
         self.path = path
         self.stamp = None
         self.raw: dict[str, list[Entry]] = {}
-        self.readable: dict[str, list[tuple[str, Entry]]] = {}
+        self.display: dict[str, list[tuple[str, Entry]]] = {}
         self.error: str | None = None
         self.version = 0
+        self._loader: tuple[int, str, tuple[str, ...]] | None = None
 
     def fresh(self):
         try:
@@ -104,7 +114,7 @@ class NameMap:
         if stamp == self.stamp:
             return
         self.stamp, self.version = stamp, self.version + 1
-        self.raw, self.readable, self.error = {}, {}, None
+        self.raw, self.display, self.error = {}, {}, None
         if stamp is None:
             self.error = f'{self.path}: missing'
             return
@@ -113,18 +123,20 @@ class NameMap:
                 document = json.load(handle)
             names = document.get('names') if isinstance(document, dict) else None
             if not isinstance(names, dict):
-                raise NamesError(f'{self.path}: expected {{"names": {{raw: readable, ...}}}}')
+                raise NamesError(f'{self.path}: expected {{"names": {{raw: display, ...}}}}')
             for raw, value in names.items():
+                if not raw or CONTROL.search(raw):
+                    raise NamesError(f'{self.path}: {raw!r}: a raw name is text with no control characters')
                 entries = [_entry(raw, item, self.path) for item in (value if isinstance(value, list) else [value])]
                 self.raw[raw] = entries
                 for entry in entries:
-                    self.readable.setdefault(bare(entry.name), []).append((raw, entry))
+                    self.display.setdefault(bare(entry.name), []).append((raw, entry))
         except (OSError, ValueError, NamesError) as error:
-            self.raw, self.readable = {}, {}
+            self.raw, self.display = {}, {}
             self.error = str(error)
 
     def plain(self, raw: str) -> str | None:
-        """The readable name of a raw token that names it everywhere, or None."""
+        """The display name of a raw token that names it everywhere, or None."""
         for entry in self.raw.get(raw, ()):
             if entry.plain:
                 return entry.name
@@ -134,7 +146,7 @@ class NameMap:
         return isinstance(owner, str) and (owner == wanted or self.plain(owner) == wanted)
 
     def for_row(self, raw: str, owner=None, kind=None, size=None) -> str | None:
-        """The readable name of a row's raw name: a plain entry, or one whose owner, type and size match."""
+        """The display name of a row's raw name: a plain entry, or one whose owner, type and size match."""
         for entry in self.raw.get(raw, ()):
             if entry.owner is not None and not self.owner_matches(entry.owner, owner):
                 continue
@@ -145,28 +157,40 @@ class NameMap:
             return entry.name
         return None
 
-    def containing(self, word: str) -> list[str]:
-        """The readable names (as `bare` keys) holding word (a `bare` key), at most PARTIAL_ROWS; kept per map
-        version."""
-        cache = getattr(self, '_containing', None)
-        if cache is None or cache[0] != self.version:
-            cache = self._containing = (self.version, {})
-        found = cache[1].get(word)
-        if found is None:
-            found = []
-            for key in self.readable:
-                if word in key and key != word:
-                    found.append(key)
-                    if len(found) >= PARTIAL_ROWS:
-                        break
-            cache[1][word] = found
-        return found
-
     def owners(self, owner: str) -> list[str]:
         """An entry's owner and the raw names it stands for."""
         out = [owner]
-        out += [raw for raw, entry in self.readable.get(bare(owner), ()) if entry.plain and raw not in out]
+        out += [raw for raw, entry in self.display.get(bare(owner), ()) if entry.plain and raw not in out]
         return out
+
+    def loader(self) -> tuple[str, tuple[str, ...]] | None:
+        """The map's agent table id (its hash) and its text in parts of LOADER_PART at most, whole lines each
+        (rl.dict_load, then appends); None for an empty or broken map. Built once per map version."""
+        self.fresh()
+        if not self.raw:
+            return None
+        if self._loader is not None and self._loader[0] == self.version:
+            return self._loader[1], self._loader[2]
+        lines = []
+        for raw, entries in self.raw.items():
+            for entry in entries:
+                if entry.plain:
+                    lines.append(f'{raw}\t{entry.name}\n')
+                else:
+                    owners = ' '.join(self.owners(entry.owner)) if entry.owner else ''
+                    size = '' if entry.size is None else str(entry.size)
+                    lines.append(f'{raw}\t{entry.name}\t{owners}\t{entry.type or ""}\t{size}\n')
+        ident = 'names:' + hashlib.sha256(''.join(lines).encode('utf-8')).hexdigest()[:16]
+        parts, part, size = [], [], 0
+        for line in lines:
+            if part and size + len(line) > LOADER_PART:
+                parts.append(''.join(part))
+                part, size = [], 0
+            part.append(line)
+            size += len(line)
+        parts.append(''.join(part))
+        self._loader = (self.version, ident, tuple(parts))
+        return ident, tuple(parts)
 
 
 @dataclass
@@ -258,38 +282,35 @@ def _lua_value(value) -> str:
     return '{' + ','.join(_lua_value(item) for item in value) + '}'
 
 
-def partial_words(texts) -> set[str]:
-    """Words a text filter may match inside readable names: the identifiers in a chunk's or file's string
-    literals and in plain text arguments, PARTIAL_MIN long or more, when some text calls field_find (whose
-    text filter matches part of a name); else none."""
-    if not any(isinstance(text, str) and 'field_find' in text for text in texts):
-        return set()
-    out: set[str] = set()
-    for text in texts:
-        if not isinstance(text, str):
-            continue
-        pieces = [a or b for a, b in LITERAL.findall(text)] if ('"' in text or "'" in text) else [text]
-        for piece in pieces:
-            out.update(bare(word) for word in IDENTIFIER.findall(piece) if len(word) >= PARTIAL_MIN)
-    return out
+# The call that loads a map into the agent: args are its id, then its parts; one part a tick.
+LOADER_CHUNK = """local id = ...
+local parts = table.pack(...)
+for i = 2, parts.n do
+  rl.dict_load(id, parts[i], i > 2)
+  if i < parts.n then rl.yield() end
+end
+return rl.dict_size(id)"""
 
 
-def mentioned(texts) -> set[str]:
-    """Every identifier in the texts (and in the strings of lists and maps among them), as `bare` keys."""
-    out: set[str] = set()
+@dataclass(frozen=True)
+class Prelude:
+    """What a call carries after the library: `text` names the map in use and sets the native members. When
+    the agent says it lacks the map (`missing`), the client runs `LOADER_CHUNK` with `loader_args` first."""
+    text: str
+    ident: str | None = None
+    parts: tuple[str, ...] = ()
 
-    def walk(value, depth=0):
-        if isinstance(value, str):
-            out.update(bare(word) for word in IDENTIFIER.findall(value))
-        elif depth < 16 and isinstance(value, (list, tuple)):
-            for item in value:
-                walk(item, depth + 1)
-        elif depth < 16 and isinstance(value, dict):
-            for key, item in value.items():
-                walk(key, depth + 1)
-                walk(item, depth + 1)
-    walk(list(texts))
-    return out
+    loader_chunk = LOADER_CHUNK
+
+    @property
+    def loader_args(self) -> list[str]:
+        return [self.ident, *self.parts]
+
+    @staticmethod
+    def missing(envelope: dict) -> bool:
+        error = envelope.get('error')
+        return (not envelope.get('ok') and isinstance(error, dict)
+                and MISSING in str(error.get('message', '')))
 
 
 @dataclass
@@ -299,49 +320,29 @@ class HostNames:
     map: NameMap | None = None
     native: NativeFile | None = None
     labels: list[str] = field(default_factory=list)
-    _preludes: dict = field(default_factory=dict)
+    _prelude: tuple | None = None
 
-    # The prelude: what a call carries ahead of its own Lua.
-    def prelude(self, texts) -> str | None:
-        rows = []
-        if self.map is not None:
-            self.map.fresh()
-            if self.map.readable:
-                words = mentioned(texts)
-                if self.native is not None:
-                    self.native.fresh()
-                    words |= {bare(m.owner) for m in self.native.members}
-                for word in sorted(partial_words(texts)):
-                    words.update(self.map.containing(word))
-                for word in sorted(words):
-                    for raw, entry in self.map.readable.get(word, ()):
-                        owners = tuple(self.map.owners(entry.owner)) if entry.owner else None
-                        rows.append((entry.name, raw, owners, entry.type, entry.size))
-                        if len(rows) >= PRELUDE_ROWS:
-                            break
+    def prelude(self) -> Prelude | None:
+        """The prelude every call carries: the map's id (or none) and the native members; None with neither."""
+        loaded = self.map.loader() if self.map is not None else None
         members = None
         if self.native is not None:
             self.native.fresh()
-            members = [(m.owner, m.offset, m.type, m.name, m.timestamp, m.line) for m in self.native.members]
-        if not rows and members is None:
+            members = tuple((m.owner, m.offset, m.type, m.name, m.timestamp, m.line) for m in self.native.members)
+        if loaded is None and members is None:
             return None
-        key = (tuple(rows), tuple(members or ()))
-        text = self._preludes.get(key)
-        if text is None:
-            parts = ['local P = unreal and unreal._', 'if not P or not P.names_add then return end']
-            if rows:
-                parts.append('P.names_add' + _lua_value(rows))
+        key = (loaded[0] if loaded else None, members)
+        if self._prelude is None or self._prelude[0] != key:
+            parts = ['local P = unreal and unreal._', 'if not P or not P.names_use then return end',
+                     f'P.names_use({lua_text(loaded[0]) if loaded else "nil"})']
             if members is not None:
                 parts.append('P.natives_set' + _lua_value(members))
-            text = '\n'.join(parts) + '\n'
-            if len(self._preludes) >= PRELUDE_CACHE:
-                self._preludes.clear()
-            self._preludes[key] = text
-        return text
+            self._prelude = (key, Prelude('\n'.join(parts) + '\n', *(loaded or (None, ()))))
+        return self._prelude[1]
 
     # Results
     def rename(self, value):
-        """A result with readable names: (value, {readable: raw} for every name renamed outside a row's own)."""
+        """A result with display names: (value, {display: raw} for every name renamed outside a row's own)."""
         if self.map is None:
             return value, {}
         self.map.fresh()
@@ -354,11 +355,11 @@ class HostNames:
             if depth > 64:
                 return item
             if isinstance(item, str):
-                readable = known.plain(item)
-                if readable is None:
+                shown = known.plain(item)
+                if shown is None:
                     return item
-                names[readable] = item
-                return readable
+                names[shown] = item
+                return shown
             if isinstance(item, list):
                 return [walk(element, depth + 1) for element in item]
             if not isinstance(item, dict) or ref_text(item) is not None:
@@ -366,23 +367,41 @@ class HostNames:
             out = {}
             for key, element in item.items():
                 if key in ROW_NAME_KEYS and isinstance(element, str) and 'raw' not in item:
-                    readable = known.for_row(element, item.get('owner'), item.get('type'), item.get('size'))
-                    if readable is not None:
-                        out[key], out['raw'] = readable, element
+                    shown = known.for_row(element, item.get('owner'), item.get('type'), item.get('size'))
+                    if shown is not None:
+                        out[key], out['raw'] = shown, element
                         continue
-                shown = walk(element, depth + 1)
+                value = walk(element, depth + 1)
                 if isinstance(key, str):
-                    readable = known.plain(key)
-                    if readable is not None and readable not in item and readable not in out:
-                        names[readable] = key
-                        out[readable] = shown
+                    shown = known.plain(key)
+                    if shown is not None and shown not in item and shown not in out:
+                        names[shown] = key
+                        out[shown] = value
                         continue
-                out[key] = shown
+                out[key] = value
             return out
         return walk(value, 0), names
 
+    def rename_text(self, text: str) -> tuple[str, dict[str, str]]:
+        """A message with each raw word a plain entry names shown by its display name: (text, {display: raw})."""
+        if self.map is None or not isinstance(text, str):
+            return text, {}
+        self.map.fresh()
+        if not self.map.raw:
+            return text, {}
+        names: dict[str, str] = {}
+
+        def swap(found):
+            word = found.group(0)
+            shown = self.map.plain(word)
+            if shown is None:
+                return word
+            names[shown] = word
+            return shown
+        return IDENTIFIER.sub(swap, text), names
+
     def readable_names(self, value) -> dict[str, str]:
-        """{raw: readable} for every key and text in value that the map names everywhere (a plain entry): what
+        """{raw: display} for every key and text in value that the map names everywhere (a plain entry): what
         a file of raw values carries beside them (assets_export)."""
         if self.map is None:
             return {}
@@ -396,9 +415,9 @@ class HostNames:
             if depth > 64:
                 return
             if isinstance(item, str):
-                readable = known.plain(item)
-                if readable is not None:
-                    out[item] = readable
+                shown = known.plain(item)
+                if shown is not None:
+                    out[item] = shown
             elif isinstance(item, list):
                 for element in item:
                     walk(element, depth + 1)
@@ -420,15 +439,15 @@ class HostNames:
         self.map.fresh()
         key = 'field' if row.get('kind') == 'field' else 'name'
         if isinstance(row.get(key), str):
-            readable = self.map.for_row(row[key], row.get('owner'), row.get('type'), row.get('size'))
-            if readable is not None:
-                row['readable'] = readable
+            shown = self.map.for_row(row[key], row.get('owner'), row.get('type'), row.get('size'))
+            if shown is not None:
+                row['readable'] = shown
         if row.get('kind') == 'function':
             for param in row.get('params') or []:
                 if isinstance(param, dict) and isinstance(param.get('name'), str):
-                    readable = self.map.for_row(param['name'], row.get('name'), param.get('type'), param.get('size'))
-                    if readable is not None:
-                        param['readable'] = readable
+                    shown = self.map.for_row(param['name'], row.get('name'), param.get('type'), param.get('size'))
+                    if shown is not None:
+                        param['readable'] = shown
         return row
 
     def status(self) -> dict:
@@ -436,6 +455,10 @@ class HostNames:
         if self.map is not None:
             self.map.fresh()
             out['map'] = {'path': self.map.path, 'entries': len(self.map.raw)}
+            loaded = self.map.loader()
+            if loaded is not None:
+                out['map']['id'] = loaded[0]
+                out['map']['bytes'] = sum(len(part.encode('utf-8')) for part in loaded[1])
             if self.map.error:
                 out['map']['error'] = self.map.error
         if self.native is not None:
@@ -497,5 +520,5 @@ def load(folder: str) -> HostNames | None:
                      [file(item, 'labels') for item in labels])
 
 
-__all__ = ['CONFIG', 'Entry', 'HostNames', 'Member', 'NameMap', 'NamesError', 'NativeFile', 'bare', 'find_config',
-           'load', 'lua_text', 'mentioned']
+__all__ = ['CONFIG', 'LOADER_CHUNK', 'Entry', 'HostNames', 'Member', 'NameMap', 'NamesError', 'NativeFile',
+           'Prelude', 'bare', 'find_config', 'load', 'lua_text']

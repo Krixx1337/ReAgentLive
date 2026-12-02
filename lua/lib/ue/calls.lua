@@ -96,11 +96,12 @@ local function function_of(x, fn)
   if type(fn) ~= 'string' then return U.ref(fn) end
   local owner, name = smatch(fn, '^([^:]+):(.+)$')
   name = name or fn
+  local owner_raw = owner and U.raw(owner)
   local lower = slower(name)
   local any
   local names = {}
   for _, f in ipairs(U.functions(x)) do
-    if not owner or f.owner == owner then
+    if not owner or f.owner == owner or f.owner == owner_raw then
       if f.name == name then return f.fn end
       if not any and slower(f.name) == lower then any = f.fn end
       names[#names + 1] = f.name
@@ -109,10 +110,10 @@ local function function_of(x, fn)
   if any then return any end
   local list = {}
   for _, f in ipairs(U.functions(x)) do
-    if not owner or f.owner == owner then list[#list + 1] = f end
+    if not owner or f.owner == owner or f.owner == owner_raw then list[#list + 1] = f end
   end
-  local alias = P.alias_find(list, name)
-  if alias then return alias.fn end
+  local shown = P.find_member(list, name)
+  if shown then return shown.fn end
   error(sformat('unreal.call: no function %s on the class chain of %s%s', fn, ue.info(U.ref(x)).name,
                 check.hint(name, names)), 3)
 end
@@ -143,6 +144,7 @@ local function pack_struct(prop, value, name, depth, strings, base_offset)
   if type(value) ~= 'table' then
     error(sformat('unreal.call: %s is a %s struct: give a table of its members', name, ue.info(prop.struct).name), 0)
   end
+  value = P.raw_keys(value, members)   -- members given by display name
   local bytes = srep('\0', prop.elem_size)
   local used = 0
   for i, m in ipairs(members) do
@@ -196,7 +198,11 @@ function pack_value(prop, value, name, depth, strings, abs_offset)
       v = nil
       local names = {}
       for i, e in ipairs(ue.enum(prop.enum)) do
-        if e.name == value or smatch(e.name, '[^:]*$') == value then v = e.value break end
+        if e.name == value or smatch(e.name, '[^:]*$') == value or U.display(e.name) == value
+           or U.display(smatch(e.name, '[^:]*$')) == value then
+          v = e.value
+          break
+        end
         names[i] = smatch(e.name, '[^:]*$')
       end
       if v == nil then error(sformat('unreal.call: %s has no value named %s%s', name, value, check.hint(value, names)), 0) end
@@ -341,6 +347,11 @@ local function block_of(fn, args, strict)
   end
   args = args or {}
   if type(args) ~= 'table' then args = {args} end
+  if P.names_map then   -- inputs given by display name (an entry may name the function as their owner)
+    local fn_name = ue.info(fn).name
+    for _, p in ipairs(inputs) do p.owner = fn_name end
+    args = P.raw_keys(args, inputs)
+  end
   local where = strict and strict.where or 'unreal.call'
   for key in pairs(args) do
     if type(key) == 'string' then

@@ -120,7 +120,7 @@ local function chain_matches(info, chain)
   for k = #chain, 1, -1 do
     if not up then return false end
     local o = ue.info(up)
-    if o.name ~= chain[k] and o.path_name ~= chain[k] then return false end
+    if o.name ~= chain[k] and o.path_name ~= chain[k] and U.display(o.name) ~= chain[k] then return false end
     up = o.outer
   end
   return up == nil or ssub(chain[1], 1, 1) ~= '/'
@@ -138,7 +138,7 @@ local function outer_matches(info, outer)
   while up and steps < P.MaxOuterSteps do
     if type(outer) == 'string' then
       local o = ue.info(up)
-      if P.contains(o.name, outer) then return true end
+      if P.contains(o.name, outer) or (P.names_map and P.contains(U.display(o.name), outer)) then return true end
       up = o.outer
     else
       if up == outer then return true end
@@ -154,22 +154,34 @@ end
 -- so the base alone decides; the full name is built only for numbered ones
 -- whose text could reach into the suffix. exact: the whole name, case
 -- sensitive; a text with '/' (a package path) is compared with the raw text.
+-- With a host's display names (names.lua) a text also matches by display
+-- name: exact, the raw name it stands for; else the raw names whose display
+-- name holds it (looked up once, before the walk).
 local function name_test(text, exact)
   if not text or text == '' then return nil end
   if exact then
-    local stem, n = smatch(text, '^(.*)_(%d+)$')
-    n = n and tonumber(n)
-    local path = sfind(text, '/', 1, true) ~= nil
-    return function(b, raw, number)
-      if number == 0 then return b == text or (path and raw == text) end
-      return stem ~= nil and number == n + 1 and (b == stem or (path and raw == stem))
+    local raw = U.raw(text)
+    local function one(want)
+      local stem, n = smatch(want, '^(.*)_(%d+)$')
+      n = n and tonumber(n)
+      local path = sfind(want, '/', 1, true) ~= nil
+      return function(b, pooled, number)
+        if number == 0 then return b == want or (path and pooled == want) end
+        return stem ~= nil and number == n + 1 and (b == stem or (path and pooled == stem))
+      end
     end
+    local test = one(text)
+    if raw == text then return test end
+    local other = one(raw)
+    return function(b, pooled, number) return test(b, pooled, number) or other(b, pooled, number) end
   end
   local want = slower(text)
   local spans = sfind(want, '[_%d]') ~= nil
-  return function(b, raw, number)
+  local shown = P.names_holding(text)   -- {[raw] = entries}, or nil with no map
+  return function(b, pooled, number)
     local lower = slower(b)
     if sfind(lower, want, 1, true) then return true end
+    if shown and shown[b] then return true end
     return spans and number > 0 and sfind(lower .. '_' .. (number - 1), want, 1, true) ~= nil
   end
 end
@@ -191,7 +203,7 @@ local function walk(args)
     cls = ue.info(P.by_name(args.class, 'struct', function(r) return P.is_struct(r) end)
                   or error('unreal.find: no class at path ' .. args.class, 3)).index
   elseif cls then
-    local raws = P.alias_raws(args.class)   -- a readable class name the host supplied: it or its raw names
+    local raws = P.raw_names(args.class)   -- a display class name: it or the raw names it stands for
     if raws then
       local set = {[cls] = true}
       for _, raw in ipairs(raws) do set[slower(raw)] = true end

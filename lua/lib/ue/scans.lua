@@ -185,6 +185,9 @@ function U.name_find(args)
   if not text or text == '' then error('unreal.name_find: give {text = ...}, the text to look for', 2) end
   local max, exact = args.max or 64, args.exact
   local want = slower(text)
+  -- With display names: exact, the raw name text stands for too; else the raw names whose display name holds it.
+  local raw = exact and U.raw(text)
+  local shown = not exact and P.names_holding(text)
   local rows, cursor = {}, args.cursor or 0
   P.enter(P.Margin)
   P.wait_game()
@@ -192,7 +195,7 @@ function U.name_find(args)
     local idx, txt, nxt = ue.names(cursor, 4096)
     for i = 1, #txt do
       local t = txt[i]
-      if (exact and t == text) or (not exact and sfind(slower(t), want, 1, true)) then
+      if (exact and (t == text or t == raw)) or (not exact and (sfind(slower(t), want, 1, true) or (shown and shown[t]))) then
         if #rows >= max then return rows, idx[i] end
         rows[#rows + 1] = {index = idx[i], name = t}
       end
@@ -270,12 +273,12 @@ local function each_function(visit, want_code, yielded)
   return {functions = functions, with_bytecode = scripted}
 end
 
--- The pooled name indexes a text stands for: its own, else the raw names a host's readable name maps to.
+-- The pooled name indexes a text stands for: its own, else the raw names a display name stands for.
 local function name_indexes(text)
   local found = U.name_index(text)
   if found then return {found.index} end
   local out = {}
-  for _, raw in ipairs(P.alias_any and P.alias_any(text) or {}) do
+  for _, raw in ipairs(P.raw_names(text, true) or {}) do
     local hit = U.name_index(raw)
     if hit then out[#out + 1] = hit.index end
   end

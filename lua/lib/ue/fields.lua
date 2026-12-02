@@ -16,8 +16,8 @@ check.namespace(U, 'unreal')
 
 local ue = ue
 local ipairs, pcall, type = ipairs, pcall, type
-local slower, sfind =
-  string.lower, string.find
+local slower, sfind, sformat =
+  string.lower, string.find, string.format
 
 local Batch = 1024
 
@@ -29,8 +29,8 @@ local Batch = 1024
 -- struct or one deriving from it; owner: only owners that are or derive
 -- from that class or struct. Every name is matched in any case, so the
 -- type, class and struct filters find fields whose names are obfuscated.
--- With a host's readable names (names.lua) text also matches a field's
--- readable name, and class, struct and owner take readable names. struct
+-- With a host's display names (names.lua) text also matches a field's
+-- display name, and class, struct and owner take display names. struct
 -- finds fields that hold the struct; a struct's own fields are owner: a
 -- note says so when struct names a struct no field holds.
 -- Rows are in table order; a page ends at max rows with after, which a
@@ -62,28 +62,15 @@ local function field_row(p, owner)
 end
 
 -- A class or struct name as class_matches takes it: lower case, or the set of it and the raw names a
--- readable one stands for.
+-- display name stands for (names.lua).
 local function wanted(name)
   if not name then return nil end
   local want = slower(name)
-  local raws = P.alias_raws and P.alias_raws(name)
+  local raws = P.raw_names(name)
   if not raws then return want end
   local set = {[want] = true}
   for _, raw in ipairs(raws) do set[slower(raw)] = true end
   return set
-end
-
--- Whether a field's raw name, or a readable name the call's prelude gives it, holds text (lower case).
-local function name_holds(p, owner, text)
-  if sfind(slower(p.name), text, 1, true) then return true end
-  if not (P.readables and P.readables[p.name]) then return false end   -- most fields: no table built
-  local readables = P.readables_of({name = p.name, owner = owner, type = p.type, size = p.size})
-  if readables then
-    for _, name in ipairs(readables) do
-      if sfind(name, text, 1, true) then return true end
-    end
-  end
-  return false
 end
 
 local FieldFindOptions = {'text:string', 'type:string', 'class:string', 'owner:string', 'struct:string', 'max:count',
@@ -94,6 +81,8 @@ function U.field_find(args)
   local kind = args.type and type_name(args.type)
   local cls, owner, struct = wanted(args.class), wanted(args.owner), wanted(args.struct)
   text = text ~= '' and text and slower(text) or nil
+  local shown, cut                                -- the members whose display name holds text; nil with no map
+  if text then shown, cut = P.names_holding(text) end
   local from, skip = after >> 16, after & 0xFFFF
   -- Per call caches, by slot: classes of classes and structs, owners, held classes, held structs.
   local classes, scripts, owners, held, structs, state = {}, {}, {}, {}, {}, {}
@@ -107,8 +96,13 @@ function U.field_find(args)
   local function holds_struct(q)
     return q and q.type == 'StructProperty' and q.struct and P.class_matches(ue.info(q.struct).index, struct, structs, state)
   end
+  local member = {}
   local function fits(p, owner_name)
-    if text and not name_holds(p, owner_name, text) then return false end
+    if text and not sfind(slower(p.name), text, 1, true) then
+      if not shown then return false end
+      member.name, member.owner, member.type, member.size = p.name, owner_name, p.type, p.size
+      if not P.member_holds(shown, member) then return false end
+    end
     if kind and slower(p.type) ~= kind then return false end
     if cls and not (holds_class(p) or holds_class(p.inner) or holds_class(p.value)) then return false end
     if struct and not (holds_struct(p) or holds_struct(p.inner) or holds_struct(p.value)) then return false end
@@ -117,6 +111,10 @@ function U.field_find(args)
   local rows, walked, fields, unreadable = {}, 0, 0, 0
   local function page(next_after)
     local note = state.note
+    if cut then
+      note = (note and note .. '; ' or '') .. sformat('more than %d display names hold %q: only those matched; '
+                                                     .. 'give a longer text', P.SearchMax, args.text)
+    end
     if not note and #rows == 0 and next_after == nil and args.struct and not args.owner then
       local ok, t = pcall(P.by_name, args.struct, 'struct', function(r) return P.is_struct(r) end)
       if ok and t then

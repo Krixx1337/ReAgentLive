@@ -31,6 +31,6 @@ example. A verb that changes the target sets `mutating=True`; read-only
 diagnostics must stay read-only. Python project code runs in the client
 process. Lua files run in the target under the agent's normal budgets and
 thread checks. The [skill](../.claude/skills/reagentlive/SKILL.md) owns the
-investigation and approval rules. Readable names, native members and labels
+investigation and approval rules. Display names, native members and labels
 for code tools come from the `names` section of the host's
 `reagentlive.json` ([host names](host-names.md)).

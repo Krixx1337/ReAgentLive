@@ -10,6 +10,9 @@
 --   first; looks at most 4096 and stops early when the tick's budget runs
 --   low, so it never yields;
 -- check.hint(name, names): '; did you mean A or B?' from check.near, or '';
+-- check.display: nil, or a function giving a name's display form (a host's
+--   display names, lib/ue/names.lua sets it): near and hint then compare
+--   and suggest display names;
 -- check.namespace(t, name): reading a missing key of the library table t
 --   raises with the closest names; test an optional member with rawget;
 -- check.rows(list, where): marks a rows list a call returns first: reading
@@ -77,9 +80,11 @@ function C.near(name, names, n)
   local want = slower(name)
   local k, lw = reach(#want), #want
   local hits = {}
+  local display = C.display
   for i, text in ipairs(names) do
     if i > MaxNames then break end
     if (i % Step) == 0 and rl and rl.budget_us() < LowBudget then break end
+    if display and type(text) == 'string' then text = display(text) end
     if type(text) == 'string' and text ~= name then
       local lower = slower(text)
       local gap = #lower - lw

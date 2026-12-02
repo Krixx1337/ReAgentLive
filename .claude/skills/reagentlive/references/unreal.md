@@ -48,7 +48,7 @@
   struct X): `unreal.field_find{text, type, class, owner, struct}`, every
   class and struct's own fields, all filters ANDed, any case; on obfuscated
   names filter by `type`, `class` or `struct`. With the host's names on,
-  `text` also matches readable names and `class`, `owner`, `struct` take
+  `text` also matches display names and `class`, `owner`, `struct` take
   them. `struct` finds fields holding that struct; a struct's own fields
   are `owner` (a `note` says so). A page of `max` (200) rows
   gives `after` (its second value): pass it back. A full walk spans many
@@ -158,13 +158,9 @@ return {hp = pawn.Health, x = loc.X, team = pawn.PlayerState.TeamId}
 
 ## What an obfuscated field means
 
-**Readable names first:** a host with a names map shows readable names
-(rows' `name` with `raw` beside it, other places listed in the
-document's `names`) and takes either name in paths, proxies, class
-filters and chunks. In a chunk a decoded struct (a `rows` row, a `get`
-value, `last`) indexes by the readable name too, while `pairs` gives the
-raw keys. Names off (a blind test): nothing is shown; work from the clues
-below.
+**Display names first:** with a host's names on, use them
+([optional host names](../SKILL.md#optional-host-names)). Names off (a
+blind test): work from the clues below.
 
 Values and curve names only suggest it (two sizes read like ranges; a
 bool's value says nothing): find the code that reads it.

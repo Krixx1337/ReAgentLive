@@ -76,15 +76,14 @@ local Pointers = {ObjectProperty = true, ClassProperty = true, ObjectPtrProperty
 local Zeroed = setmetatable({}, {__mode = 'k'})
 local zero  -- below: whether a decoded value is zero, for nonzero
 
--- A decoded struct's metatable per member list: a readable name the host's
--- names give (P.alias_find, names.lua) reads the raw key's value.
+-- A decoded struct's metatable per member list: a display name the host's
+-- names give (P.find_member, names.lua) reads the raw key's value.
 local Readable = setmetatable({}, {__mode = 'k'})
 local function readable(out, members)
   local mt = Readable[members]
   if not mt then
     mt = {__index = function(tbl, key)
-      local find = P.alias_find
-      local p = find and type(key) == 'string' and find(members, key)
+      local p = type(key) == 'string' and P.find_member(members, key)
       if p then return rawget(tbl, p.name) end
     end}
     Readable[members] = mt

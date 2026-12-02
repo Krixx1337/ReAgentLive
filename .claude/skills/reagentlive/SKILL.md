@@ -65,6 +65,17 @@ win over this skill.
 5. **Shape the result:** return the few fields asked, not whole objects;
    refine a cut result through `last` in a named session.
 
+## Optional host names
+
+A host may give display names for raw names (`status` `names`). Then
+every tool and library function takes either name (paths, proxies,
+filters; `find`, `field_find` and `name_find` text match display names),
+and results, errors and "did you mean" show display names (a row's `raw`
+beside its `name`). Inside a chunk values keep raw names (`pairs` gives
+raw keys; a decoded struct also reads by display name): compare through
+`unreal.display(raw)` or `unreal.raw(name)`, never a name literal against
+`f.name`. Names off (a blind test): none of this applies.
+
 ## Tick mods
 
 Use one when a change must hold every tick (a toggle, a value the game

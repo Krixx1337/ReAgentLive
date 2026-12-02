@@ -250,7 +250,9 @@ function U.rows(x, opts)
     for i, slot in ipairs(map.slots) do
       if (i & 7) == 0 and P.breathe() then still() end
       local name, _, raw = element(map, slot, stride, cache)
-      if P.contains(name, match) then picked[#picked + 1] = {slot = slot, raw = raw} end
+      if P.contains(name, match) or (P.names_map and P.contains(U.display(name), match)) then
+        picked[#picked + 1] = {slot = slot, raw = raw}
+      end
     end
   end
   local count = #map.slots

@@ -226,8 +226,9 @@ class Tools:
         self.names = None                            # the host's names (names.HostNames), when on
 
     def use_names(self, host):
-        """Turns the host's names on (a names.HostNames) or off (None): the prelude every call carries, the
-        renaming of chunk results, the SDK file's readable names and the code tools' labels."""
+        """Turns the host's names on (a names.HostNames) or off (None): the prelude every call carries (and the
+        map it loads into the agent), display names in results and error messages, the SDK file's readable names
+        and the code tools' labels."""
         self.names = host
         self.client.prelude = host.prelude if host is not None else None
         self.code.labels = host.labels if host is not None else []
@@ -263,6 +264,9 @@ class Tools:
         names = None
         if rename and self.names is not None and outcome.envelope.get('value') is not None:
             outcome.envelope['value'], names = self.names.rename(outcome.envelope['value'])
+        error = outcome.envelope.get('error')
+        if self.names is not None and isinstance(error, dict) and isinstance(error.get('message'), str):
+            error['message'], _ = self.names.rename_text(error['message'])
         rendered = render(outcome.envelope, max_chars=self.max_chars if max_chars is None else max_chars,
                           session=session if kept else None, options=self.options if options is None else options,
                           notices=outcome.notices, names=names)

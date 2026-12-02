@@ -99,13 +99,7 @@ function P.named(text, near)
     package = package or r
     return false
   end
-  local hit = P.by_name(text, 'object', accept, near)
-  if not hit and not package then  -- a readable name the host supplied for a raw one
-    for _, raw in ipairs(P.alias_raws(text) or {}) do
-      hit = P.by_name(raw, 'object', accept)
-      if hit or package then break end
-    end
-  end
+  local hit = P.by_name(text, 'object', accept, near)   -- a display name matches its raw one (name_test)
   return hit or package
 end
 
@@ -128,10 +122,6 @@ function U.struct(name)
   local near = {}
   local hit = type(name) == 'string' and P.by_name(name, 'struct', function(r) return P.is_struct(r) end, near)
   if hit then return hit end
-  for _, raw in ipairs(type(name) == 'string' and P.alias_raws(name) or {}) do
-    hit = P.by_name(raw, 'struct', function(r) return P.is_struct(r) end)
-    if hit then return hit end
-  end
   if type(name) ~= 'string' then error('unreal.struct: give a class or struct name', 2) end
   error('unreal.struct: no class or struct named ' .. name .. P.name_hint(name, near), 2)
 end
@@ -260,10 +250,11 @@ end
 
 function U.derives(x, name)
   if not x or type(name) ~= 'string' then return false end
-  local t = U.type(x)
+  local t, raw = U.type(x), U.raw(name)
   for _ = 1, 64 do
     if not t then return false end
-    if ue.info(t).name == name then return true end
+    local own = ue.info(t).name
+    if own == name or own == raw then return true end
     t = ue.super(t)
   end
   return false
@@ -285,6 +276,7 @@ function U.field(x, opts)
   check.options(opts, FieldOptions, 'unreal.field')
   local name, owner, kind, cls_name, struct_name, want_array =
     opts.name, opts.owner, opts.type, opts.class, opts.struct, opts.array
+  local struct_raw = struct_name and U.raw(struct_name)
   local function fits(p)
     if cls_name then
       local held, is_arr = P.held_class(p)
@@ -295,7 +287,9 @@ function U.field(x, opts)
       return false
     end
     if kind and p.type ~= kind then return false end
-    if struct_name and (p.type ~= 'StructProperty' or p.struct_name ~= struct_name) then return false end
+    if struct_name and (p.type ~= 'StructProperty' or (p.struct_name ~= struct_name and p.struct_name ~= struct_raw)) then
+      return false
+    end
     return true
   end
   local fields = U.fields(x)
@@ -305,12 +299,12 @@ function U.field(x, opts)
       if slower(p.name) == want and fits(p) then return p, 'name', {p} end
       if (i & 15) == 0 then P.breathe() end
     end
-    local alias = P.alias_find(fields, name)
-    if alias and fits(alias) then return alias, 'readable name', {alias} end
+    local shown = P.find_member(fields, name)
+    if shown and fits(shown) then return shown, 'display name', {shown} end
   end
-  local found = {}
+  local found, owner_raw = {}, owner and U.raw(owner)
   for i, p in ipairs(fields) do
-    if fits(p) and (not owner or p.owner == owner) then found[#found + 1] = p end
+    if fits(p) and (not owner or p.owner == owner or p.owner == owner_raw) then found[#found + 1] = p end
     if cls_name or (i & 15) == 0 then P.breathe() end   -- U.derives walks a held class's parents
   end
   if #found == 1 then return found[1], 'type: ' .. found[1].owner .. '.' .. found[1].name, found end
@@ -606,8 +600,8 @@ function P.member(t, name, memo)
   for _, p in ipairs(list) do
     if slower(p.name) == want then return p end
   end
-  local alias = P.alias_find(list, name)
-  if alias then return alias end
+  local shown = P.find_member(list, name)
+  if shown then return shown end
   return nil, P.field_list(list)
 end
 

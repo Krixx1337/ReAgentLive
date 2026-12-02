@@ -110,6 +110,10 @@ local function frozen_index(self, key)
       names[#names + 1] = name
     end
   end
+  if P.names_map then   -- a display name: the raw key it stands for
+    local raw = U.raw(key)
+    if raw ~= key and data[raw] ~= nil then return data[raw] end
+  end
   error(sformat('unreal.obj: %s (%s) has no member %s%s (members: %s)', info.path,
                 info.struct and ('a ' .. info.struct .. ' struct') or 'a frozen copy', key, check.hint(key, names),
                 #names > 0 and tconcat(names, ', ') or 'none'), 2)
@@ -192,7 +196,7 @@ local function functions_of(entry)
 end
 
 local function field_of(entry, key)
-  return entry.fields[key] or entry.lower[slower(key)] or P.alias_find(entry.list, key)
+  return entry.fields[key] or entry.lower[slower(key)] or P.find_member(entry.list, key)
 end
 
 -- Builds the types a value of p decodes into (structs, in containers too)
@@ -369,7 +373,7 @@ local function lookup(self, meta, key)
   if not f then
     local list = {}
     for i, name in ipairs(fns.names) do list[i] = fns.by[name] end
-    f = P.alias_find(list, key)
+    f = P.find_member(list, key)
   end
   if f then return nil, bind(self, f, key) end
   if p then

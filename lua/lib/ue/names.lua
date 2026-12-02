@@ -1,13 +1,20 @@
--- names.lua: a host's readable names and native members for the ue library
--- (unreal.*). The client sends the part of the host's names map a call
--- mentions and the whole native members file ahead of the call (its
--- prelude); a host that supplies neither changes nothing here.
--- Readable names: a path step, a field or function on a proxy, unreal.refs'
---   name and fn,
---   unreal.field's name, a function name to call, a class filter
---   (unreal.find{class}, each) and an exact object name take a readable
---   name where reflection holds the raw one; an entry naming an owner, a
---   type or a size applies only to a member that matches them.
+-- names.lua: a host's display names and native members for the ue library
+-- (unreal.*). Both are optional; a host that supplies neither changes
+-- nothing here.
+-- Display names: a host's map from raw names to display names, which the
+--   client loads into the agent once (rl.dict_load; kept across calls and
+--   sessions) and names in each call's prelude (P.names_use). Every
+--   function that shows, compares, searches or looks up a name goes through
+--   the functions below, so a display name works wherever a raw one does:
+--   unreal.display(raw): the display name a raw one has everywhere, else raw;
+--   unreal.raw(name): the raw name a display name stands for everywhere, else
+--     name (any case, a trailing '?' optional);
+--   an entry naming an owner, a type or a size applies only to a member that
+--   matches them (P.display_member, P.find_member). Values keep raw names
+--   (pairs gives raw keys); decoded structs also read by display name, text
+--   searches match display names, and "did you mean" suggests them. With no
+--   map, P.names_map is nil and each function returns its input; a loop tests
+--   P.names_map once, not per name.
 -- Native members: names for state reflection does not list, from the
 --   host's file: unreal.fields rows and unreal.get (every field, or a path
 --   ending at one) show each on the class chain declaring the fields around
@@ -24,14 +31,11 @@ local check = check
 check.namespace(U, 'unreal')
 
 local ue, mem, rl, native = ue, mem, rl, native
-local type, ipairs, pcall, error = type, ipairs, pcall, error
-local sformat, slower, ssub, sfind = string.format, string.lower, string.sub, string.find
+local type, ipairs, next, pcall, error, tonumber, select = type, ipairs, next, pcall, error, tonumber, select
+local sformat, slower, ssub, sfind, smatch, sgmatch =
+  string.format, string.lower, string.sub, string.find, string.match, string.gmatch
 local tsort = table.sort
-
--- Readable name (lower case, no trailing '?') -> {{raw, owners?, type?, size?}}; kept for the session.
-P.aliases = P.aliases or {}
--- Raw name -> {{name (readable, lower case), raw, owners?, type?, size?}}: the same entries the other way.
-P.readables = P.readables or {}
+local dict_size, dict_get, dict_keys, dict_search = rl.dict_size, rl.dict_get, rl.dict_keys, rl.dict_search
 
 local function bare(name)
   name = slower(name)
@@ -39,27 +43,82 @@ local function bare(name)
   return name
 end
 
--- The prelude's rows: {readable, raw, owners (a list) or false, type or false, size or false}.
-function P.names_add(rows)
-  for _, row in ipairs(rows) do
-    local key = bare(row[1])
-    local list = P.aliases[key]
-    if not list then list = {} P.aliases[key] = list end
-    local seen = false
-    for _, e in ipairs(list) do
-      if e.raw == row[2] and e.type == (row[4] or nil) and e.size == (row[5] or nil) then seen = true break end
-    end
-    if not seen then
-      local e = {raw = row[2], owners = row[3] or nil, type = row[4] or nil, size = row[5] or nil, name = key}
-      list[#list + 1] = e
-      local back = P.readables[e.raw]
-      if not back then back = {} P.readables[e.raw] = back end
-      back[#back + 1] = e
-    end
+-- The map in use: its agent dict id, or nil (no map: every name is its own).
+P.names_map = P.names_map
+-- Lookups already made against it, by raw name, by bare display name and by search text.
+local Memo = 8192          -- names kept per table, then it starts over
+local memo = {raw = {}, display = {}, search = {}, n = 0, id = nil}
+
+-- The prelude: the map id this call uses (nil: none). Raises when the agent no longer holds it, so the client
+-- loads it again (P.NamesMissing starts that message).
+P.NamesMissing = 'names map not held: '
+function P.names_use(id)
+  if id ~= nil and not dict_size then
+    error('unreal: this agent has no rl.dict_load, which display names need: build it again and inject it', 0)
   end
+  if id ~= nil and not dict_size(id) then error(P.NamesMissing .. id, 0) end
+  P.names_map = id
+  if memo.id ~= id then memo = {raw = {}, display = {}, search = {}, n = 0, id = id} end
+  check.display = id and U.display or nil
 end
 
--- Whether alias entry e names member p ({name, owner?, type?, size?}).
+local function remember(t, key, value)
+  if memo.n >= Memo then
+    memo.raw, memo.display, memo.search, memo.n = {}, {}, {}, 0
+    t = nil
+  end
+  memo.n = memo.n + 1
+  if t then t[key] = value end
+  return value
+end
+
+-- An entry from a dict row: {raw, name, owners?, type?, size?}; extra: 'owner owner\ttype\tsize'.
+local function entry(raw, name, extra)
+  local e = {raw = raw, name = name}
+  if extra then
+    local owners, kind, size = smatch(extra, '^([^\t]*)\t([^\t]*)\t([^\t]*)$')
+    if owners and owners ~= '' then
+      e.owners = {}
+      for owner in sgmatch(owners, '%S+') do e.owners[#e.owners + 1] = owner end
+    end
+    if kind and kind ~= '' then e.type = kind end
+    if size and size ~= '' then e.size = tonumber(size) end
+    e.guarded = e.owners ~= nil or e.type ~= nil or e.size ~= nil
+  end
+  return e
+end
+
+-- Groups of n values from a lookup's results, as lists.
+local function groups(n, ...)
+  local out, count = {}, select('#', ...)
+  for i = 1, count, n do out[#out + 1] = {select(i, ...)} end
+  return out
+end
+
+-- The entries naming raw (a list, maybe empty).
+local function by_raw(raw)
+  local found = memo.raw[raw]
+  if found then return found end
+  found = {}
+  for _, row in ipairs(groups(2, dict_get(P.names_map, raw))) do found[#found + 1] = entry(raw, row[1], row[2] or nil) end
+  return remember(memo.raw, raw, found)
+end
+
+-- The entries whose display name is name (any case, a trailing '?' optional).
+local function by_display(name)
+  local key = bare(name)
+  local found = memo.display[key]
+  if found then return found end
+  found = {}
+  for _, probe in ipairs{key, key .. '?'} do
+    for _, row in ipairs(groups(3, dict_keys(P.names_map, probe))) do
+      found[#found + 1] = entry(row[1], row[2], row[3] or nil)
+    end
+  end
+  return remember(memo.display, key, found)
+end
+
+-- Whether entry e names member p ({name, owner?, type?, size?}).
 local function fits(e, p)
   if p.name ~= e.raw then return false end
   if e.type and p.type ~= e.type then return false end
@@ -73,50 +132,109 @@ local function fits(e, p)
   return true
 end
 
--- The member of list a readable name names, or nil.
-function P.alias_find(list, want)
-  local entries = type(want) == 'string' and P.aliases[bare(want)]
-  if not entries then return nil end
-  for _, e in ipairs(entries) do
+-- unreal.display(raw): the display name the host's map gives raw everywhere, else raw (any value but text: as is).
+function U.display(raw)
+  if not P.names_map or type(raw) ~= 'string' then return raw end
+  for _, e in ipairs(by_raw(raw)) do
+    if not e.guarded then return e.name end
+  end
+  return raw
+end
+
+-- unreal.raw(name): the raw name a display name stands for everywhere, else name.
+function U.raw(name)
+  if not P.names_map or type(name) ~= 'string' then return name end
+  for _, e in ipairs(by_display(name)) do
+    if not e.guarded then return e.raw end
+  end
+  return name
+end
+
+-- The display name of member p ({name, owner?, type?, size?}): a plain entry's, or one whose owner, type and
+-- size match; nil when none.
+function P.display_member(p)
+  if not P.names_map then return nil end
+  for _, e in ipairs(by_raw(p.name)) do
+    if fits(e, p) then return e.name end
+  end
+end
+
+-- The member of list whose display name is want, or nil.
+function P.find_member(list, want)
+  if not P.names_map or type(want) ~= 'string' then return nil end
+  for _, e in ipairs(by_display(want)) do
     for _, p in ipairs(list) do
       if fits(e, p) then return p end
     end
   end
 end
 
--- The readable names (lower case) the call's prelude gives member p ({name, owner?, type?, size?}), or nil.
-function P.readables_of(p)
-  local entries = P.readables[p.name]
-  if not entries then return nil end
+-- The raw names a display name stands for: everywhere (a class, an object), or with any, whatever owner, type
+-- or size it names (a name constant, a function by name); nil when none.
+function P.raw_names(want, any)
+  if not P.names_map or type(want) ~= 'string' then return nil end
   local out
-  for _, e in ipairs(entries) do
-    if fits(e, p) then
+  for _, e in ipairs(by_display(want)) do
+    if any or not e.guarded then
       out = out or {}
-      out[#out + 1] = e.name
+      out[#out + 1] = e.raw
     end
   end
   return out
 end
 
--- The raw names a readable one stands for whatever the owner (class and object names), or nil.
-function P.alias_raws(want)
-  local entries = type(want) == 'string' and P.aliases[bare(want)]
-  if not entries then return nil end
-  local out = {}
-  for _, e in ipairs(entries) do
-    if not e.owners and not e.type and not e.size then out[#out + 1] = e.raw end
+-- A text search over display names: {[raw] = {entry, ...}} for the entries whose display name holds text (any
+-- case), and whether the agent cut them at its row cap; nil with no map. Kept per text.
+P.SearchMax = 4096
+function P.names_holding(text)
+  if not P.names_map or type(text) ~= 'string' or text == '' then return nil end
+  local key = slower(text)
+  local found = memo.search[key]
+  if found then return found[1], found[2] end
+  local rows, more = dict_search(P.names_map, key, P.SearchMax)
+  local set = {}
+  for _, row in ipairs(rows) do
+    local list = set[row[1]]
+    if not list then list = {} set[row[1]] = list end
+    list[#list + 1] = entry(row[1], row[2], row[3])
   end
-  return #out > 0 and out or nil
+  remember(memo.search, key, {set, more})
+  return set, more
 end
 
--- Every raw name a readable one stands for, whatever owner, type or size it names (a name constant, a
--- function by name), or nil.
-function P.alias_any(want)
-  local entries = type(want) == 'string' and P.aliases[bare(want)]
-  if not entries then return nil end
-  local out = {}
-  for _, e in ipairs(entries) do out[#out + 1] = e.raw end
-  return #out > 0 and out or nil
+-- Whether member p's display name holds text (lower case), from P.names_holding's set.
+function P.member_holds(set, p)
+  local list = set[p.name]
+  if not list then return false end
+  for _, e in ipairs(list) do
+    if fits(e, p) then return true end
+  end
+  return false
+end
+
+-- t with each text key that is a member's display name (and no member's raw name) under that member's raw
+-- name: a table of arguments or struct members given by display name. t itself with no map or nothing to
+-- change; members: {name, owner?, type?, size?}.
+function P.raw_keys(t, members)
+  if not P.names_map or type(t) ~= 'table' then return t end
+  local out
+  for key, value in next, t do
+    if type(key) == 'string' then
+      local own = false
+      for _, m in ipairs(members) do
+        if m.name == key then own = true break end
+      end
+      local m = not own and P.find_member(members, key)
+      if m and t[m.name] == nil then
+        if not out then
+          out = {}
+          for k, v in next, t do out[k] = v end
+        end
+        out[key], out[m.name] = nil, value
+      end
+    end
+  end
+  return out or t
 end
 
 -- Native members: the host file's lines as the prelude sends them, replaced each call.
@@ -158,7 +276,7 @@ end
 -- Whether an owner text names a struct of the chain (its name, or a readable name of it).
 local function owner_in(owner, chain)
   if chain[owner] then return owner end
-  for _, raw in ipairs(P.alias_raws(owner) or {}) do
+  for _, raw in ipairs(P.raw_names(owner) or {}) do
     if chain[raw] then return raw end
   end
 end

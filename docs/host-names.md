@@ -1,8 +1,8 @@
 # Host names
 
-A host can give ReAgentLive names the target hides or never had: readable
-names for obfuscated reflected names, names for native members reflection
-does not list, and labels files whose confirmed names the code tools show.
+A host can give ReAgentLive names the target hides or never had: display
+names for raw reflected names, names for native members reflection does
+not list, and labels files whose confirmed names the code tools show.
 ReAgentLive knows nothing about how names were hidden or recovered; the
 host produces plain files in the formats below.
 
@@ -16,7 +16,7 @@ one above it), one section, paths relative to that file:
 ```
 
 `enabled` is required and covers all three. With `false` (a blind test)
-nothing about names is exposed anywhere: no readable names, no native
+nothing about names is sent or exposed anywhere: no display names, no native
 members, no `native_member` tool, no labels on code tools. `status` shows
 the files in use, their entry counts and any bad lines. Files are read
 again when they change; a missing map names nothing until it exists.
@@ -31,27 +31,38 @@ again when they change; a missing map names nothing until it exists.
 }}
 ```
 
-Raw token to readable name. A plain string names the token wherever it
+Raw token to display name. A plain string names the token wherever it
 appears: fields, functions, parameters, classes, objects. An entry with
-`owner` (the declaring struct or function, raw or readable), `type` (the
+`owner` (the declaring struct or function, raw or display), `type` (the
 property type) or `size` names only a member that matches all of them, so
 a stale or ambiguous map never mislabels; where nothing carries those (a
 value map's keys) such an entry is not applied. A trailing `?` marks an
 unconfirmed name.
 
-- **Results:** a row's `name` shows the readable name with `raw` beside it;
-  other places (a value map's keys, `owner`, `class`) show the readable
-  name, and the document's `names` lists each readable name shown with its
-  raw one. `sdk_dump` rows carry `readable` beside their own name and
-  parameters'. `assets_export` files keep raw values and add `names`
-  (raw to readable) for the names they hold, so a blind run's files and
-  a named run's compare.
-- **Arguments and chunks:** a path step (`get`, `each`, `unreal.get`), a
-  proxy field or function, `unreal.field`, a function to call, a class
-  filter and an exact object name take either name; the trailing `?` is
-  optional. Only names written literally in the chunk, its files or its
-  args resolve: each call carries the entries it mentions, never the whole
-  map.
+- **Results:** a row's `name` shows the display name with `raw` beside it;
+  other places (a value map's keys, `owner`, `class`) show the display
+  name, and the document's `names` lists each display name shown with its
+  raw one. An error's message and "did you mean" show display names.
+  `sdk_dump` rows carry `readable` beside their own name and parameters'.
+  `assets_export` files keep raw values and add `names` (raw to display)
+  for the names they hold, so a blind run's files and a named run's
+  compare.
+- **Arguments and chunks:** every library function takes either name: a
+  path step (`get`, `each`, `unreal.get`), a proxy field or function,
+  `unreal.field`, a function to call and its arguments, a struct's
+  members, class, owner and struct filters, path names and exact object
+  names; the text of `find`, `field_find` and `name_find` also matches
+  display names. The trailing `?` is optional, any case. Names built at
+  run time work too.
+- **Values in a chunk stay raw:** rows' `name` and `pairs` keys are raw
+  names (a decoded struct also reads by display name).
+  `unreal.display(raw)` gives the display name a raw one has everywhere,
+  `unreal.raw(name)` the raw one a display name stands for; each returns
+  its input when the map has no such plain entry.
+- **Cost:** the map goes into the agent once and stays there for the
+  agent's life, for every call, session and client (`status` `names.map`
+  shows its `id` and `bytes`); a fresh agent's first call loads it, and
+  says so in a notice. A host without a map pays nothing.
 
 ## Native members
 
