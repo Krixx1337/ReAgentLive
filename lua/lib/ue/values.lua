@@ -767,8 +767,24 @@ local function steps_of(path)
   return out
 end
 
+-- A class's default object as get's error names it: its path name and
+-- address, the text a next get takes (Default__<Class> when its pointer
+-- does not read); nil when info is no class.
+local function default_object_text(info)
+  local ok, is_class = pcall(function() return info.class and U.derives(info.class, 'Class') end)
+  if not (ok and is_class) then return nil end
+  local okd, text = pcall(function()
+    local at = ue.layout().reflection.default_object
+    local cdo = at and mem.ptr(info.address + at)
+    local d = cdo and ue.object(cdo)
+    return d and sformat('%s (0x%x)', P.path(ue.info(d)), cdo)
+  end)
+  return okd and text or ('Default__' .. info.name)
+end
+
 -- Values live in instances: a class or struct object holds its type, not
--- values of its fields, so get refuses it with where to look instead.
+-- values of its fields, so get refuses it with where to look instead (a
+-- class: its default object's path too, for the next get).
 function P.instance(x)
   local r = U.ref(x)
   if P.function_of(r) then
@@ -777,9 +793,10 @@ function P.instance(x)
   end
   if P.is_struct(r) then
     local info = ue.info(r)
+    local cdo = default_object_text(info)
     error(sformat("unreal.get: %s is a %s, not an instance: its values live in its instances (unreal.find{class = '%s'})%s",
                   info.name, info.class_name or 'struct', info.name,
-                  info.class_name == 'Class' and (" or its default object Default__" .. info.name) or ''), 3)
+                  cdo and (' or its default object ' .. cdo) or ''), 3)
   end
   return r
 end

@@ -58,7 +58,7 @@ function P.function_row(fn, name, flags, mods)
 end
 local function function_rows(r, mods)
   local rows, count = {}, 0
-  for _, f in ipairs(ue.funcs(r)) do
+  for _, f in ipairs(P.sliced(ue.funcs, r)) do
     local row = P.function_row(f.fn, f.name, f.flags, mods)
     rows[#rows + 1] = row
     count = count + 1 + #row.params
@@ -118,7 +118,7 @@ function P.sdk_page(after, max, functions)
           else
             local ok, up, size = pcall(ue.super, r)
             local okp, props = false, nil
-            if ok then okp, props = pcall(ue.props, r) end
+            if ok then okp, props = pcall(P.sliced, ue.props, r) end
             local super = ok and okp and up and ue.info(up).name or nil
             local fields = {}
             -- A ref a field names can go stale across a yield (the game freed it): that owner is unreadable.

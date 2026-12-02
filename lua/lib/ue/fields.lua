@@ -143,7 +143,7 @@ function U.field_find(args)
         local r = ue.ref(slot)
         local info = r and ue.info(r)
         if info and info.address == at[i] then
-          local ok, props = pcall(ue.props, r)
+          local ok, props = pcall(P.sliced, ue.props, r)
           if ok then
             walked = walked + 1
             for k = (slot == from and skip or 0) + 1, #props do

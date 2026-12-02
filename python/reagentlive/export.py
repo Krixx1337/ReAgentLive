@@ -144,7 +144,7 @@ for i = 1, #names do
     local info = ue.info(ref)
     local super_ref, size = ue.super(ref)
     local is_class = string.sub(info.class_name or '', -5) == 'Class'
-    local props = ue.props(ref)
+    local props = P.sliced(ue.props, ref)
     local fields = {}
     for j = 1, #props do
       fields[j] = P.layout_field(props[j])

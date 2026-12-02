@@ -33,6 +33,10 @@
 - **Refs go stale.** Respawns and level loads replace objects: find them
   again. A raw `mem.read` of an old address still returns bytes (it checks
   memory, not identity); a ref checks identity (`stale_ref`).
+- **A default object is a template, not the running value.** Tuning read
+  on `Default__<Class>` can be overridden at run time (remote or config
+  settings applied to instances): compare it with live instances (`each`)
+  before calling a value the game's.
 - **UI names differ from internal names.** Map through item tags or
   definition assets, not by guessing.
 - **The visible thing may be another system** than the value you read:

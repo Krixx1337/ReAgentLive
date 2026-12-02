@@ -94,6 +94,11 @@
 - `unreal.functions` lists a class chain's functions (`exec_addr`: the
   native entry), then its native interfaces' (`interface = true`); those
   cannot be called on the object: call the class's own implementation.
+  `{own = true}` (or `{depth = n}`) keeps the most derived class's, as
+  `unreal.fields` does. A native function's `exec_addr` is its script
+  thunk (`exec<Name>`), which unpacks the frame and calls the
+  implementation: `disasm` the thunk and follow that call to read the real
+  code (a small one may be inlined in the thunk).
 - **An object's interfaces:** `unreal.interfaces(x)` gives each interface
   its class chain implements: `interface`, `class`, `owner`, `offset`
   (`PointerOffset`) and, on an object, `vtable` (with `module`, `rva`), the
@@ -151,7 +156,8 @@ return {hp = pawn.Health, x = loc.X, team = pawn.PlayerState.TeamId}
 ## Values
 
 - `get` takes an instance: on a class or struct it refuses and names where
-  the values are (its instances, or `Default__<Class>`). Enums read
+  the values are (its instances; a class's default object by path and
+  address, for the next `get`). Enums read
   `{value, name}`. `nonzero` leaves out zero fields of every kind, at
   every struct level: empty containers, all-zero raw bytes (an unbound
   delegate) and structs whose members are all zero; array elements stay.

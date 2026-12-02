@@ -19,8 +19,11 @@
 --   x by name (any case) first, else the unique field matching type/class/
 --   struct among owner's fields (or any owner); returns prop, how, candidates
 --   (nil, why, candidates when zero or ambiguous);
---   unreal.functions(x): the functions of its class chain and its native
---   interfaces, each {name, owner, fn, flags, exec_addr?}; unreal.interfaces(x):
+--   unreal.functions(x [, {own, depth}]): the functions of its class chain
+--   and its native interfaces, each {name, owner, fn, flags, exec_addr?};
+--   own (depth 1) or depth n keeps the n most derived classes' (and the
+--   interfaces they implement) and adds {left_out, from}, as unreal.fields;
+--   unreal.interfaces(x):
 --   the interfaces x's class chain implements, each {interface, class (its
 --   ref), owner (the class declaring it), offset (PointerOffset), and on an
 --   object vtable (the table pointer at that offset), its module and rva};
@@ -329,18 +332,34 @@ end
 -- {fn, name, owner (the interface), flags, interface = true, offset (the
 -- interface part's in an instance)}. ue.call refuses those: through
 -- ProcessEvent on the object they would run another function. An interface
--- list that does not read lists nothing more. It breathes between classes.
-function U.functions(x)
+-- list that does not read lists nothing more. It breathes between classes
+-- and every 16 functions. With {own = true} (depth 1) or {depth = n}, as
+-- unreal.fields: only the functions of the n most derived classes (and the
+-- interfaces those implement), then a second result {left_out, from}
+-- counting the inherited functions left out and naming their classes.
+local FunctionsOptions = {'own:boolean', 'depth:count'}
+function U.functions(x, opts)
   P.enter()
-  local t, out, depth, chain = U.type(x), {}, 0, {}
+  opts = check.options(opts, FunctionsOptions, 'unreal.functions')
+  local limit = opts and (opts.depth or (opts.own and 1))
+  local t, out, depth, chain, left, from = U.type(x), {}, 0, {}, 0, {}
   while t and depth < 64 do
-    chain[#chain + 1] = t
     local owner = ue.info(t).name
-    for _, f in ipairs(ue.funcs(t)) do
-      f.owner = owner
-      local ok, p = pcall(ue.params, f.fn)
-      if ok and p.exec_addr ~= 0 then f.exec_addr = p.exec_addr end
-      out[#out + 1] = f
+    if not limit or depth < limit then
+      chain[#chain + 1] = t
+      for i, f in ipairs(P.sliced(ue.funcs, t)) do
+        f.owner = owner
+        local ok, p = pcall(ue.params, f.fn)
+        if ok and p.exec_addr ~= 0 then f.exec_addr = p.exec_addr end
+        out[#out + 1] = f
+        if (i & 15) == 0 then P.breathe() end
+      end
+    else
+      local _, total = ue.funcs(t, 1, 0)
+      if total > 0 then
+        left = left + total
+        from[#from + 1] = owner
+      end
     end
     t = ue.super(t)
     depth = depth + 1
@@ -365,6 +384,7 @@ function U.functions(x)
       end
     end
   end
+  if limit then return out, {left_out = left, from = from} end
   return out
 end
 
@@ -761,6 +781,22 @@ function P.enter(margin)
   if tick ~= last_tick then last_tick, dearest = tick, 0 end
   last_us = rl.time_us()
   return false
+end
+
+-- All of a struct's own properties (op ue.props) or a class's own
+-- functions (ue.funcs), P.Slice a call with a breathe between: one call
+-- for a class of thousands (an anim blueprint's) holds a tick for
+-- milliseconds. A ref gone stale across a yield raises stale_ref.
+P.Slice = 256
+function P.sliced(op, r)
+  local all, first = {}, 1
+  while true do
+    local part, total = op(r, first, P.Slice)
+    for k = 1, #part do all[#all + 1] = part[k] end
+    first = first + P.Slice
+    if first > total then return all end
+    P.breathe()
+  end
 end
 
 -- Whether text is in s, any case (plain, no patterns).
