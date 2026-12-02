@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import fake_ida
 import fetch_timing
 import ida_setup
 import reagentlive_ida as rl
@@ -30,9 +31,21 @@ for token in argv[1:]:
         k, _, v = token.partition('=')
         pairs[k] = v
 if verb == 'labels-sign':
-    rows = [{'name': 'Mine', 'kind': 'user', 'rva': '0x10', 'status': 'signed'},
-            {'name': 'Short', 'kind': 'user', 'rva': '0x20', 'status': 'unsigned', 'reason': 'no unique bytes'}]
-    print(json.dumps({'path': pairs['file'], 'signed': 1, 'unsigned': 1, 'skipped': 0,
+    # As the signer: each user row signed in place, but 'Short' (too few unique bytes) marked failed.
+    out_lines, rows = [], []
+    for line in open(pairs['file'], encoding='utf-8').read().splitlines():
+        row = json.loads(line)
+        if row['name'] == 'Short':
+            row['sig_failed'] = {'timestamp': row['timestamp'], 'reason': 'no unique bytes'}
+            rows.append({'name': row['name'], 'kind': 'user', 'rva': row['rva'], 'status': 'unsigned',
+                         'reason': 'no unique bytes'})
+        else:
+            row['sig'] = {'pattern': 'c3'}
+            rows.append({'name': row['name'], 'kind': 'user', 'rva': row['rva'], 'status': 'signed'})
+        out_lines.append(json.dumps(row, sort_keys=True))
+    open(pairs['file'], 'w', encoding='utf-8').write('\n'.join(out_lines) + '\n')
+    signed = sum(row['status'] == 'signed' for row in rows)
+    print(json.dumps({'path': pairs['file'], 'signed': signed, 'unsigned': len(rows) - signed, 'skipped': 0,
                       'failed_before': 0, 'rows': rows}))
     sys.exit(0)
 if os.environ.get('REFUSE') and pairs.get('addr') == '0x140002000':
@@ -280,6 +293,7 @@ def self_dir():
 
 class WorkspaceRuntime(unittest.TestCase):
     def setUp(self):
+        self.database = self.enterContext(fake_ida.Database('bound.i64').active())
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.addCleanup(rl.configure, None)
@@ -356,33 +370,35 @@ class WorkspaceRuntime(unittest.TestCase):
             run.assert_not_called()
 
 
+BUILD = {'module': 'Game.exe', 'module_size': 4096, 'timestamp': 7, 'base': 0x140000000}
+
+
 class NameTest(unittest.TestCase):
-    """name: the function named as yours, then `this` typed, with the IDA steps stubbed."""
+    """name: the function named as yours, then `this` typed, over a stand-in database."""
 
     def test_names_then_types_this_or_says_why_not(self):
-        named, calls = {}, []
-        fake = types.SimpleNamespace(SN_NOCHECK=1, SN_NOWARN=2,
-                                     set_name=lambda ea, text, flags: named.setdefault(ea, text) == text)
+        calls = []
         typed = {'typed': 1, 'skipped': [], 'left': [], 'bodies': []}
-        with mock.patch.dict(sys.modules, {'ida_name': fake}), \
-                mock.patch.object(rl.session, '_target', lambda target: (0x140001200, None)), \
-                mock.patch.object(rl.session, '_type_this', lambda pairs: calls.append(pairs) or typed):
+        db = fake_ida.Database('one.i64', BUILD, functions=[0x140001200, 0x140001300, 0x140001400])
+        db.names[0x140001300] = ('Other::Name', fake_ida.USER)
+        with db.active(), mock.patch.object(rl.session, '_type_this', lambda pairs: calls.append(pairs) or typed):
             self.assertEqual(rl.name('0x140001234', 'Thing::Tick'),
                              {'address': '0x140001200', 'name': 'Thing::Tick', 'typed': True})
             self.assertEqual(calls, [[(0x140001200, 'Thing::Tick')]])
+            self.assertEqual(db.saves, 1)   # saved to disk after the change
             typed.update(typed=0)
             self.assertIn('no local struct type', rl.name(0x140001200, 'Thing::Tick')['why'])
             typed.update(left=[(0x140001200, 'Thing::Tick')])
             self.assertEqual(rl.name(0x140001200, 'Thing::Tick')['why'], 'Thing::Tick: no decompiler')
+            self.assertEqual(rl.name(0x140001200, 'Thing::Other')['conflict']['kept'], 'Thing::Tick')  # no agent=
+            with self.assertRaises(ValueError):   # taken at another address
+                rl.name(0x140001400, 'Other::Name')
             with self.assertRaises(ValueError):
-                rl.name(0x140001200, 'Other::Name')
-        with mock.patch.object(rl.session, '_target', lambda target: (None, "no name 'x'")):
-            with self.assertRaises(ValueError):
-                rl.name('x', 'Thing::Tick')
+                rl.name('nowhere', 'Thing::Tick')
 
 
 class StartAndFinish(unittest.TestCase):
-    """workspace and finish over recorded metadata and v2 labels-sign, with the IDA steps stubbed."""
+    """workspace and finish over recorded metadata and a stand-in labels-sign, over a stand-in database."""
 
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -390,32 +406,31 @@ class StartAndFinish(unittest.TestCase):
         with open(script, 'w') as handle:
             handle.write(FAKE_CLI)
         os.environ['FAKE_LOG'] = os.path.join(self.dir, 'log')
+        self.names = os.path.join(self.dir, 'names.jsonl')
         self.recorded = {'prefix': 'test-pref', 'python': [sys.executable, '-I', script],
-                         'labels': 'derived.labels.jsonl', 'names': 'names.jsonl'}
+                         'labels': 'derived.labels.jsonl', 'names': self.names}
         self.calls = []
-        self.saved = (rl.session.recorded_console, rl.session.import_labels, rl.session.export_names)
+        self.saved = (rl.session.recorded_console, rl.session.import_labels)
         rl.session.recorded_console = lambda: self.recorded
 
         def import_labels(files):
             self.calls.append(('import', files))
             return {'named': 3, 'commented': 0, 'outside': 9, 'already': 0, 'rows': 12, 'cancelled': False}
 
-        def export_names(path):
-            self.calls.append(('export', path))
-            return 2
-
-        rl.session.import_labels, rl.session.export_names = import_labels, export_names
+        rl.session.import_labels = import_labels
+        self.db = fake_ida.Database(os.path.join(self.dir, 'loose.i64'), BUILD)
+        self.enterContext(self.db.active())
 
     def tearDown(self):
-        rl.session.recorded_console, rl.session.import_labels, rl.session.export_names = self.saved
+        rl.session.recorded_console, rl.session.import_labels = self.saved
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def test_workspace_imports_the_recorded_labels_files(self):
         out = rl.workspace()
-        self.assertEqual(self.calls, [('import', ['derived.labels.jsonl', 'names.jsonl'])])
+        self.assertEqual(self.calls, [('import', ['derived.labels.jsonl', self.names])])
         self.assertEqual(out['named'], 3)
         self.assertEqual(out['prefix'], 'test-pref')
-        self.assertEqual(out['files'], ['derived.labels.jsonl', 'names.jsonl'])
+        self.assertEqual(out['files'], ['derived.labels.jsonl', self.names])
         self.assertEqual(rl.workspace_files({'labels': 'a', 'names': 'a'}), ['a'])
         self.recorded = None
         with self.assertRaises(ValueError):
@@ -423,13 +438,18 @@ class StartAndFinish(unittest.TestCase):
         rl.workspace('mine.jsonl')
         self.assertEqual(self.calls[-1], ('import', ['mine.jsonl']))
 
-    def test_finish_exports_then_signs_the_names_file(self):
+    def test_finish_signs_privately_and_writes_only_the_signed_names(self):
+        self.db.names[0x140000010] = ('Mine', fake_ida.USER)
+        self.db.names[0x140000020] = ('Short', fake_ida.USER)
+        self.db.names[0x140000030] = ('FromFile', fake_ida.AUTO)   # a file's name: never exported
         with contextlib.redirect_stdout(io.StringIO()):
             out = rl.finish()
-        self.assertEqual(self.calls, [('export', 'names.jsonl')])
         self.assertEqual(out['exported'], 2)
-        self.assertEqual((out['signed'], out['unsigned'], out['path']), (1, 1, 'names.jsonl'))
+        self.assertEqual((out['signed'], out['unsigned'], out['written'], out['path']), (1, 1, 1, self.names))
         self.assertEqual(out['unsigned_rows'], ['Short: no unique bytes'])
+        with open(self.names, encoding='utf-8') as handle:
+            rows = [json.loads(line) for line in handle]
+        self.assertEqual([(row['name'], 'sig' in row) for row in rows], [('Mine', True)])
 
 
 class Timing(unittest.TestCase):

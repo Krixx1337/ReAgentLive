@@ -12,7 +12,8 @@ Prints one JSON object: `package` (the folder IDA's Python imports reagentlive_i
 `installed` (one row per ReAgentLive file in the loaders folder: `path`, `current`, and for a stub that
 is not current `edited`: true when it matches no stub ReAgentLive shipped), `why` (what is wrong; "edited
 by hand" only for such a stub) and `state`: current, stale (an older or edited loader file, or the package
-from elsewhere) or missing (no stub, or no package). Exit code 0, 1 or 2 to match. --install writes the
+from elsewhere, or no reach to the store module reagentlive.ida_store) or missing (no stub, or no package);
+`store`: true when IDA's Python reaches the store module. Exit code 0, 1 or 2 to match. --install writes the
 path file and the stub, removes other ReAgentLive files from the loaders folder (the one-file loader of
 old), then checks: it overwrites an edited stub too.
 """
@@ -71,6 +72,15 @@ def client_check(python, client=None):
     if found is None:
         return {'mode': None, 'tried': tried}
     return {'mode': 'subprocess', 'python': found['python'], 'source': found['source'], 'checked': found['checked']}
+
+
+def store_check(python, client=None):
+    """Whether IDA's Python reaches the store module (reagentlive.ida_store, from the checkout's or bundle's
+    python/ folder, as the package does): shared workspaces need it. True, or why not."""
+    client = client or _client_module()
+    code = (f'import sys; sys.path.insert(0, {str(client.SOURCE)!r}); import reagentlive.ida_store as s; '
+            'print(s.SEED)')
+    return True if _ask(python, code) else f'{python} cannot import reagentlive.ida_store from {client.SOURCE}'
 
 
 def install_msgpack(python, client=None):
@@ -214,6 +224,11 @@ def main(argv=None):
         report['installed_now'] = install(args.loaders, args.python)
     report.update(check(args.loaders, imported_from(args.python)))
     report['client'] = client_check(args.python)
+    report['store'] = store_check(args.python)
+    if report['store'] is not True:
+        report['why'].append(f"{report['store']}: no shared workspaces (fetch copies no saves, finish takes no lock)")
+        if report['state'] == 'current':
+            report['state'] = 'stale'
     if report['client']['mode'] is None and args.install:
         report['installed_now']['msgpack'] = install_msgpack(args.python)
         report['client'] = client_check(args.python)

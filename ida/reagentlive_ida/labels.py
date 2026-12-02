@@ -92,7 +92,7 @@ def merge_user_rows(lines, rows, build):
     """The labels file's lines with `rows` in: a user row of this build at an address `rows` names is
     replaced, every other line is kept (other databases' names, other builds, reflected names, globals).
     A replaced row's other fields (its signature, where it was ported from) stay: they follow the
-    address, not the name. Adds and updates only: a database never deletes names it does not hold."""
+    address, not the name; a new signature drops an old failure mark. Adds and updates only: a database never deletes names it does not hold."""
     named = {row['rva']: dict(row) for row in rows}
     out = []
     for line in lines:
@@ -102,7 +102,10 @@ def merge_user_rows(lines, rows, build):
             row = json.loads(line)
             if (row.get('kind') == 'user' and row.get('module_size') == build['module_size']
                     and row.get('timestamp') == build['timestamp'] and row.get('rva') in named):
-                named[row['rva']] = {**row, **named[row['rva']]}
+                merged = {**row, **named[row['rva']]}
+                if 'sig' in named[row['rva']]:
+                    merged.pop('sig_failed', None)  # Signed now: an old failure mark no longer holds.
+                named[row['rva']] = merged
                 continue
         except ValueError:
             continue  # Malformed: dropped.
@@ -238,15 +241,13 @@ def import_labels(path=None):
     return counts
 
 
-def export_names(path=None):
-    """Write the names a person gave in this database into a labels file (asked for when None) as
-    `user` rows of its build, adding or updating them; names it does not hold stay. Only names the
-    person set: library names (a FLIRT function, a library item), auto-generated ones (IDA's
-    switch and jump-table names, an address name) and names IDA rejects as a user's are IDA's,
-    never exported. Returns how many."""
+def user_names(agent_names=None):
+    """IDA: the names a person gave in this database, (build, [(rva, name)]): not library names (a FLIRT
+    function, a library item), auto-generated ones (IDA's switch and jump-table names, an address name)
+    or names IDA rejects as a user's. `agent_names`, a set of addresses, keeps only those. (None, [])
+    without a build."""
     import ida_bytes
     import ida_funcs
-    import ida_kernwin
     import ida_nalt
     import ida_name
     import idautils
@@ -260,16 +261,16 @@ def export_names(path=None):
         return (ida_bytes.has_user_name(flags) and not ida_bytes.has_auto_name(flags)
                 and ida_name.is_uname(name) and not library(ea))
 
-    if path is None:
-        path = ida_kernwin.ask_file(1, '*.jsonl', 'ReAgentLive labels file to write your names into')
-        if not path:
-            return None
     build = _database_build()
     if not build:
-        ida_kernwin.warning('ReAgentLive names not exported: this database has no PE header and is no save')
-        return None
-    names = [(ea - build['base'], name) for ea, name in idautils.Names() if ea >= build['base'] and yours(ea, name)]
-    rows = user_rows(names, build)
+        return None, []
+    names = [(ea - build['base'], name) for ea, name in idautils.Names()
+             if ea >= build['base'] and (agent_names is None or ea in agent_names) and yours(ea, name)]
+    return build, names
+
+
+def write_rows(path, rows, build):
+    """Merge user rows into a labels file (merge_user_rows), creating it when missing."""
     try:
         with open(path, encoding='utf-8') as handle:
             lines = handle.read().splitlines()
@@ -277,5 +278,23 @@ def export_names(path=None):
         lines = []
     with open(path, 'w', encoding='utf-8', newline='\n') as handle:
         handle.write('\n'.join(merge_user_rows(lines, rows, build)) + '\n')
+
+
+def export_names(path=None):
+    """Write the names a person gave in this database (user_names) into a labels file (asked for when
+    None) as `user` rows of its build, adding or updating them; names it does not hold stay. Returns
+    how many."""
+    import ida_kernwin
+
+    if path is None:
+        path = ida_kernwin.ask_file(1, '*.jsonl', 'ReAgentLive labels file to write your names into')
+        if not path:
+            return None
+    build, names = user_names()
+    if not build:
+        ida_kernwin.warning('ReAgentLive names not exported: this database has no PE header and is no save')
+        return None
+    rows = user_rows(names, build)
+    write_rows(path, rows, build)
     print(f'ReAgentLive names: {len(rows)} user names written to {path}')
     return len(rows)

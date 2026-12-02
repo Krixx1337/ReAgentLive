@@ -29,9 +29,11 @@ folder. Then `import reagentlive_ida as rl` in IDA, and:
 - `decompile_to(targets, out_dir, grep=None)`: one `.c` file per function
   (addresses or names), a short summary each, the lines matching `grep`.
   `decompile_all()`: every function's pseudocode, one string.
-- `configure(project)`: select the installed workspace for `fetch` and `finish`. Pass its directory,
-  or `None` to clear it.
-- `fetch(addrs, callees=True, depth=1, decompile_dir=None, grep=None, timeout=120, *, prefix=None, pid=None, python=None, labels=None, full=False)`:
+- `configure(project)`: bind the database to the installed workspace for `fetch` and `finish` (kept in
+  the database). Pass its directory, or `None` to clear it.
+- `store()`: the store (reagentlive.ida_store: the build's shared database or a fresh one, made by the
+  client's `ida_workspace`) the open database belongs to, or None.
+- `fetch(addrs, callees=True, depth=1, decompile_dir=None, grep=None, timeout=120, *, prefix=None, pid=None, python=None, labels=None, full=False, agent=None)`:
   v2's `disasm` save of each address (and its callees, `depth` levels;
   0: none), added to the open database, decompiled into `decompile_dir`:
   one call from an address to pseudocode. A compact answer (counts; `full`:
@@ -40,16 +42,19 @@ folder. Then `import reagentlive_ida as rl` in IDA, and:
   that runs the client (checked by a dry run, isolated, IDA's PYTHON*
   variables left out); `python=` / `REAGENTLIVE_PYTHON` pins one.
   `client_python()` says which; `ida_setup.py` reports it too.
+  In a store, each save is also copied into it and the database saved to disk.
 - `workspace(files=None)`: start: import_labels from `files` (or any labels
-  files recorded on the database). `finish(names_file=None)`: export_names
-  into `names_file`, then v2 `labels-sign` on it.
+  files recorded on the database or its store). `finish(names_file=None, agent=None)`: your
+  names signed by v2 `labels-sign` in a private file, then only the signed ones merged into
+  `names_file` (default: the store's host labels file) under its file lock.
 - `import_layouts(path)`: local types from an `export-layout` file, a packed
   struct per class or struct and an enum per enum; an SDK dump's globals row of
   this build names GObjects, GNames, GWorld, GEngine and ProcessEvent; its
   function rows are skipped (counted).
 - `apply_this(path)`: type the first argument `Class *this` on functions a
   labels file names `Class::Method` or `Class_Method`.
-- `name(target, 'Class::Method')`: name a function you found as yours and type its `this`.
+- `name(target, 'Class::Method', agent=None)`: name a function you found as yours and type its `this`;
+  a name another agent gave stays (yours becomes a comment, reported as `conflict`).
 - `reload()`: load the repo's code again, so an update runs without restarting IDA.
 
 Modules: save (a save as a plan, plain Python), database (what a database keeps), loader,
@@ -58,15 +63,15 @@ Python, tested without IDA (python/tests/test_ida_*.py).
 """
 from .decompile import decompile_all, decompile_to, file_names, matcher, summary
 from . import client
-from .database import recorded_console
+from .database import recorded_console, save_database
 from .labels import (best, build_of, export_names, import_labels, labels_message, load, made_up,
-                     merge_user_rows, of_build, plan, user_rows)
+                     merge_user_rows, of_build, plan, user_names, user_rows, write_rows)
 from .layout_types import (apply_this, c_name, declarations, exec_method, global_names, import_layouts, layouts,
                            this_class, thunk_body)
 from .loader import FORMAT, SaveError, accept_file, add_saved, load_file, saved_types
 from .save import additions, join, methods, parse, sanitize, stubs
-from .session import (FetchError, client_python, configure, fetch, fetch_calls, finish, name, resolve_target, run_calls,
-                      sign_summary, parse_result, workspace, workspace_files)
+from .session import (FetchError, client_python, configure, fetch, fetch_calls, finish, name, name_plan, resolve_target,
+                      run_calls, sign_summary, signed_rows, parse_result, store, workspace, workspace_files)
 
 # Dependencies first: reload() reloads them in this order.
 _MODULES = ('client', 'save', 'database', 'decompile', 'labels', 'layout_types', 'loader', 'session')
