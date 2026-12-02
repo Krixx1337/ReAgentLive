@@ -55,7 +55,8 @@ for everyone. Python globals persist for the whole server, not per agent.
 2. **Per hop, one call** (`import reagentlive_ida as rl`):
    `rl.fetch(addr, depth=1, decompile_dir=dir, grep=regex, agent=token)`;
    read its summary, open only the files it points to (`decompiled`: one
-   `path` per function, a `.c` file; nothing comes back inline); the next
+   `path` per function, a `.c` file, its `address` absolute and `rva` the
+   number in a `fn_<rva>` name; nothing comes back inline); the next
    address comes from the pseudocode. Its bytes are the build's snapshot:
    pages no-access when it was copied fill in once the target can read
    them (`notices` say `filled in`); code patched at run time is not in it

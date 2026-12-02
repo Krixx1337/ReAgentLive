@@ -3,8 +3,8 @@ from types import SimpleNamespace
 import pytest
 
 from reagentlive.client.connection import CallFailed
-from reagentlive.code.verbs import (_number, _page, _view, address_of, explain_holes, explain_near, explain_stop,
-                                    explain_bounds, explain_thunks, lift_note, outside_note, parse_live, touched)
+from reagentlive.code.verbs import (_number, _page, _view, address_of, explain_before, explain_holes, explain_near, explain_stop,
+                                    explain_bounds, explain_thunks, fit_rows, lift_note, outside_note, parse_live, touched)
 
 MODULES = [{'name': 'Game.exe', 'base': 0x140000000, 'size': 0x1000000},
            {'name': 'kernel32.dll', 'base': 0x7ff800000000, 'size': 0x100000}]
@@ -22,6 +22,23 @@ def test_an_unknown_module_lists_the_loaded_ones():
     assert 'Game.exe, kernel32.dll' in str(raised.value)
     with pytest.raises(CallFailed):
         touched('xrefs', {'addr': '0x140001000', 'module': 'nope.dll'}, MODULES)
+
+
+def test_a_touches_page_past_max_chars_keeps_the_rows_that_fit_with_a_row_cursor():
+    from reagentlive.budget.render import DEFAULT_OPTIONS
+    rows = [{'function': {'start': hex(0x140001000 + i * 0x100)}, 'uses': ['x' * 400]} for i in range(13)]
+    value = _page({'rows': rows, 'total': 13}, *_view({'cursor': 2}, 'touches'))
+    notices = []
+    fitted = fit_rows('touches', value, 2, 3000, DEFAULT_OPTIONS, notices)
+    kept = len(fitted['rows'])
+    assert 0 < kept < 11 and fitted['next_cursor'] == 2 + kept and fitted['total_rows'] == 13
+    assert notices[0].startswith(f"touches: {kept} of the page's 11 rows fit max_chars 3000")
+    assert f'view: {{cursor: {2 + kept}}}' in notices[0]
+    # Within the budget, or no budget: unchanged.
+    assert fit_rows('touches', value, 2, 0, DEFAULT_OPTIONS, []) is value
+    assert fit_rows('touches', value, 2, 10**6, DEFAULT_OPTIONS, []) is value
+    # A touches row cursor is no address either.
+    assert touched('touches', {'addr': '0x140001000', 'offsets': [8], 'view': {'cursor': 5}}, MODULES) == MODULES[:1]
 
 
 def test_no_module_named_defaults_to_the_main_one():
@@ -102,6 +119,20 @@ def test_xrefs_with_near_starts_names_them():
     assert notices == []
 
 
+def test_operands_landing_just_before_point_at_the_start():
+    notices = ['snapshot']
+    explain_before({'address': '0x140009001', 'rows': [],
+                    'starts_before': [{'address': '0x140009000', 'before': 1, 'hits': 3}]}, notices)
+    assert notices[0].startswith('xrefs: lea or mov operands land just before 0x140009001, at 0x140009000 (3 hits, '
+                                 '1 byte before)')
+    assert 'loose' in notices[0] and notices[1] == 'snapshot'
+    # With rows it comes after them.
+    notices = ['snapshot']
+    explain_before({'address': '0x140009001', 'rows': [{}],
+                    'starts_before': [{'address': '0x140009000', 'before': 1, 'hits': 1}]}, notices)
+    assert notices[0] == 'snapshot' and '(1 hit, 1 byte before)' in notices[1]
+
+
 def test_a_hole_and_an_address_inside_are_said_first():
     notices = ['snapshot']
     explain_bounds({'bounds': 'analysis', 'address': '0x140001240', 'inside': '0x140001250',
@@ -119,6 +150,19 @@ def test_a_hole_and_an_address_inside_are_said_first():
     assert notices == []
     # A page asked with view.cursor gets none.
     explain_bounds({'bounds': 'unplaced', 'address': '0x140001240'}, {'view': {'cursor': 1}}, notices)
+    assert notices == []
+
+
+def test_far_chunks_of_a_pdata_listing_are_named():
+    notices = []
+    explain_bounds({'bounds': 'pdata', 'address': '0x140001000', 'rows': [],
+                    'chunks': [{'start': '0x140009000', 'end': '0x140009040'}]}, {}, notices)
+    assert notices[0].startswith('disasm whole at 0x140001000: the function has far chunks')
+    assert '0x140009000..0x140009040' in notices[0] and 'view {cursor: start}' in notices[0]
+    # A save's chunks are the ones it wrote: no notice.
+    notices = []
+    explain_bounds({'bounds': 'pdata', 'address': '0x140001000', 'saved': 'f.txt',
+                    'chunks': [{'start': '0x140009000', 'end': '0x140009040', 'rows': 3}]}, {}, notices)
     assert notices == []
 
 

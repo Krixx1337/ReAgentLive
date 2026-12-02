@@ -15,8 +15,7 @@ loaded type into a per-build SDK file to grep), `assets_export` (live
 objects of some classes as files), tick mods (`mod_start`, `mod_stop`, `mod_list`) and
 `reload` (the server's Python, after a change: `status` `code`). A host started with `--project` adds its own verbs as
 tools (their descriptions say what each does); prefer one over a chunk when it
-answers. The project's host notes
-win over this skill.
+answers. The project's host notes win over this skill.
 
 ## Rules
 
@@ -48,7 +47,10 @@ win over this skill.
 ## The loop
 
 1. **`status`:** each module's state and the game-thread tick (the errors
-   reference reads them).
+   reference). While `draw` says `tick off until armed`, `find`, `get`,
+   `each`, `ue.*` and `unreal.*` fail `unavailable: ... game thread only`
+   (`mem.*` and code tools work): `game_thread` `find` (`found, not
+   installed`: not armed yet), then arm under the rule above.
 2. **`describe`** with a filter (`ue`, `mem`, `unreal`...): ops with their
    signatures, the library's functions as `{fn, doc}`, the matching
    scripts.

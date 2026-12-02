@@ -166,7 +166,8 @@ included (IDA runs no loader there).
 
 `decompile_to(targets, out_dir, grep=None)` writes one `<name>.c` per
 function (an address inside a function means that function) and returns one
-summary per function, with `grep` matches. Read the summary first and open
+summary per function: `address` (absolute, as the database lies) and `rva`
+(the number a made-up `fn_<rva>` name or file carries), with `grep` matches. Read the summary first and open
 only the files it points to. The pseudocode already shows the saved
 constants' values.
 

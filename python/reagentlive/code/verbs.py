@@ -74,8 +74,8 @@ TIMEOUTS = {'disasm': 60.0, 'sig-bytes': 60.0, 'touches': 120.0, 'disp-scan': 12
 VERBS = tuple(TIMEOUTS)
 MAIN_DEFAULT = {'disp-scan', 'vcalls', 'sig-check', 'labels-sign', 'labels-port', 'labels-check'}
 PATH_KEYS = (('file',), ('save', 'file'), ('save', 'labels'))
-XREFS_LIMIT = 64          # xrefs and vcalls rows per page by default (view.limit; 0: all)
-PAGED = frozenset({'xrefs', 'vcalls'})   # the verbs whose rows this client pages (view {cursor, limit})
+XREFS_LIMIT = 64          # rows per page of a PAGED verb by default (view.limit; 0: all)
+PAGED = frozenset({'xrefs', 'vcalls', 'touches'})   # the verbs whose rows this client pages (view {cursor, limit})
 NOTED = frozenset({'touches', 'disp-scan', 'vcalls'})   # the verbs whose `note` leads the notices
 LABELLED = frozenset({'disasm', 'xrefs', 'touches', 'disp-scan', 'vcalls'})   # the verbs whose addresses get label names
 LABEL_RANKS = {'user': 0, 'global': 1, 'exec': 2, 'interface': 3}
@@ -88,7 +88,8 @@ HINTS = {'disasm': 'give a smaller count, or page with view {cursor: next_cursor
          'disp-scan': 'page with view {limit, cursor: next_cursor}, or give fewer offsets or bases',
          'vcalls': 'page the rows with view {limit, cursor: next_cursor}',
          'labels-check': 'give view {limit}, or status (the kinds of rows to keep)',
-         'touches': 'give fewer offsets, a smaller range, an access or bases'}
+         'touches': 'page the rows with view {limit, cursor: next_cursor}, or give fewer offsets, a smaller range, '
+                    'an access or bases'}
 
 
 def _wants_port(path: str, build: dict) -> bool:
@@ -401,6 +402,13 @@ def explain_bounds(value: dict, args: dict, notices: list[str]):
                           f"size is the listing's, not a function's. xrefs on the address or a start before it, or "
                           f'start: true on a start you know, gives the whole function')
         return
+    chunks = value.get('chunks') if value.get('bounds') == 'pdata' and 'rows' in value else None
+    if isinstance(chunks, list) and chunks:
+        shown = ', '.join(f'{c.get("start")}..{c.get("end")}' for c in chunks[:4] if isinstance(c, dict))
+        more = f' (+{len(chunks) - 4} more)' if len(chunks) > 4 else ''
+        notices.insert(0, f'disasm whole at {address:#x}: the function has far chunks (chained exception-table '
+                          f'entries elsewhere) the listing leaves out: {shown}{more}. The same call with view '
+                          f'{{cursor: start}} lists one; save writes them all')
     if value.get('bounds') == 'analysis' and function.get('coverage'):
         notices.insert(0, f'disasm whole at {address:#x} (bounds analysis): the function touches a snapshot hole '
                           f'(coverage {function["coverage"]}: {function.get("coverage_why", "")}): its blocks may '
@@ -419,6 +427,25 @@ def explain_near(value, notices: list[str]):
     notices.append(f'xrefs: nothing references {address:#x}, but calls or jumps land near it: {shown}. The '
                    f'address may lie inside a function, or a start (start_sure called_once or prelude) be off by a few '
                    f'bytes: try xrefs or disasm whole there')
+
+
+def explain_before(value, notices: list[str]):
+    """lea or mov operands landing a few bytes before the address (`starts_before`, counted as unknown): the
+    address lies inside something starting there, such as a string with a prefix byte, whose xrefs list them.
+    First when the page has no rows, so it reads as the answer rather than as nothing found."""
+    before = value.get('starts_before') if isinstance(value, dict) else None
+    address = _number(value.get('address')) if isinstance(value, dict) else None
+    if not before or address is None:
+        return
+    shown = ', '.join(f'{row["address"]} ({row["hits"]} hit{"s" if row["hits"] != 1 else ""}, {row["before"]} '
+                      f'byte{"s" if row["before"] != 1 else ""} before)' for row in before if isinstance(row, dict))
+    text = (f'xrefs: lea or mov operands land just before {address:#x}, at {shown}: {address:#x} lies inside '
+            f'what starts there (a string with a prefix byte, a struct). xrefs that address for those rows; here '
+            f'they count as unknown (loose lists them)')
+    if value.get('rows'):
+        notices.append(text)
+    else:
+        notices.insert(0, text)
 
 
 def lift_note(verb: str, value, notices: list[str]):
@@ -483,6 +510,44 @@ def labelled(value, known: dict[int, str], depth: int = 0):
     return out
 
 
+def _most_that_fit(count: int, page, room: int, options: Options) -> int:
+    """The most of `count` rows whose page(n) displays within room characters (0: not even one)."""
+    lo, hi = 0, count
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if len(dumps(display(page(mid), options))) <= room:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
+def fit_rows(verb: str, value, cursor: int, max_chars: int, options: Options, notices: list[str]):
+    """A paged verb's page (xrefs, touches, vcalls) past max_chars: the first rows that fit, next_cursor at the
+    first row left out (view.cursor counts rows), and a notice saying how to get the rest, as fit_disasm does
+    for a listing. Within the budget, or when not one row fits (the digest stands for it then): unchanged."""
+    rows = value.get('rows') if isinstance(value, dict) else None
+    if not max_chars or not isinstance(rows, list) or len(dumps(display(value, options))) <= max_chars:
+        return value
+    room = max(max_chars - DISASM_ROOM, 0)
+
+    def page(n: int) -> dict:
+        out = dict(value, rows=rows[:n])
+        if n < len(rows):
+            out['next_cursor'] = cursor + n
+        return out
+    kept = _most_that_fit(len(rows), page, room, options)
+    if kept == 0:
+        return value
+    out = page(kept)
+    if 'next_cursor' in out:
+        name = verb.replace('-', '_')
+        notices.append(f"{name}: {kept} of the page's {len(rows)} rows fit max_chars {max_chars}. For the rest, "
+                       f'call {name} again with the same arguments plus view: {{cursor: {out["next_cursor"]}}} '
+                       f'(each page gives the next next_cursor)')
+    return out
+
+
 def fit_disasm(value: dict, max_chars: int, options: Options, notices: list[str]) -> dict:
     """A disasm listing past max_chars as a page: the first rows that fit (and the strings they use), next_cursor
     at the first row left out, rows_total, and a notice saying how to list the rest with view. Within the budget,
@@ -501,13 +566,7 @@ def fit_disasm(value: dict, max_chars: int, options: Options, notices: list[str]
         if n < len(rows) and isinstance(rows[n], dict) and rows[n].get('address') is not None:
             out['next_cursor'] = rows[n]['address']
         return out
-    lo, hi = 0, len(rows)   # the most rows whose page fits the room
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if len(dumps(display(page(mid), options))) <= room:
-            lo = mid
-        else:
-            hi = mid - 1
+    lo = _most_that_fit(len(rows), page, room, options)
     if lo == 0:
         return value
     out = page(lo)
@@ -820,6 +879,8 @@ class CodeTools:
             if page is not None and answer.get('ok'):
                 answer['value'] = _page(answer.get('value'), *page)
                 explain_near(answer['value'], notices)
+                if verb == 'xrefs':
+                    explain_before(answer['value'], notices)
             if verb in NOTED and answer.get('ok'):
                 lift_note(verb, answer.get('value'), notices)
             if self.labels and answer.get('ok') and self.last_snapshots and not verb.startswith('labels-'):
@@ -828,6 +889,9 @@ class CodeTools:
                 known = await self._known(answer['value'], self.last_snapshots, notices)
                 if known:
                     answer['value'] = labelled(answer['value'], known)
+            if page is not None and answer.get('ok'):
+                answer['value'] = fit_rows(verb, answer['value'], page[0],
+                                           self.max_chars if max_chars is None else max_chars, self.options, notices)
             if verb == 'disasm' and answer.get('ok') and isinstance(answer.get('value'), dict):
                 explain_bounds(answer['value'], args, notices)
                 answer['value'] = fit_disasm(answer['value'], self.max_chars if max_chars is None else max_chars,
@@ -857,5 +921,5 @@ class CodeTools:
         await self.helper.close()
 
 
-__all__ = ['Answer', 'CodeTools', 'LIVE_CAP', 'TIMEOUTS', 'VERBS', 'address_of', 'explain_holes', 'explain_near',
-           'explain_stop', 'explain_thunks', 'lift_note', 'outside_note', 'pages', 'parse_live', 'touched']
+__all__ = ['Answer', 'CodeTools', 'LIVE_CAP', 'TIMEOUTS', 'VERBS', 'address_of', 'explain_before', 'explain_holes', 'explain_near',
+           'explain_stop', 'explain_thunks', 'fit_rows', 'lift_note', 'outside_note', 'pages', 'parse_live', 'touched']

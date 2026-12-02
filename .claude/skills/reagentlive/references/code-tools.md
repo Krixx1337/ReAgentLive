@@ -61,7 +61,9 @@
   constant. `jumps` steps through a jump stub; an `import` names an API.
 - `whole` from any address inside a function lists that function from
   its start (`inside`: the address you gave). With an exception-table
-  entry that is the entry's exact start (`bounds` `pdata`). Without one (a
+  entry that is the entry's exact start (`bounds` `pdata`), through the
+  chained entries that follow on; `chunks` names far ones (cold code
+  elsewhere): `view {cursor: start}` lists one. Without one (a
   leaf, or a packed image that leaves functions out) it is the analysed
   function whose blocks hold the address (`bounds` `analysis`): its end
   follows the control flow, so a tail jump ends it. `function.start_sure`
@@ -93,7 +95,8 @@
   `read` finds the code that consumes the block. `unlisted` rows are code
   outside the exception table, each the analysed function holding its
   uses; `start_sure` `none` is one use no known function holds. Confirm
-  them with `disasm` `whole`.
+  them with `disasm` `whole`. Rows page like `xrefs` (`view`, and
+  `next_cursor` where `max_chars` cut the page).
 - "Who writes field X": optimised code holds structs in rbp, which
   `touches` hides by default: name rbp in `bases`, or sweep with
   `disp_scan` (which keeps it). `bases` `["rcx"]` narrows to `this`.
@@ -143,7 +146,8 @@ Walk references one address at a time; check each answer first.
 1. **A source-path or assert string → its function:** `mem.search{text =
    ...}` inside the module's range (ASCII and UTF-16), then `xrefs` the string's
    start: `lea` rows with a `function`. A string shared by several classes:
-   read each; a hit inside a longer string: `xrefs` that string's start.
+   read each. A hit inside a longer string (a prefix byte): no rows, but
+   `starts_before` (and a notice) names the start the code uses: `xrefs` that.
 2. **Function → the table slot holding it:** `xrefs` its start, kind
    `pointer`, no `function`. A stub between: `xrefs` the stub.
 3. **Table → the constructor installing it:** `xrefs` the table start

@@ -24,6 +24,11 @@ class DecompileTo(unittest.TestCase):
         self.assertEqual(plain['matches'], ['4: g(this->Speed);'])
         self.assertNotIn('matches', rl.summary(0x1000, 'f', 'out/f.c', text, rl.matcher(None)))
 
+    def test_an_entry_carries_the_rva_its_made_up_name_uses(self):
+        entry = rl.summary(0x7ff600001000, 'fn_1000', 'out/fn_1000.c', 'x', base=0x7ff600000000)
+        self.assertEqual((entry['address'], entry['rva']), ('0x7ff600001000', '0x1000'))
+        self.assertNotIn('rva', rl.summary(0x1000, 'f', 'f.c', 'x'))   # No module base known.
+
     def test_matches_are_capped(self):
         entry = rl.summary(0x1000, 'f', 'f.c', 'x\n' * 50, rl.matcher('x'))
         self.assertEqual(len(entry['matches']), 40)
