@@ -116,15 +116,16 @@ CODE_TEXT = {
     'xrefs': 'What points at addr: rel32 fields and stored pointers in a module (the one holding addr, or module), '
              'each with its function; loose adds unverified hits; kinds counts every hit. view {limit (64; 0 all), '
              'cursor} pages the rows (next_cursor, total_rows). The module\'s writable sections are read live. Calls '
-             'through jump stubs (jmp [rip+x]; mov reg, [rip+g] then jmp [reg+d] or jmp reg) whose pointers lead to '
-             'addr are rows too, via the stub (thunks: stubs, reaching, unresolved; thunks false skips them).',
+             'through jump stubs (pointers loaded into registers, then jmp reg or jmp [mem]; endbr64 in front, or a '
+             'jmp rel32 wrapper) whose pointers lead to addr are rows too, via the stub (thunks: stubs, reaching '
+             'with each shape, unresolved; thunks false skips them).',
     'touches': 'Functions within range (512 KiB) of addr whose [reg + disp] operands use offsets (up to 8): access '
                'write, read or any; bases limits the base registers. Most offsets first.',
     'disp_scan': 'Instructions in the main module with a [reg + disp] operand at offsets (up to 8), paged: access '
                  '(any: reads, writes and lea; read; write), width, imm, bases, view {cursor, limit}; same_base keeps '
-                 'only functions (exception-table entries) using every offset on one base register (a note says '
-                 'the hits of each offset when none do). Each call scans up to 8 s. Where most code has no '
-                 'exception-table entry a notice says same_base cannot work and what to use instead.',
+                 'only functions (exception-table entries, else analysed functions) using every offset on one base '
+                 'register (a note says the hits of each offset when none do). Each call scans up to 8 s. Where most '
+                 'hits lie in no known function a notice says so and what to use instead.',
     'vcalls': ('Who calls virtual slot `slot` (byte offset slot*8): every call or jmp qword [reg + slot*8] in the '
                'main module, with its caller and where the base register came from (receiver: table = loaded from '
                'an object [reg], part = [reg+d], vtable = a known table by lea, other, unknown). The same slot of '

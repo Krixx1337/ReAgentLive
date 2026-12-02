@@ -23,7 +23,8 @@ game process: one file pair per build key, `<module>-<timestamp>-<size>-<base>`.
   (`<home>/fixtures/<module>-<timestamp>-<size>.capture`, at the base its
   meta names) is pinned beside them. The helper maps snapshots sharing
   delete, so an evicted file it still has open goes away under it and its
-  next request says `unavailable`.
+  next request says `unavailable`. The helper's `<stem>.seeds` (its seed
+  scan, keyed by the snapshot's bytes and holes) goes with the pair.
 
 `copy_range` copies one range (`mem.copy`) the same way, for the live bytes a
 code verb sends; `copy_ranges` copies several into one capture file: what a
@@ -224,6 +225,7 @@ def _existing(image_path: str, meta_path: str, base: int, size: int, timestamp: 
     if not good:
         _unlink(meta_path)
         _unlink(image_path)
+        _unlink(os.path.splitext(image_path)[0] + '.seeds')
         return None
     try:
         os.utime(meta_path)   # last use: eviction keeps the newest
@@ -412,6 +414,7 @@ def discard(snapshot: Snapshot):
     """Removes a snapshot (sidecar first, so it is never served half): the helper refused it."""
     _unlink(snapshot.meta_path)
     _unlink(snapshot.path)
+    _unlink(os.path.splitext(snapshot.path)[0] + '.seeds')
 
 
 _KEYED = re.compile(r'^(?P<stem>.+)-(?P<timestamp>[0-9a-f]{8})-(?P<size>[0-9a-f]+)-(?P<base>[0-9a-f]+)\.json$')
@@ -479,6 +482,7 @@ def evict(directory: str, module: str, *, keep: int = KEEP, fixtures: str | None
         if _unlink(old + '.json'):
             _unlink(old + '.img')
             _unlink(old + '.lock')
+            _unlink(old + '.seeds')
             removed.append(os.path.basename(old))
     return removed
 

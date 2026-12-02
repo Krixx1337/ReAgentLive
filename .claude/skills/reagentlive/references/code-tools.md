@@ -35,12 +35,13 @@
 - **An `xrefs` with no rows is not proof of none.** Its `holes` (also on
   `touches`, `disp_scan`, `vcalls` and the signature tools) says how much
   of what it scanned was unreadable and where: callers there are not seen
-  until they fill in. Calls through a jump stub (`jmp [rip+x]`, or
-  `mov reg, [rip+g]` then `jmp reg` / `jmp [reg+d]`) come back with `via`
-  the stub; `thunks` counts the stubs seen, those reaching the target and
-  those it could not resolve. A stub of another shape, a target computed
-  at run time, or a call through a register: `disasm` the suspect stub,
-  then a static tool (`rl.fetch` and decompile).
+  until they fill in. Calls through a jump stub (pointers loaded into
+  registers, then `jmp reg` or `jmp [mem]`; `endbr64` in front, or a
+  `jmp rel32` wrapper reaching one) come back with `via` the stub, whose
+  `shape` lists its steps; `thunks` counts the stubs seen, those reaching
+  the target and those it could not resolve. A stub doing anything else, a
+  target computed at run time, or a call through a register: `disasm` the
+  suspect stub, then a static tool (`rl.fetch` and decompile).
 - A `snapshot: deadline` error happens before the code helper runs. Retry
   once at the same limits; a warm success does not erase the cold failure.
   Inspect the tool's error before treating an acceptance summary's zero
@@ -66,9 +67,10 @@
   follows the control flow, so a tail jump ends it. `function.start_sure`
   says how its start was found: `exported`, `pointer` (a code pointer: a
   vtable entry, a callback), `called` (from two sites or more),
-  `called_once` (one site: often a false hit) or `prelude`. An `unlisted`
-  `xrefs` or `touches` row's `function.start_sure`, and a `vcalls` row's
-  `start_sure`, say the same.
+  `called_once` (one site: often a false hit), `prelude` or `listed` (an
+  exception-table entry). An `unlisted` `xrefs` or `touches` row's
+  `function.start_sure`, and a `vcalls` or `disp_scan` row's `start_sure`,
+  say the same.
 - `bounds` `unplaced`: no function could be placed there (no known start
   holds the address, or its code could not be analysed). The listing runs
   from your address with no `function`: it may start mid-function and its
@@ -89,20 +91,24 @@
 - `touches` needs an address in a native function of the same class.
   Copies and constructors rank first when offsets are common: `access`
   `read` finds the code that consumes the block. `unlisted` rows are code
-  outside the exception table: confirm each with `disasm` `whole`.
+  outside the exception table, each the analysed function holding its
+  uses; `start_sure` `none` is one use no known function holds. Confirm
+  them with `disasm` `whole`.
 - "Who writes field X": optimised code holds structs in rbp, which
   `touches` hides by default: name rbp in `bases`, or sweep with
   `disp_scan` (which keeps it). `bases` `["rcx"]` narrows to `this`.
 - `disp_scan` matches reads, writes and `lea` (`access` `any`) unless
-  `access` is `read` or `write`. `same_base` keeps functions with an
-  exception-table entry that use every offset on one base register
-  anywhere in the function (code outside every entry is left out); none
-  found, its notice gives each offset's hits alone. A struct copied to
-  another register counts as a second base: drop `same_base` then.
+  `access` is `read` or `write`. `same_base` keeps functions (an
+  exception-table entry, else the analysed function) that use every offset
+  on one base register anywhere in the function (a hit no known function
+  holds is left out); none found, its notice gives each offset's hits
+  alone. A struct copied to another register counts as a second base: drop
+  `same_base` then.
 - Most code outside every exception-table entry (a packed image; the first
-  notice says so): `same_base` finds nothing and a common offset hits
-  thousands of places. Narrow to functions you know (`touches` near one),
-  follow `xrefs` from a class or object pointer (its vtable, a global
+  notice says so): each hit is placed in its analysed function, so a
+  common offset's `same_base` takes several pages, and a common offset
+  hits thousands of places. Narrow to functions you know (`touches` near
+  one), follow `xrefs` from a class or object pointer (its vtable, a global
   holding it), and for virtuals use `unreal.overrides` and `vcalls`.
 - More than a page or two of `disp_scan`: loop over `next_cursor` in one
   script, never call after call.
