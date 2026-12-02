@@ -33,6 +33,7 @@ DESCRIBE_CHUNK = 'local filter, options = ...\nreturn rl.describe(filter, option
 MODULES_CHUNK = "return rl.describe('?').modules"   # no op name holds '?': the modules alone
 STATUS_TIMEOUT = 3.0
 RATE_SAMPLE = 0.25
+LOCAL_MORE = 'its value is built here, never kept as `last`'   # A cut local verb's digest: no session to refine in.
 
 
 @dataclass
@@ -88,7 +89,8 @@ class Tools:
         return self._json({'mods_running': len(self.mods.running()), 'code': self.code_report()})
 
     def answer(self, tool: str, outcome: Outcome, *, session: str | None, kept: bool, max_chars: int | None,
-                options: Options | None = None, rename: bool = False, **extra) -> Answer:
+                options: Options | None = None, rename: bool = False, more: str | None = None, **extra) -> Answer:
+        """`more`: for a value built here (no session keeps it), how the tool's own arguments narrow it."""
         names = None
         if rename and self.names is not None and outcome.envelope.get('value') is not None:
             outcome.envelope['value'], names = self.names.rename(outcome.envelope['value'])
@@ -97,7 +99,7 @@ class Tools:
             error['message'], _ = self.names.rename_text(error['message'])
         rendered = render(outcome.envelope, max_chars=self.max_chars if max_chars is None else max_chars,
                           session=session if kept else None, options=self.options if options is None else options,
-                          notices=outcome.notices, names=names)
+                          notices=outcome.notices, names=names, more=more)
         record = self.log.record(tool, outcome, rendered, session=session, target=self._target(), **extra)
         return Answer(rendered.text, rendered.ok, record)
 
@@ -158,7 +160,8 @@ class Tools:
                           duration_ms=round((time.monotonic() - started) * 1000, 1), notices=notices or [])
         plain = replace(self.options, address_keys=frozenset(), address_suffixes=(),
                         address_list_keys=frozenset())
-        return self.answer(tool, outcome, session=None, kept=False, max_chars=max_chars, options=plain)
+        return self.answer(tool, outcome, session=None, kept=False, max_chars=max_chars, options=plain,
+                           more=LOCAL_MORE)
 
     async def close(self):
         """Ends the mods' loops (no on_stop) and the code helper, if one started."""

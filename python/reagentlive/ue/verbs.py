@@ -190,6 +190,7 @@ while left > 0 and walked <= #queue do
 end
 for i, a in ipairs(properties) do out.properties[i] = found[a] or false end
 return out"""
+SCRIPT_MORE = 'narrow it with match (statements holding a text), entry (one event) or to'
 CALLS = frozenset({kismet.ex.FinalFunction, kismet.ex.LocalFinalFunction, kismet.ex.CallMath,
                    kismet.ex.CallMulticastDelegate})
 
@@ -284,23 +285,24 @@ async def native_member(tools: Tools, object, offset: int, type: str, name: str,
 
 
 async def script(tools: Tools, object, function: str | None = None, *, raw: bool = False, entry: int | None = None,
-                 to: int | None = None, match: str | None = None, session: str | None = None,
-                 timeout: float | None = None, max_chars: int | None = None) -> Answer:
+                 to: int | None = None, match: str | None = None, timeout: float | None = None,
+                 max_chars: int | None = None) -> Answer:
     """A Blueprint function's bytecode as statements: {function, ref, size, statements [{offset, op, text}],
     stopped?, events?, functions?, matched?}. object is the function (a ref, its text, an address or a name),
     or an object or class with `function` its name (Owner:Name picks one). raw: the bytes, undecoded. entry:
     one event, the statements reachable from that offset (gotos, branches and pushes followed); to: statements
     before it (with entry: from entry to there, in order). An uber graph read whole lists its events. match:
-    statements whose text or op contains it, any case; matched says how many of how many."""
+    statements whose text or op contains it, any case; matched says how many of how many. Decoded here, so
+    no session keeps the value: a cut one's digest points at match, entry and to."""
     def answer(outcome):
-        return tools.answer('script', outcome, session=session or None, kept=bool(session), max_chars=max_chars)
+        return tools.answer('script', outcome, session=None, kept=False, max_chars=max_chars, more=SCRIPT_MORE)
 
     for name, given in (('entry', entry), ('to', to)):
         if given is not None and given < 0:
             return answer(Outcome(failed(0, 'runtime', f'script: {name} must be at least 0, got {given}'), 0, None))
     first = await tools.client.run(chunk=SCRIPT_CHUNK,
                                    args=convert_args([object, function]) + [not raw, not raw and entry is None],
-                                   session=session, timeout=timeout)
+                                   timeout=timeout)
     found = first.envelope.get('value')
     if not first.ok or not isinstance(found, dict):
         return answer(first)
@@ -322,7 +324,7 @@ async def script(tools: Tools, object, function: str | None = None, *, raw: bool
     objects, properties = sorted(operands.objects), sorted(operands.properties)
     names = sorted(index for index in operands.names if index > 0)
     second = await tools.client.run(chunk=SYMBOLS_CHUNK, args=[found.get('fn'), objects, properties, names],
-                                    session=session, timeout=timeout)
+                                    timeout=timeout)
     resolved = second.envelope.get('value')
     if not second.ok or not isinstance(resolved, dict):
         return answer(second)

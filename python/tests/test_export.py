@@ -262,3 +262,13 @@ def test_export_cli_and_mcp_work_in_read_only_mode(fake, tmp_path, capsys):
     assert not r_labels.is_error and result_of(r_labels.content[0].text)['total'] == 2
     assert not r_layout.is_error and result_of(r_layout.content[0].text)['structs'] == 1
     assert r_bad.is_error and 'types must be array' in r_bad.content[0].text
+
+
+def test_a_cut_local_result_names_no_session_to_rerun_with(fake):
+    async def go():
+        async with Client(fake.prefix, fake.pid, stall=5.0) as client:
+            tools = Tools(client, CallLog('', client='test'))
+            return tools.local_answer('export_labels', {'ok': True, 'value': {'rows': list(range(400))}}, 0.0,
+                                      max_chars=200)
+    more = ' '.join(json.loads(asyncio.run(go()).text)['digest']['more'])
+    assert more.startswith('This tool keeps no session') and 'Rerun it with a session name' not in more

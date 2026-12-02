@@ -88,9 +88,10 @@ def typed_schemas() -> dict:
               'max_chars': {'type': 'integer', 'minimum': 0}}
     target = {'anyOf': [{'type': 'string'}, {'type': 'integer'}, {'type': 'object'}], 'description': REF_TEXT}
 
-    def schema(properties: dict, required: list) -> dict:
+    def schema(properties: dict, required: list, session: bool = True) -> dict:
+        kept = common if session else {key: item for key, item in common.items() if key != 'session'}
         return {'type': 'object', 'additionalProperties': False, 'required': required,
-                'properties': {**properties, **common}}
+                'properties': {**properties, **kept}}
     paths = {'anyOf': [{'type': 'string'}, {'type': 'array', 'items': {'type': 'string'}}]}
     number = {'anyOf': [{'type': 'integer'}, {'type': 'string'}], 'description': 'A number or "0x..." text.'}
     return {
@@ -109,7 +110,7 @@ def typed_schemas() -> dict:
         'script': (SCRIPT_TEXT, schema({'object': target, 'function': {'type': 'string'}, 'raw': {'type': 'boolean'},
                                         'entry': {'type': 'integer', 'minimum': 0},
                                         'to': {'type': 'integer', 'minimum': 0}, 'match': {'type': 'string'}},
-                                       ['object'])),
+                                       ['object'], session=False)),   # decoded here: no session keeps it
     }
 
 

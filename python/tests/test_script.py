@@ -9,6 +9,7 @@ from test_kismet import (Alive, Bytes, GetSpeed, Graph, Greater, Limit, Print, R
 from reagentlive.client import Client
 from reagentlive.log import CallLog
 from reagentlive.ue.kismet import cast, ex
+from reagentlive.ue.tools import typed_schemas
 from reagentlive.ue.verbs import SCRIPT_CHUNK, SYMBOLS_CHUNK, script
 from reagentlive.verbs import Tools
 
@@ -228,3 +229,16 @@ def test_the_vector_structs_size_picks_float_or_double_constants(fake):
     assert [row['text'] for row in value(floats)['statements']] == ['Vector(1.0, 2.0, 3.0)', 'end']
     assert 'stopped' in value(doubles)
     assert value(unknown)['stopped'].endswith('the engine generation is unknown')
+
+
+def test_a_cut_script_points_at_its_own_arguments_never_at_last(fake):
+    async def bytecode(request, conn):
+        return {'fn': FN, 'address': 0x7ff600001000, 'name': 'IsFaster', 'owner': 'Mine_C', 'code': compare_code()}
+    fake.on(SCRIPT_CHUNK, bytecode)
+    fake.on(SYMBOLS_CHUNK, symbols)
+    answer = run(fake, lambda tools: script(tools, 'Mine_C', 'IsFaster', max_chars=200))
+    more = ' '.join(json.loads(answer.text)['digest']['more'])
+    assert answer.ok and 'match' in more and 'entry' in more and 'max_chars' in more
+    assert more.startswith('This tool keeps no session') and 'last' not in more and 'return' not in more
+    assert [request.session for request in fake.requests] == [None, None]               # the decode is built here
+    assert 'session' not in typed_schemas()['script'][1]['properties']
