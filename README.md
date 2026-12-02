@@ -101,6 +101,7 @@ question.
 | Display names, native members, labels | [Host names](docs/host-names.md) |
 | IDA integration | [IDA loader](docs/ida-loader.md) |
 | Write your own client | [Protocol](docs/protocol.md) |
+| What changed per release | [Changelog](CHANGELOG.md) |
 
 Contributing: [AGENTS.md](AGENTS.md). The code helper's libraries and
 their licenses are in `bin/rizin-licenses/`.
