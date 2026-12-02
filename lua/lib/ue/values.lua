@@ -39,6 +39,8 @@
 -- 'Item.Field'.
 -- get with no path on a DataTable adds RowMap {native, count, read}: its
 -- rows are no reflected field; unreal.rows reads them.
+-- Soft pointers are in values_soft.lua; path steps and resolution in
+-- values_path.lua (both load after this file and fill P).
 -- needs: ue
 if not ue then return end
 local U = unreal or {}
@@ -71,6 +73,7 @@ local Scalars = {
 }
 local Unsigned = {[1] = '<I1', [2] = '<I2', [4] = '<I4', [8] = '<i8'}
 local Pointers = {ObjectProperty = true, ClassProperty = true, ObjectPtrProperty = true, ClassPtrProperty = true}
+P.Pointers = Pointers
 
 -- The hex values whose bytes are all zero (shown or not), for nonzero.
 local Zeroed = setmetatable({}, {__mode = 'k'})
@@ -146,6 +149,9 @@ local function keep_ref(ctx, ref)
     ctx.sources[#ctx.sources + 1] = {ref = ref}
   end
 end
+
+-- For values_soft.lua and values_path.lua, which load after this file.
+P.resume, P.source_at, P.keep_source, P.keep_ref = resume, source_at, keep_source, keep_ref
 
 function P.release_sources(ctx, mark)
   if ctx.sources then
@@ -224,6 +230,7 @@ local function read(ctx, a, n)
   ctx.spent = ctx.spent + n
   return bytes
 end
+P.read = read
 
 local function object_row(r)
   local i = ue.info(r)
@@ -248,6 +255,7 @@ local function weak(index, serial)
   if r then return object_row(r) end
   return {index = index, serial = serial, gone = true}
 end
+P.weak = weak
 
 -- An enum value's name (ue.enum, kept for the call), or nil.
 function P.enum_name(enum, value, ctx)
@@ -457,126 +465,6 @@ local function fstring(bytes, ctx, at)
   return utf8_of(raw, ctx)
 end
 
--- FSoftObjectPath's layout, read from its own script struct once a session:
--- the asset as a TopLevelAssetPath (PackageName, AssetName, UE 5.1 on) or one
--- FName (AssetPathName, UE 5.0), then SubPathString; nil when it cannot be
--- read (the field groups off, no such struct).
-local function soft_path_layout()
-  local cached = P.soft_path
-  if cached ~= nil then
-    if cached == false or pcall(ue.info, cached.ref) then return cached or nil end
-  end
-  local layout = false
-  local ok, found = pcall(U.find, {name = 'SoftObjectPath', exact = true, max = 8})
-  for _, hit in ipairs(ok and found or {}) do
-    local okm, members = pcall(P.members, hit.ref)
-    local sized, _, size = pcall(ue.super, hit.ref)
-    if okm and sized and size then
-      local l = {ref = hit.ref, size = size}
-      for _, m in ipairs(members) do
-        if m.name == 'AssetPath' and m.struct then
-          for _, inner in ipairs(P.members(m.struct)) do
-            if inner.name == 'PackageName' then l.package = m.offset + inner.offset end
-            if inner.name == 'AssetName' then l.asset = m.offset + inner.offset end
-          end
-        elseif m.name == 'AssetPathName' then
-          l.package = m.offset
-        elseif m.name == 'SubPathString' then
-          l.sub = m.offset
-        end
-      end
-      if l.package and l.sub then
-        layout = l
-        break
-      end
-    end
-  end
-  P.soft_path = layout
-  return layout or nil
-end
--- For a proxy's warm-up: the first lookup walks the object table, so it runs
--- before P.atomic, never inside a read.
-P.soft_layout = soft_path_layout
-
--- FSoftObjectPtr: a weak pointer, then (after a tag on some engines) the
--- FSoftObjectPath at the end of the value. Its member offsets come from the
--- engine's own SoftObjectPath struct; without it, the 5.1 layout (40 bytes,
--- or 48 with a tag) is assumed.
-local function soft(bytes, ctx, at, prop)
-  local function text(offset)
-    local index, number = sunpack('<i4i4', bytes, offset + 1)
-    local n = ue.name(index, number)
-    return (n and n ~= 'None') and n or ''
-  end
-  local tick = ctx.validate and rl.tick()
-  local l = soft_path_layout()
-  if tick and rl.tick() ~= tick then resume(ctx) end
-  source_at(ctx, at, bytes)
-  local path_at, package, asset, sub
-  if l and l.size <= #bytes - 8 then
-    path_at = #bytes - l.size
-    package, asset, sub = path_at + l.package, l.asset and path_at + l.asset, path_at + l.sub
-  else
-    path_at = #bytes == 48 and 16 or 8
-    package, asset, sub = path_at, path_at + 8, path_at + 16
-  end
-  local path = text(package)
-  local a = asset and text(asset) or ''
-  if a ~= '' then path = path == '' and a or (path .. '.' .. a) end
-  local subpath
-  local data, count = sunpack('<i8i4', bytes, sub + 1)
-  if data ~= 0 and count > 1 and count <= 1024 then
-    local raw = read(ctx, data, (count - 1) * 2)
-    if raw then
-      subpath = utf8_of(raw, ctx)
-      path = path .. ':' .. subpath
-    end
-  end
-  if path == '' then return false end
-  source_at(ctx, at, bytes)
-  local index, serial = sunpack('<i4i4', bytes)
-  local object = weak(index, serial)
-  if not object or object.gone then return {path = path} end
-  local why = P.soft_mismatch(object.ref, path, subpath, prop)
-  if why then return {path = path, mismatch = why} end
-  return {path = path, object = object}
-end
-
--- Why a soft pointer's resolved object is not the one its path names (its
--- weak part is a cache: a stale or reused index can name another object),
--- or nil: the object's name is the path's last name, its outermost outer
--- the package, and its class the property's (a soft object property).
-local function last_name(text)
-  return smatch(text, '([^%.:]+)$') or text
-end
-function P.soft_mismatch(r, path, subpath, prop)
-  local info = ue.info(r)
-  local main = subpath and ssub(path, 1, #path - #subpath - 1) or path
-  local want = last_name(subpath or main)
-  local package = smatch(main, '^([^%.]+)%.') or main
-  local function says(what)
-    return sformat('its weak part names %s (%s), not %s: %s; find the loaded one by path (unreal.find{name = %q, '
-                   .. 'exact = true}) or treat it as not loaded', info.name, info.class_name or '?', path, what, want)
-  end
-  if info.name ~= want then return says('another name') end
-  local up, outermost = info.outer, nil
-  for _ = 1, 32 do
-    if not up then break end
-    outermost = up
-    up = ue.info(up).outer
-  end
-  if not subpath and outermost and ssub(package, 1, 1) == '/' then
-    -- A package's name is its whole path, or its last part with path_name beside it.
-    local top = ue.info(outermost)
-    if top.name ~= package and top.path_name ~= package and
-       not (top.path_name == nil and top.name == smatch(package, '([^/]+)$')) then
-      return says('another package')
-    end
-  end
-  if prop and prop.type == 'SoftObjectProperty' and prop.class and not U.derives(r, ue.info(prop.class).name) then
-    return says('not a ' .. ue.info(prop.class).name)
-  end
-end
 
 local function struct_value(prop, bytes, ctx, depth, nest, at)
   local t = prop.struct
@@ -727,7 +615,7 @@ decode = function(prop, bytes, ctx, depth, nest, at)
   if t == 'MulticastSparseDelegateProperty' and n >= 1 then
     return {sparse = true, bound = sbyte(bytes, 1) ~= 0}
   end
-  if (t == 'SoftObjectProperty' or t == 'SoftClassProperty') and (n == 40 or n == 48) then return soft(bytes, ctx, at, prop) end
+  if (t == 'SoftObjectProperty' or t == 'SoftClassProperty') and (n == 40 or n == 48) then return P.soft(bytes, ctx, at, prop) end
   if t == 'ArrayProperty' and n == 16 then
     if depth >= MaxDepth then return {count = (sunpack('<i4', bytes, 9)), truncated = true} end
     return array(prop, bytes, ctx, depth, nil, nil, at)
@@ -755,171 +643,12 @@ function U.decode(prop, bytes, opts)
   return decode(prop, bytes, context(opts), 0, 0, opts and opts.at)
 end
 
--- A path's steps: {name, index?} each; 'A.B[2].C'.
-local function steps_of(path)
-  local out = {}
-  for part in sgmatch(path, '[^%.]+') do
-    local name, index = smatch(part, '^([^%[]+)%[(%d+)%]$')
-    if name then out[#out + 1] = {name = name, index = tonumber(index)}
-    else out[#out + 1] = {name = part} end
-  end
-  if #out == 0 then error('unreal.get: an empty path', 3) end
-  return out
-end
 
--- A class's default object as get's error names it: its path name and
--- address, the text a next get takes (Default__<Class> when its pointer
--- does not read); nil when info is no class.
-local function default_object_text(info)
-  local ok, is_class = pcall(function() return info.class and U.derives(info.class, 'Class') end)
-  if not (ok and is_class) then return nil end
-  local okd, text = pcall(function()
-    local at = ue.layout().reflection.default_object
-    local cdo = at and mem.ptr(info.address + at)
-    local d = cdo and ue.object(cdo)
-    return d and sformat('%s (0x%x)', P.path(ue.info(d)), cdo)
-  end)
-  return okd and text or ('Default__' .. info.name)
-end
-
--- Values live in instances: a class or struct object holds its type, not
--- values of its fields, so get refuses it with where to look instead (a
--- class: its default object's path too, for the next get).
-function P.instance(x)
-  local r = U.ref(x)
-  if P.function_of(r) then
-    error(sformat('unreal.get: %s is a Function, holding no field values: unreal.get with no path gives its '
-                  .. 'flags, exec and params', ue.info(r).name), 3)
-  end
-  if P.is_struct(r) then
-    local info = ue.info(r)
-    local cdo = default_object_text(info)
-    error(sformat("unreal.get: %s is a %s, not an instance: its values live in its instances (unreal.find{class = '%s'})%s",
-                  info.name, info.class_name or 'struct', info.name,
-                  cdo and (' or its default object ' .. cdo) or ''), 3)
-  end
-  return r
-end
-
--- Where a path leads: the property, the address of its value, and the
--- object that holds it with its address (for a checked read when the value
--- lies in an object's own memory; nil once an array element is reached).
+-- A read of one object's own memory: invalid once the object is gone.
 local function live_object(ctx, r)
   P.live_value(ctx, function() ue.info(r) end)
 end
-
-function P.resolve(x, path, memo, ctx)
-  local r = P.instance(x)
-  if ctx then live_object(ctx, r) end
-  local base = ue.info(r).address
-  return P.resolve_at(U.type(r), base, path, memo, r, base, ctx)
-end
-
--- The same from a value of struct t at address base (a data table's row):
--- holder and holder_base name the object holding it, nil for memory no
--- object owns.
-function P.resolve_at(t, base, path, memo, holder, holder_base, ctx)
-  local prop
-  local steps = steps_of(path)
-  local i = 0
-  while i < #steps do
-    i = i + 1
-    local step = steps[i]
-    if ctx then keep_ref(ctx, t) end
-    -- An FInstancedStruct: on into its payload ('value' names it, as get shows it).
-    if ue.info(t).name == 'InstancedStruct' and not P.member(t, step.name, memo) then
-      local bytes = mem.read(base, 16)
-      if ctx then keep_source(ctx, base, bytes) end
-      local kind, data = sunpack('<i8i8', bytes)
-      local payload = kind ~= 0 and ue.object(kind)
-      if not payload or data == 0 then error('unreal.get: the InstancedStruct before ' .. step.name .. ' is empty', 3) end
-      t, base, holder = payload, data, nil
-      if step.name == 'value' and not step.index then
-        if i == #steps then
-          -- The payload itself: a struct of the payload's type at its memory.
-          local size = 0
-          for _, m in ipairs(P.members(t, memo)) do size = mmax(size, m.offset + m.size) end
-          if size == 0 then error('unreal.get: the InstancedStruct holds ' .. ue.info(t).name .. ', no fields', 3) end
-          return {type = 'StructProperty', struct = t, size = size, elem_size = size, dim = 1}, base, nil, nil
-        end
-        i = i + 1
-        step = steps[i]
-      end
-      if ctx then keep_ref(ctx, t) end
-    end
-    local found, known = P.member(t, step.name, memo)
-    if not found then
-      local row = P.native_member(t, step.name, memo)
-      if row then return P.native_step(row, step, i == #steps, base, holder, holder_base) end
-    end
-    if not found then
-      error(sformat('unreal.get: no field %s in %s%s (fields by class: %s)', step.name, ue.info(t).name,
-                    check.hint(step.name, P.member_names(t, memo)), known), 3)
-    end
-    prop = found
-    local at = base + prop.offset
-    if step.index then
-      if prop.type == 'ArrayProperty' then
-        local bytes = mem.read(at, 12)
-        if ctx then keep_source(ctx, at, bytes) end
-        local data, count = sunpack('<i8i4', bytes)
-        if step.index >= count then error(sformat('unreal.get: %s has %d elements', step.name, count), 3) end
-        prop = prop.inner
-        at = data + step.index * prop.elem_size
-      elseif prop.dim > 1 then
-        if step.index >= prop.dim then error(sformat('unreal.get: %s has %d elements', step.name, prop.dim), 3) end
-        local one = {}
-        for k, v in pairs(prop) do one[k] = v end
-        one.dim, one.size = 1, prop.elem_size
-        at = at + step.index * prop.elem_size
-        prop = one
-      else
-        error(sformat('unreal.get: %s is no array (%s)', step.name, prop.type), 3)
-      end
-      holder = nil
-    end
-    if i < #steps then
-      if prop.type == 'StructProperty' and prop.struct then
-        base, t = at, prop.struct
-      elseif Pointers[prop.type] or prop.type == 'WeakObjectProperty' then
-        local target
-        if prop.type == 'WeakObjectProperty' then
-          local bytes = mem.read(at, 8)
-          if ctx then keep_source(ctx, at, bytes) end
-          local w = weak(sunpack('<i4i4', bytes))
-          target = w and w.ref
-        else
-          local bytes = mem.read(at, 8)
-          if ctx then keep_source(ctx, at, bytes) end
-          local p = sunpack('<i8', bytes)
-          target = p ~= 0 and ue.object(p)
-        end
-        if not target then error(sformat('unreal.get: %s is null or names no object', step.name), 3) end
-        if ctx then keep_ref(ctx, target) end
-        base, t, holder = ue.info(target).address, U.type(target), target
-        holder_base = base
-      else
-        error(sformat('unreal.get: %s is %s: nothing below it', step.name, prop.type), 3)
-      end
-    end
-    if i == #steps then return prop, at, holder, holder_base end
-  end
-end
-
--- A path ending at a host-named native member: a prop standing for it (one element with an index).
-function P.native_step(row, step, last, base, holder, holder_base)
-  if row.refused then error(sformat('unreal.get: native member %s is refused: %s', row.name, row.refused), 4) end
-  if not last then error(sformat('unreal.get: %s is a native member: nothing below it', row.name), 4) end
-  local field, index = row.m.field, step.index
-  local size = field.size
-  if index ~= nil then
-    if not field.array then error(sformat('unreal.get: native member %s is no array', row.name), 4) end
-    if index >= field.count then error(sformat('unreal.get: %s has %d elements', row.name, field.count), 4) end
-    size = field.size // field.count
-  end
-  local at = base + row.offset + (index or 0) * size
-  return {native = row, index = index, size = size}, at, holder, holder_base
-end
+P.live_object = live_object
 
 local function value_at(prop, at, holder, base, ctx)
   if prop.native then
