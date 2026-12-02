@@ -417,7 +417,7 @@ def explain_near(value, notices: list[str]):
     shown = ', '.join(f'{row["address"]} ({row["distance"]:+d}: {row["calls"]} calls, {row["jumps"]} jumps)'
                       for row in near[:3] if isinstance(row, dict))
     notices.append(f'xrefs: nothing references {address:#x}, but calls or jumps land near it: {shown}. The '
-                   f'address may lie inside a function, or a start (start_sure asked or called_once) be off by a few '
+                   f'address may lie inside a function, or a start (start_sure called_once or prelude) be off by a few '
                    f'bytes: try xrefs or disasm whole there')
 
 
