@@ -1,9 +1,8 @@
 # Client protocol
 
-The public Python client in the [source repository](https://github.com/Krixx1337/ReAgentLive)
-is the executable reference for transport: `python/reagentlive/client/status.py`,
-`python/reagentlive/client/frames.py` and `python/reagentlive/client/connection.py`.
-This document describes transport, not a native embedding SDK.
+For writing your own client. The Python client is the executable
+reference: `python/reagentlive/client/status.py`, `frames.py` and
+`connection.py`.
 
 ## Discovery
 
@@ -54,7 +53,6 @@ execution metadata. Use the public client to decode and render it.
 
 Use the wheel, DLL and helper from one matched release. `release.json`
 records its artifact hashes, source revisions and protocol majors.
-The v2 product name does not imply protocol major 2.
 
 The helper is a separate local child process. Its transport is a
 little-endian uint32 body length followed by MessagePack. The client checks

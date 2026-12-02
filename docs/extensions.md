@@ -1,11 +1,11 @@
 # Project extensions
 
-The public extension layer is Lua and Python. Load the prebuilt agent;
-there is no native plugin SDK or C++ build step.
+Extend ReAgentLive with Lua and Python; there is no native plugin SDK.
 
-Create a workspace with `verbs.py` and a `lua/` folder. Pass its absolute
-path as `--project` to the CLI or MCP server. Project scripts appear in
-`describe`; their headers state their purpose, arguments and requirements.
+A workspace folder holds `verbs.py` and a `lua/` folder. Pass its absolute
+path as `--project` to the CLI or MCP server. Its scripts appear in
+`describe`, described by their header; each verb in `verbs.py` becomes an
+MCP tool and a CLI command (`python -m reagentlive verb <name>`).
 
 ```python
 from reagentlive.verbs.project import HostVerb
@@ -26,11 +26,10 @@ VERBS = [HostVerb(
 return unreal.find{class = 'Pawn', max = 20}
 ```
 
-Check `describe` for the actual function signatures before adapting an
-example. A verb that changes the target sets `mutating=True`; read-only
-diagnostics must stay read-only. Python project code runs in the client
-process. Lua files run in the target under the agent's normal budgets and
-thread checks. The [skill](../.claude/skills/reagentlive/SKILL.md) owns the
-investigation and approval rules. Display names, native members and labels
-for code tools come from the `names` section of the host's
-`reagentlive.json` ([host names](host-names.md)).
+`HostVerb`'s fields (arguments, `mutating`, deadline) are documented in
+[`python/reagentlive/verbs/project.py`](../python/reagentlive/verbs/project.py); check `describe` for library signatures. A
+verb that changes the target sets `mutating=True` and is hidden under
+`--read-only`; read-only diagnostics stay read-only. `verbs.py` runs in the
+MCP server's process, so use trusted workspaces only. Lua runs in the
+target under the agent's normal budgets and thread checks. Names for a
+target: [host names](host-names.md).

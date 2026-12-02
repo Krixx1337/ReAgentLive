@@ -1,12 +1,13 @@
-# Update a ReAgentLive installation
+# Update ReAgentLive
 
-Instructions an AI agent follows to update an existing ReAgentLive workspace
-while preserving its notes and scripts. Run every step yourself; ask the user
-only where a step says to.
+Instructions an AI agent follows to update a workspace's ReAgentLive while
+keeping its notes, Lua, `verbs.py` and other MCP entries. Run every step
+yourself; ask the user only where a step says to. Never mix a new DLL with
+an old Python package or helper.
 
-## 1. Preview checkout (using `bin/`)
+## Checkout (preview)
 
-First check local status and preview what is coming without changing anything:
+See what is coming without changing anything:
 
 ```powershell
 git -C C:\reagentlive status --short
@@ -14,67 +15,49 @@ git -C C:\reagentlive fetch --prune
 git -C C:\reagentlive log --oneline HEAD..@{u}
 ```
 
-If there are local changes, stop and ask the user. If the log is empty, report
-that it is already up to date and stop. Otherwise record the current commit
-(`git -C C:\reagentlive rev-parse --short HEAD`) for rollback, summarize the
-incoming commits for the user, and on their yes:
-
-1. Ask the user to close any target or helper still locking files in `bin/`.
-2. Pull, verify `bin/SHA256SUMS.txt`, and reinstall into the workspace venv:
+Local changes: stop and ask the user. Empty log: already up to date, stop.
+Otherwise note `git -C C:\reagentlive rev-parse --short HEAD` for rollback,
+summarize the incoming commits, and on the user's yes (after they close
+any target that has the DLL loaded):
 
 ```powershell
 git -C C:\reagentlive pull --ff-only
 C:\reversing\my-target\.reagentlive\venv\Scripts\python.exe -m pip install --upgrade "C:\reagentlive[mcp]"
 ```
 
-Do not mix an updated DLL from `bin/` with an old Python package or helper.
-User Lua, `verbs.py`, notes and unrelated MCP entries stay in place.
-To roll back on failure, run `git -C C:\reagentlive checkout <old-commit>` and
-reinstall into the venv.
+Verify `bin/` against `SHA256SUMS.txt` as in
+[setup](setup.md#2a-install-from-a-checkout-preview). To roll back, check
+out the noted commit and reinstall.
 
-Restart the target before loading the updated DLL (`bin/reagentlive-core.dll`
-or `bin/reagentlive-unreal.dll`), and restart/reload the MCP client. If IDA
-support is used, check `python -I C:\reagentlive\ida\ida_setup.py` (rerun with
-`--install` if `stale`, and restart IDA or run `rl.reload()` in IDA's Python
-console). Then verify with `python -I -m reagentlive status --prefix <prefix>`.
+## Release bundle
 
-## 2. Release ZIP bundle (when available)
-
-Read the workspace's `reagentlive.json`. Download and extract the selected
-matched release into a new directory. Keep the old bundle intact while
-the old agent, MCP process or IDA session may still use it.
-
-Review the new release's breaking changes. Do not mix the new DLL with an
-old wheel or helper. The [setup procedure](setup.md) describes prerequisites
-and client-specific steps.
+Extract the new release into a new folder; keep the old one while a
+target, MCP server or IDA session may still use it. Read its breaking
+changes, then:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\reagentlive\new-release\setup.ps1 -Action Update -Project C:\reversing\my-target -ReleaseDir C:\reagentlive\new-release
 ```
 
-Update verifies the new bundle, installs a separate environment and checks
-it before selecting it in the workspace. It retains the workspace's profile,
-approval, loader and client unless explicit replacements are supplied
-(for example `-Profile core` or `-Profile unreal`).
-User Lua, `verbs.py`, notes and unrelated MCP entries stay in place.
-An install or runtime-check failure leaves the previous selection intact.
+It verifies and installs the bundle in a separate environment and selects
+it only once its checks pass; a failure leaves the old one selected. It
+keeps the workspace's profile, approval, loader and client unless you pass
+new ones. To roll back, run `Update` with the old bundle's folder. Delete
+old bundles only once nothing uses them.
 
-The script does not unload or replace a DLL inside a running process.
-Restart the target before loading the new DLL; restart/reload the MCP
-client to use the new environment. If IDA support is used, rerun the new
-bundle's `ida/ida_setup.py --install` and restart IDA (or run `rl.reload()`).
+## After either
 
-Run `-Action Check` from the new bundle. Once the user has loaded the new
-DLL, repeat with `-Live`, optionally `-Pid <target-process-id>`.
-Keep old release directories until no active process or configuration
-uses them. Automatic deletion is deliberately outside the update command.
-
-To roll back to an older compatible bundle, run `Update` with its directory;
-the workspace data remains separate from installed release files.
+- Restart the target before loading the new DLL; nothing replaces a DLL
+  already loaded.
+- Restart or reload the MCP client.
+- IDA: run `python -I <checkout or bundle>\ida\ida_setup.py`; on `stale`
+  rerun it with `--install`. In an open IDA, `rl.reload()` or restart it.
+- Check: `status --prefix <prefix>` (checkout), or `setup.ps1 -Action
+  Check` from the new bundle, with `-Live` once the user loaded the DLL.
 
 ## Report
 
-Do not describe an update on disk as a live replacement inside the target:
+An update on disk is not a live replacement inside the target:
 
 ```text
 ┌─ ReAgentLive update complete ─────────────────────────┐
