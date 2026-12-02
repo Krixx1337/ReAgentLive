@@ -21,11 +21,14 @@
   snapshot too; bytes of a module no argument names read as unreadable. For
   `disasm` and `sig_bytes`, an explicit address outside every loaded module
   (unlinked or dynamically allocated code) automatically reads live bytes
-  from the target when readable, with a notice saying so.
-- A `disasm` stop `unreadable: page no-access in the target` is a page the
-  target would not give when the snapshot was copied (packed or protected
-  code): a notice names the `live` range that reads it now, which works
-  once the page is readable there. `mem.region(addr)` shows its protection.
+  from the target when readable, with a notice saying so. An RVA goes as
+  `{module, rva}`, never as a bare number: the notice says when one reads
+  like an RVA.
+- A `disasm` stop `unreadable: page no-access in the target` is a
+  no-access region (packed or protected code): it stays unreadable until
+  the game itself runs code there, and `live` fails the same way until
+  then. Read around it: callers and callees on readable pages, a script
+  function's bytecode (`script`), the data it uses.
 - A `snapshot: deadline` error happens before the code helper runs. Retry
   once at the same limits; a warm success does not erase the cold failure.
   Inspect the tool's error before treating an acceptance summary's zero
@@ -48,8 +51,10 @@
   entry (a leaf, or a packed image that leaves functions out) it walks
   back to a start (`bounds` `walk`) and says how sure: `start_sure`
   `prologue` (one decodes on to your address), `boundary` (after padding,
-  no prologue: a leaf?) or `guess` (where the code was cut: it may be the
-  previous function's tail; give the start yourself). An `unlisted`
+  no prologue: a leaf?) or `guess` (no start decodes on to it: a
+  mid-instruction address, or the previous function's tail; `piece.start`
+  is the likeliest start). `xrefs` with no rows lists `near_starts`, call
+  targets a few bytes off: a walked start may be one of them. An `unlisted`
   `xrefs` or `touches` row's `function.start_sure` says the same. The end
   is a heuristic: past a tail jump a walk may run into the next function.
 - A listing past `max_chars` keeps the instructions that fit and gives

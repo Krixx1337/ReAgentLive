@@ -1,7 +1,9 @@
+from types import SimpleNamespace
+
 import pytest
 
 from reagentlive.client.connection import CallFailed
-from reagentlive.code.verbs import touched
+from reagentlive.code.verbs import explain_near, explain_stop, explain_walk, outside_note, touched
 
 MODULES = [{'name': 'Game.exe', 'base': 0x140000000, 'size': 0x1000000},
            {'name': 'kernel32.dll', 'base': 0x7ff800000000, 'size': 0x100000}]
@@ -23,3 +25,64 @@ def test_an_unknown_module_lists_the_loaded_ones():
 
 def test_no_module_named_defaults_to_the_main_one():
     assert touched('disp-scan', {'offsets': [16]}, MODULES) == MODULES[:1]
+
+SNAP = SimpleNamespace(base=0x140000000, size=0x1000000, unreadable=[(0x2000, 0x1000)])
+NO_ACCESS = 'unreadable: page no-access in the target (e.g. packed code), when its snapshot was copied'
+
+
+def test_an_address_in_no_module_names_the_main_range_and_an_rva_reading():
+    note = outside_note(0x6c04, 0x6c04, MODULES)
+    assert note.startswith('0x6c04 is in no loaded module (the main one, Game.exe, spans 0x140000000..0x141000000)')
+    assert '"rva": "0x6c04"' in note
+    # "0x" before decimal digits: the digits read as decimal are an RVA.
+    note = outside_note(0x113263, '0x113263', MODULES)
+    assert 'read as decimal (113263) are 0x1ba6f' in note
+    assert 'an RVA of' not in outside_note(0x7ff900000000, '0x7ff900000000', MODULES)
+
+
+def test_a_no_access_stop_says_the_page_stays_unreadable_and_what_to_read_instead():
+    notices = []
+    explain_stop({'stop': NO_ACCESS, 'end': {'address': '0x140002010'}, 'rows': [{}]}, [SNAP], None, notices,
+                 MODULES)
+    assert len(notices) == 1
+    assert 'stays unreadable until the game itself runs code there' in notices[0]
+    assert 'live read fails the same way' in notices[0]
+    assert 'callers or callees on readable pages' in notices[0] and 'script' in notices[0]
+    # The live read of it failed too: said plainly, with the same way around.
+    notices = []
+    explain_stop({'stop': 'unreadable', 'end': {'address': '0x140002010'}, 'rows': []}, [SNAP],
+                 [['0x140002000', 0x1000]], notices, MODULES)
+    assert 'the live read of that page failed too' in notices[0]
+
+
+def test_an_undecodable_stop_outside_every_module_says_so_once():
+    notices = []
+    explain_stop({'stop': 'undecodable', 'end': {'address': '0x6c04'}, 'rows': []}, [SNAP], None, notices,
+                 MODULES, 0x6c04)
+    assert len(notices) == 1 and 'is in no loaded module' in notices[0]
+    notices = [outside_note(0x6c04, 0x6c04, MODULES) + '; reading live bytes from the target']
+    explain_stop({'stop': 'undecodable', 'end': {'address': '0x6c04'}, 'rows': []}, [SNAP], None, notices,
+                 MODULES, 0x6c04)
+    assert len(notices) == 1
+    # Inside a module an undecodable stop is plain code: no notice.
+    notices = []
+    explain_stop({'stop': 'undecodable', 'end': {'address': '0x140001000'}, 'rows': [{}]}, [SNAP], None, notices,
+                 MODULES)
+    assert notices == []
+
+
+def test_xrefs_with_near_starts_names_them():
+    notices = []
+    explain_near({'address': '0x140001098', 'rows': [],
+                  'near_starts': [{'address': '0x1400010a0', 'distance': 8, 'calls': 1, 'jumps': 0}]}, notices)
+    assert '0x1400010a0 (+8: 1 calls, 0 jumps)' in notices[0]
+    notices = []
+    explain_near({'address': '0x140001098', 'rows': []}, notices)
+    assert notices == []
+
+
+def test_a_guessed_walk_names_the_likeliest_start():
+    notices = []
+    explain_walk({'bounds': 'walk', 'address': '0x140001250', 'start_sure': 'guess',
+                  'piece': {'start': '0x1400010a0', 'end': '0x140001287'}}, {}, notices)
+    assert 'The likeliest start walking back is 0x1400010a0' in notices[0]

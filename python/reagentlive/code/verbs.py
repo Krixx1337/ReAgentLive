@@ -233,26 +233,65 @@ def parse_live(live) -> list[tuple[int, int]]:
     return out
 
 
-def explain_stop(value: dict, snapshots: list, live, notices: list[str]):
-    """A disasm the helper stopped at a page its snapshot could not read (its stop says so, packed code
-    unpacks as it runs): a notice names the live read that sees the page once the target makes it readable."""
+def outside_note(address: int, given, modules: list[dict]) -> str:
+    """What an address in no loaded module is not: the main module's range, and when the number reads like an
+    RVA of it (or its digits, read as decimal, do) how to pass that instead."""
+    text = f'{address:#x} is in no loaded module'
+    main = modules[0] if modules else None
+    if main is None:
+        return text
+    end = main['base'] + main['size']
+    text += f' (the main one, {main["name"]}, spans {main["base"]:#x}..{end:#x})'
+    rva = {'module': main['name'], 'rva': None}
+    if address < main['size']:
+        rva['rva'] = f'{address:#x}'
+        text += f'; as an RVA it lies in {main["name"]}: pass addr {json.dumps(rva)}'
+    digits = given[2:] if isinstance(given, str) and given[:2].lower() == '0x' else None
+    if digits and digits.isdigit() and int(digits, 10) < main['size']:
+        rva['rva'] = f'{int(digits, 10):#x}'
+        text += (f'; its digits read as decimal ({digits}) are {int(digits, 10):#x}, an RVA of {main["name"]}: '
+                 f'was it decimal? pass addr {json.dumps(rva)}')
+    return text
+
+
+def explain_stop(value: dict, snapshots: list, live, notices: list[str], modules: list[dict] | None = None,
+                 given=None):
+    """A disasm the helper stopped at a page it could not read or decode: a page the snapshot had no bytes for
+    (a no-access region, protected or packed code, stays so until the target itself runs it; a live read
+    fails the same way), or an address in no loaded module."""
     stop = value.get('stop')
-    if not isinstance(stop, str) or not stop.startswith('unreadable'):
+    if not isinstance(stop, str) or not (stop.startswith('unreadable') or stop == 'undecodable'):
         return
     end = value.get('end') if isinstance(value.get('end'), dict) else {}
     address = _number(end.get('address')) if end.get('address') is not None else _number(value.get('address'))
-    if address is None or any(start <= address < start + length for start, length in parse_live(live)):
+    if address is None:
         return
     page = address & ~(PAGE - 1)
-    if any(snap.base + rva <= address < snap.base + rva + length
-           for snap in snapshots for rva, length in snap.unreadable):
-        notices.append(f'disasm stopped at {address:#x}: the snapshot has no bytes for that page; live '
-                       f'[["{page:#x}", {PAGE:#x}]] reads it from the target now, which works once the page '
-                       f'is readable there (lua_read mem.region({page:#x}) shows its protection)')
-    elif not any(snap.base <= address < snap.base + snap.size for snap in snapshots):
-        notices.append(f'disasm stopped at {address:#x}: address is outside loaded modules; live '
-                       f'[["{page:#x}", {PAGE:#x}]] reads it from the target when readable '
-                       f'(lua_read mem.region({page:#x}) shows its protection)')
+    in_live = any(start <= address < start + length for start, length in parse_live(live))
+    in_module = any(m['base'] <= address < m['base'] + m['size'] for m in modules or []) if modules is not None \
+        else any(snap.base <= address < snap.base + snap.size for snap in snapshots)
+    if not in_module and (stop == 'undecodable' or not value.get('rows')):
+        if any(note.startswith(f'{address:#x} is in no loaded module') for note in notices):
+            return   # the live read's notice already says so
+        notices.append(f'disasm stopped at {address:#x} ({stop}): ' + outside_note(address, given, modules or []) +
+                       ', so these bytes need not be code')
+        return
+    if stop == 'undecodable':
+        return
+    in_hole = any(snap.base + rva <= address < snap.base + rva + length
+                  for snap in snapshots for rva, length in snap.unreadable)
+    around = ('read around it instead: its callers or callees on readable pages (xrefs on its start, disasm '
+              'there), the Blueprint bytecode of a script function (script), or the data it uses (get, peek)')
+    if in_live:
+        notices.append(f'disasm stopped at {address:#x}: the live read of that page failed too, so the target '
+                       f'still keeps it unreadable (a no-access region stays so until the game itself runs code '
+                       f'there; lua_read mem.region({page:#x}) shows its protection); {around}')
+    elif in_hole:
+        notices.append(f'disasm stopped at {address:#x}: the page was unreadable when the snapshot was copied. '
+                       f'A no-access region (protected or packed code) stays unreadable until the game itself '
+                       f'runs code there, and a live read fails the same way until then: lua_read '
+                       f'mem.region({page:#x}) shows its protection now, and once it is readable live '
+                       f'[["{page:#x}", {PAGE:#x}]] reads it. Meanwhile {around}')
 
 
 def explain_walk(value: dict, args: dict, notices: list[str]):
@@ -274,10 +313,27 @@ def explain_walk(value: dict, args: dict, notices: list[str]):
                           f'the start was found walking back ({found}, start_sure {sure}). The end is a heuristic: '
                           f'past a tail jump it may run on into the next function')
         return
+    likely = _number(piece.get('start'))
+    start = (f' The likeliest start walking back is {likely:#x} (no decode from it lands on {address:#x}: is the '
+             f'address mid-instruction?); try disasm whole there.' if likely is not None and likely < address else '')
     notices.insert(0, f'disasm whole walked from {address:#x} (bounds walk): no exception-table entry holds it, so '
                       f'the listing may start mid-function and run on into the next one. bounds pdata needs an '
                       f'address inside a function the exception table lists; else start at a known start (a call '
-                      f'target, an xrefs hit) or give a small count')
+                      f'target, an xrefs hit) or give a small count.' + start)
+
+
+def explain_near(value, notices: list[str]):
+    """xrefs found nothing on an address no exception-table entry starts: the calls and jumps landing near it
+    (`near_starts`) name the likelier start of a function whose start was walked back a few bytes off."""
+    near = value.get('near_starts') if isinstance(value, dict) else None
+    address = _number(value.get('address')) if isinstance(value, dict) else None
+    if not near or address is None:
+        return
+    shown = ', '.join(f'{row["address"]} ({row["distance"]:+d}: {row["calls"]} calls, {row["jumps"]} jumps)'
+                      for row in near[:3] if isinstance(row, dict))
+    notices.append(f'xrefs: nothing references {address:#x}, but calls or jumps land near it: {shown}. A start '
+                   f'walked back (start_sure guess or boundary) may be off by a few bytes: try xrefs or disasm whole '
+                   f'there')
 
 
 def labelled(value, known: dict[int, str], depth: int = 0):
@@ -366,7 +422,7 @@ class CodeTools:
                     start <= at < start + length for start, length in ranges):
                 span = max(_number(args.get('len')) or 0, PAGE)
                 ranges.append((at, span))
-                notices.append(f'{at:#x} is outside loaded modules; reading live bytes from the target')
+                notices.append(outside_note(at, args.get('addr'), modules) + '; reading live bytes from the target')
         if verb == 'xrefs' and wanted:
             scanned = _named(args['module'], wanted) if isinstance(args.get('module'), str) else None
             scanned = scanned or wanted[0]
@@ -416,7 +472,7 @@ class CodeTools:
             notices.append(f'the helper refused a snapshot ({error.get("message", "")}); copied again')
             return await self._request(verb, args, live, notices, timeout, False)
         if verb == 'disasm' and answer.get('ok') and isinstance(answer.get('value'), dict):
-            explain_stop(answer['value'], list(snapshots.values()), live_used, notices)
+            explain_stop(answer['value'], list(snapshots.values()), live_used, notices, modules, args.get('addr'))
         self.last_snapshots = list(snapshots.values())
         return answer
 
@@ -518,6 +574,7 @@ class CodeTools:
                                          TIMEOUTS[verb] if timeout is None else timeout)
             if page is not None and answer.get('ok'):
                 answer['value'] = _page(answer.get('value'), *page)
+                explain_near(answer['value'], notices)
             if verb in LABELLED and self.labels and answer.get('ok') and answer.get('value') is not None:
                 known = await self._known(answer['value'], self.last_snapshots, notices)
                 if known:
@@ -551,4 +608,5 @@ class CodeTools:
         await self.helper.close()
 
 
-__all__ = ['Answer', 'CodeTools', 'LIVE_CAP', 'TIMEOUTS', 'VERBS', 'pages', 'parse_live', 'touched']
+__all__ = ['Answer', 'CodeTools', 'LIVE_CAP', 'TIMEOUTS', 'VERBS', 'explain_near', 'explain_stop', 'outside_note', 'pages', 'parse_live',
+           'touched']
