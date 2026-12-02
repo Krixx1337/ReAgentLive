@@ -1,10 +1,8 @@
 # Changelog
 
-ReAgentLive follows semantic versioning. Before 1.0 the API and the wire
-layout can change in any minor release; agent and client are always built
-from the same revision, and the handshake's layout check refuses a
-mismatched pair. The version lives in `pyproject.toml`. Releases
-before 0.6.0 are one line each; git history has the detail.
+What changed in each release. Before 1.0, any minor release can change
+how things work; each release says what to do. Releases before 0.6.0 are one
+line each.
 
 ## Writing entries
 
@@ -25,79 +23,45 @@ before 0.6.0 are one line each; git history has the detail.
 
 ## 0.8.0
 
-ReAgentLive 0.8.0 replaces the 0.7 agent entirely: a prebuilt DLL runs your
-AI's Lua inside the target, and a Python client serves it as MCP tools and a
-CLI, with code tools on module snapshots, Unreal by name with no dump, and
-IDA integration. 0.7 projects don't upgrade in place: set up fresh with the
-[setup guide](docs/agents/setup.md).
+**A full rewrite, and the biggest release yet.** Ask your AI how any game
+works, then tell it what to change. Nothing to build: download, set up, and
+your AI connects to the running game.
 
 ### New
 
-- **Lua 5.5 inside the target:** `lua_read` / `lua_write` run chunks on the
-  target's tick in named or one-off sessions, with memory caps, a deadline
-  per call, fault-safe reads and `rl.yield()` to go on next tick
-  ([chunks](.claude/skills/reagentlive/references/chunks.md)).
-- **Prebuilt, no C++ toolchain:** a core DLL for any Windows x64 process and
-  an Unreal one, loaded with any DLL loader; your AI installs, checks and
-  updates them ([setup](docs/agents/setup.md),
-  [update](docs/agents/update.md)).
-- **Results made for an AI:** one JSON document per call, a digest past
-  `max_chars` naming what was cut, and errors that give the closest names
-  and the next step
-  ([results](.claude/skills/reagentlive/references/results-and-sessions.md),
-  [errors](.claude/skills/reagentlive/references/errors.md)).
-- **Memory and native objects:** `mem.search` for bytes or text, `peek` for
-  what an address holds, `native.*` for vtables, MSVC class names, pointer
-  chains and typed layouts, `diff.*` across an action
-  ([native objects](.claude/skills/reagentlive/references/native-objects.md)).
-- **Unreal 4 and 5 by name, no dump:** `find`, `get`, `each`, `read` and the
-  `unreal.*` library read objects, fields, path names, DataTables,
-  CurveTables and delegates; typed proxies read `p.Field` and call
-  `p:Fn{...}` like an SDK
-  ([unreal](.claude/skills/reagentlive/references/unreal.md)).
-- **Call the game's functions and write fields:** `unreal.call`,
-  `unreal.call_pure` and `unreal.set`, every input checked before the
-  engine runs
-  ([engine calls and writes](.claude/skills/reagentlive/references/engine-calls-and-writes.md)).
-- **Unreal scans and Blueprints:** `field_find`, `name_find`, `census`,
-  `owner`, `overrides`, `interfaces` and world helpers span ticks and
-  loading screens; `script` decodes a function's bytecode, and
-  `unreal.refs` lists the Blueprints that call it
-  ([scans](.claude/skills/reagentlive/references/unreal.md#scans)).
-- **SDK dumps and asset exports:** `sdk_dump` writes every class, struct,
-  enum and function to one file per game build; `assets_export` writes live
-  objects as JSON files to grep and diff between builds.
-- **Tick mods:** `mod_start` runs Lua's `on_tick()` every game tick;
-  `python -m reagentlive mod run <file.lua>` runs mods without an AI
+- **Nothing to compile:** ready-made DLLs, no Visual Studio or C++ needed.
+  Your AI installs and checks everything ([setup](docs/agents/setup.md)).
+- **Your AI explores the game live:** it runs small scripts inside the
+  running game, finds values, follows the code that uses them and checks
+  its own work while you play.
+- **Unreal Engine 4 and 5 by name:** every object, value and function by
+  its real name, no dump needed. Read Blueprint logic, call the game's own
+  functions, and dump a full SDK in seconds
+  ([Unreal](.claude/skills/reagentlive/references/unreal.md)).
+- **Mods by describing them:** your AI turns "make reloads faster" into a
+  small script that runs every frame; read it, tweak it, share it
   ([tick mods](.claude/skills/reagentlive/references/tick-mods.md)).
-- **Code tools on module snapshots:** `disasm`, `xrefs`, `touches`,
-  `disp_scan`, `vcalls`, `sig_check` and `sig_bytes`, with function bounds
-  where the exception table has none; snapshots are copied once per build,
-  and labels (`labels_sign`, `labels_port`) follow a patch by themselves
-  ([code tools](.claude/skills/reagentlive/references/code-tools.md),
-  [signatures](.claude/skills/reagentlive/references/signatures.md)).
-- **Host names:** a workspace's display names, native members and labels
-  show in results and code tools
-  ([host names](docs/host-names.md)).
-- **IDA integration:** `export_labels` and `export_layout` for IDA, and
-  `ida_workspace` opens one database per build that parallel agents share,
-  seeded with every labelled function
-  ([IDA loader](docs/ida-loader.md)).
-- **Your own tools and clients:** a workspace's `verbs.py` and Lua scripts
-  become MCP tools and CLI commands, and Python edits reach the MCP server
-  without a client restart ([extensions](docs/extensions.md)); the
-  wire protocol is documented ([protocol](docs/protocol.md)).
+- **Works on packed and protected games:** your AI reads the game's code
+  and finds its functions even when the executable tries to hide them.
+- **Any other Windows game or app:** memory, code and live values on any
+  64-bit Windows program.
+- **IDA for the deep dives:** one shared database per game build, with
+  names going both ways ([IDA](docs/ida-loader.md)).
+- **Made for AI assistants:** Claude Code, Codex, Cursor or any assistant
+  with MCP. Answers come back sized to fit, and errors say what to try
+  next.
+- **Your own tools:** add your own commands and scripts to a project
+  ([extensions](docs/extensions.md)).
 
 ### Breaking
 
-- **Everything from 0.7 is replaced:** there is no C++ library to link into
-  your own host, no console, no tiers, and none of 0.7's commands, MCP tools
-  or project scripts (`agent_link.py`, `check.ps1`). Install 0.8 with the
-  [setup guide](docs/agents/setup.md), and port your own commands to
-  `verbs.py` and Lua ([extensions](docs/extensions.md)).
+- **0.8 replaces 0.7 completely.** A 0.7 project doesn't upgrade in place:
+  set it up fresh with the [setup guide](docs/agents/setup.md) and re-inject
+  the new DLL. Your own 0.7 commands move to scripts
+  ([extensions](docs/extensions.md)).
   Protocol change: update and re-inject.
-- **The machine folder is `%USERPROFILE%\.reagentlive\`**
-  (`REAGENTLIVE_HOME` overrides it), not `%LOCALAPPDATA%\reagentlive\`.
+- **Files moved:** ReAgentLive now keeps its files in
+  `%USERPROFILE%\.reagentlive\` instead of `%LOCALAPPDATA%\reagentlive\`.
 
 ## 0.7.0
 
