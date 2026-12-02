@@ -6,7 +6,9 @@
 --   field it lacks raises with the closest names; a function object (no
 --   path) gives {name, owner, flags, parms_size, return_offset?, exec
 --   ({rva, module?}), params (each with out or ret when it is one)};
--- unreal.entries(x, path [, first [, n]]): one page of an array, set or map;
+-- unreal.entries(x, path [, first [, n [, opts]]]): one page of an array, set
+--   or map, n (256) rows from first; arrays, sets and maps nested in a row
+--   show opts.elements (16) each, as get's do;
 -- unreal.decode(prop, bytes [, opts]): a value from its bytes, as ue.props
 --   describes it.
 -- opts: elements (elements shown per array, set or map: default 16, at most
@@ -16,7 +18,9 @@
 -- Values: numbers, booleans, strings (FString as UTF-8, FName as Name or
 -- Name_N), objects as {ref, name, class} (a null one, and an empty soft
 -- pointer, as false), weak pointers that are gone as
--- {index, serial, gone = true}, soft pointers as {path, object}, structs as
+-- {index, serial, gone = true}, soft pointers as {path, object} (object only
+-- when the loaded object is the one path names; a weak part naming another
+-- object, a stale or reused index, gives mismatch instead), structs as
 -- {Member = value} (a lone FName struct, such as a gameplay tag, as its
 -- name; a tag container as its list of tags), arrays, sets and maps as
 -- {count, rows, truncated?} (a map's rows {key, value}), anything else as
@@ -24,6 +28,13 @@
 -- FText as its display string through ue.text, read at its address in the
 -- same step ({text = false, error} when the engine cannot make one, or for
 -- bytes that were not read from memory).
+-- A decoded struct also indexes by a host's readable member names (those its
+-- chunk mentions: names.lua), so last.rows[1].row.Readable finds the raw
+-- key; its keys (pairs) stay the raw ones.
+-- A path steps into an FInstancedStruct's payload: 'Item.value.Field' or
+-- 'Item.Field'.
+-- get with no path on a DataTable adds RowMap {native, count, read}: its
+-- rows are no reflected field; unreal.rows reads them.
 -- needs: ue
 if not ue then return end
 local U = unreal or {}
@@ -60,6 +71,22 @@ local Pointers = {ObjectProperty = true, ClassProperty = true, ObjectPtrProperty
 -- The hex values whose bytes are all zero (shown or not), for nonzero.
 local Zeroed = setmetatable({}, {__mode = 'k'})
 local zero  -- below: whether a decoded value is zero, for nonzero
+
+-- A decoded struct's metatable per member list: a readable name the host's
+-- names give (P.alias_find, names.lua) reads the raw key's value.
+local Readable = setmetatable({}, {__mode = 'k'})
+local function readable(out, members)
+  local mt = Readable[members]
+  if not mt then
+    mt = {__index = function(tbl, key)
+      local find = P.alias_find
+      local p = find and type(key) == 'string' and find(members, key)
+      if p then return rawget(tbl, p.name) end
+    end}
+    Readable[members] = mt
+  end
+  return setmetatable(out, mt)
+end
 
 -- A live read can yield while decoding Lua-owned copies. Before following
 -- a pointer from an older copy, check its source. After another yield,
@@ -440,7 +467,7 @@ P.soft_layout = soft_path_layout
 -- FSoftObjectPath at the end of the value. Its member offsets come from the
 -- engine's own SoftObjectPath struct; without it, the 5.1 layout (40 bytes,
 -- or 48 with a tag) is assumed.
-local function soft(bytes, ctx, at)
+local function soft(bytes, ctx, at, prop)
   local function text(offset)
     local index, number = sunpack('<i4i4', bytes, offset + 1)
     local n = ue.name(index, number)
@@ -459,21 +486,61 @@ local function soft(bytes, ctx, at)
     package, asset, sub = path_at, path_at + 8, path_at + 16
   end
   local path = text(package)
-  if asset then
-    local a = text(asset)
-    if a ~= '' then path = path == '' and a or (path .. '.' .. a) end
-  end
+  local a = asset and text(asset) or ''
+  if a ~= '' then path = path == '' and a or (path .. '.' .. a) end
+  local subpath
   local data, count = sunpack('<i8i4', bytes, sub + 1)
   if data ~= 0 and count > 1 and count <= 1024 then
     local raw = read(ctx, data, (count - 1) * 2)
-    if raw then path = path .. ':' .. utf8_of(raw, ctx) end
+    if raw then
+      subpath = utf8_of(raw, ctx)
+      path = path .. ':' .. subpath
+    end
   end
   if path == '' then return false end
   source_at(ctx, at, bytes)
   local index, serial = sunpack('<i4i4', bytes)
   local object = weak(index, serial)
-  if not object or object.gone then object = nil end
+  if not object or object.gone then return {path = path} end
+  local why = P.soft_mismatch(object.ref, path, subpath, prop)
+  if why then return {path = path, mismatch = why} end
   return {path = path, object = object}
+end
+
+-- Why a soft pointer's resolved object is not the one its path names (its
+-- weak part is a cache: a stale or reused index can name another object),
+-- or nil: the object's name is the path's last name, its outermost outer
+-- the package, and its class the property's (a soft object property).
+local function last_name(text)
+  return smatch(text, '([^%.:]+)$') or text
+end
+function P.soft_mismatch(r, path, subpath, prop)
+  local info = ue.info(r)
+  local main = subpath and ssub(path, 1, #path - #subpath - 1) or path
+  local want = last_name(subpath or main)
+  local package = smatch(main, '^([^%.]+)%.') or main
+  local function says(what)
+    return sformat('its weak part names %s (%s), not %s: %s; find the loaded one by path (unreal.find{name = %q, '
+                   .. 'exact = true}) or treat it as not loaded', info.name, info.class_name or '?', path, what, want)
+  end
+  if info.name ~= want then return says('another name') end
+  local up, outermost = info.outer, nil
+  for _ = 1, 32 do
+    if not up then break end
+    outermost = up
+    up = ue.info(up).outer
+  end
+  if not subpath and outermost and ssub(package, 1, 1) == '/' then
+    -- A package's name is its whole path, or its last part with path_name beside it.
+    local top = ue.info(outermost)
+    if top.name ~= package and top.path_name ~= package and
+       not (top.path_name == nil and top.name == smatch(package, '([^/]+)$')) then
+      return says('another package')
+    end
+  end
+  if prop and prop.type == 'SoftObjectProperty' and prop.class and not U.derives(r, ue.info(prop.class).name) then
+    return says('not a ' .. ue.info(prop.class).name)
+  end
 end
 
 local function struct_value(prop, bytes, ctx, depth, nest, at)
@@ -514,7 +581,7 @@ local function struct_value(prop, bytes, ctx, depth, nest, at)
       if v ~= nil and not (ctx.nonzero and zero(v)) then out[key] = v end
     end
   end
-  return out
+  return readable(out, members)
 end
 
 -- An FInstancedStruct: the struct type, then a pointer to its memory.
@@ -615,7 +682,7 @@ decode = function(prop, bytes, ctx, depth, nest, at)
     if ok then return text end
     return {text = false, error = tostring(text)}
   end
-  if (t == 'SoftObjectProperty' or t == 'SoftClassProperty') and (n == 40 or n == 48) then return soft(bytes, ctx, at) end
+  if (t == 'SoftObjectProperty' or t == 'SoftClassProperty') and (n == 40 or n == 48) then return soft(bytes, ctx, at, prop) end
   if t == 'ArrayProperty' and n == 16 then
     if depth >= MaxDepth then return {count = (sunpack('<i4', bytes, 9)), truncated = true} end
     return array(prop, bytes, ctx, depth, nil, nil, at)
@@ -692,8 +759,32 @@ end
 function P.resolve_at(t, base, path, memo, holder, holder_base, ctx)
   local prop
   local steps = steps_of(path)
-  for i, step in ipairs(steps) do
+  local i = 0
+  while i < #steps do
+    i = i + 1
+    local step = steps[i]
     if ctx then keep_ref(ctx, t) end
+    -- An FInstancedStruct: on into its payload ('value' names it, as get shows it).
+    if ue.info(t).name == 'InstancedStruct' and not P.member(t, step.name, memo) then
+      local bytes = mem.read(base, 16)
+      if ctx then keep_source(ctx, base, bytes) end
+      local kind, data = sunpack('<i8i8', bytes)
+      local payload = kind ~= 0 and ue.object(kind)
+      if not payload or data == 0 then error('unreal.get: the InstancedStruct before ' .. step.name .. ' is empty', 3) end
+      t, base, holder = payload, data, nil
+      if step.name == 'value' and not step.index then
+        if i == #steps then
+          -- The payload itself: a struct of the payload's type at its memory.
+          local size = 0
+          for _, m in ipairs(P.members(t, memo)) do size = mmax(size, m.offset + m.size) end
+          if size == 0 then error('unreal.get: the InstancedStruct holds ' .. ue.info(t).name .. ', no fields', 3) end
+          return {type = 'StructProperty', struct = t, size = size, elem_size = size, dim = 1}, base, nil, nil
+        end
+        i = i + 1
+        step = steps[i]
+      end
+      if ctx then keep_ref(ctx, t) end
+    end
     local found, known = P.member(t, step.name, memo)
     if not found then
       local row = P.native_member(t, step.name, memo)
@@ -877,13 +968,22 @@ function U.get(x, path, opts)
     end
     out[key] = shown
   end
-  return out
+  -- A DataTable's rows sit in its RowMap, no reflected field: say where they are.
+  if P.table_rows_note then
+    local note = P.table_rows_note(r)
+    if note and out.RowMap == nil then out.RowMap = note end
+  end
+  return readable(out, members)
 end
 
--- unreal.entries(x, path [, first [, n]]): {count, rows, next?} of the array, set or map at path.
-function U.entries(x, path, first, n)
+-- unreal.entries(x, path [, first [, n [, opts]]]): {count, rows, next?} of the array, set or map at path;
+-- n counts its own rows only, opts.elements the rows of each container nested in them.
+local EntriesOptions = {'elements', 'nonzero'}
+function U.entries(x, path, first, n, opts)
   P.enter()
-  local ctx = context{elements = n or MaxElements}
+  check.options(opts, EntriesOptions, 'unreal.entries')
+  if n ~= nil and (mtype(n) ~= 'integer' or n < 1) then error('unreal.entries: n is a row count from 1', 2) end
+  local ctx = context(opts)
   local prop, at, holder, base = P.resolve(x, path, ctx.memo, ctx)
   local bytes
   if holder then bytes = ue.read(holder, at - base, prop.size) else bytes = mem.read(at, prop.size) end

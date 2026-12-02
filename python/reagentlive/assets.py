@@ -81,6 +81,7 @@ for i, r in ipairs(refs) do
   local ok, v = pcall(unreal.get, r, nil, {nonzero = true, elements = elements})
   if ok then
     local is_table = pcall(unreal.derives, r, 'DataTable') and unreal.derives(r, 'DataTable')
+    if is_table then v.RowMap = nil end   -- get's note on the rows, which the file holds itself
     out[i] = {values = v, table = is_table or nil}
   else
     out[i] = {error = tostring(v)}

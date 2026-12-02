@@ -71,9 +71,10 @@
   objects; grep the files, or diff two builds' folders. A class asked
   again replaces its folder; the result is counts and failures, never the
   data.
-- **Read rows of a DataTable:** `unreal.rows(table, {n, first, fields,
-  match, nonzero})` gives `{name, row}` pages (32 by default) with `next`;
-  pass `next` back as `first`. A page may span ticks (rows with FText
+- **Read rows of a DataTable:** its rows are no reflected field (`get`
+  shows only `RowMap`'s count): `unreal.rows(table, {n, first, fields,
+  match, nonzero})` in `lua_read` gives `{name, row}` pages (32 by
+  default) with `next`; pass `next` back as `first`. A page may span ticks (rows with FText
   cost milliseconds each). A refusal naming `RowMap` means the table's
   native map is not where the stock layout has it: don't read it by hand
   at a guessed offset.
@@ -109,9 +110,13 @@ return {hp = pawn.Health, x = loc.X, team = pawn.PlayerState.TeamId}
 - Object fields read as proxies (`false` for none); structs as frozen
   copies (`loc.X = 1` raises: `unreal.set` the whole struct, lua_write);
   arrays and maps as `unreal.get` shapes them (`{count, rows, next?}`),
-  frozen, 16 elements (`unreal.entries(pawn, 'Field', first, n)` for more).
+  frozen, 16 elements (`unreal.entries(pawn, 'Field', first, n)` for more;
+  `n` pages that container only: containers nested in its rows keep 16
+  unless its fifth argument gives `{elements}`; or read a nested one by
+  its path, `'Field[3].Inner'`).
   A copy's missing member raises too; `next`, `truncated`, `from`, `addr`,
-  `error` and a soft reference's `object` (none loaded) read nil when absent.
+  `error` and a soft reference's `object` (none loaded) and `mismatch` read
+  nil when absent.
 - `p:Fn{Name = value}`: every input by name, none left out; a world
   context is never filled in, so pass `unreal.world()`. It returns the
   return value, then a table of the outputs when there are any. Pure or
@@ -134,6 +139,11 @@ return {hp = pawn.Health, x = loc.X, team = pawn.PlayerState.TeamId}
   delegate) and structs whose members are all zero; array elements stay.
 - A `find` or `each` answer with a `note` applied a filter only in part
   (a layout group off): say so before trusting the rows.
+- An InstancedStruct reads `{struct, value}`; a path steps into the
+  payload (`Items[2].value.Field` or `Items[2].Field`).
+- A soft pointer's `object` is the loaded object its `path` names; a
+  `mismatch` means the cached weak part names another object (stale or
+  reused): the asset is not resolved, find it by its path.
 - FText values read as their display string (`ue.text(x, offset)`, read
   where the text lives when it runs; through the engine's
   `Conv_TextToString` on the game thread); `{text = false, error}` when the
@@ -145,8 +155,10 @@ return {hp = pawn.Health, x = loc.X, team = pawn.PlayerState.TeamId}
 **Readable names first:** a host with a names map shows readable names
 (rows' `name` with `raw` beside it, other places listed in the
 document's `names`) and takes either name in paths, proxies, class
-filters and chunks. Names off (a blind test): nothing is shown; work from
-the clues below.
+filters and chunks. In a chunk a decoded struct (a `rows` row, a `get`
+value, `last`) indexes by the readable name too, while `pairs` gives the
+raw keys. Names off (a blind test): nothing is shown; work from the clues
+below.
 
 Values and curve names only suggest it (two sizes read like ranges; a
 bool's value says nothing): find the code that reads it.

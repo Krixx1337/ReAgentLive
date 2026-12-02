@@ -18,6 +18,8 @@
 -- bits, the free list, a power-of-two hash), and each key read is a pooled
 -- name with its hash index in range. A wrong layout raises with the check
 -- that failed instead of decoding other memory as rows.
+-- unreal.get with no path shows a table's RowMap as {native, count, read}
+-- (P.table_rows_note): its row count and how to read the rows.
 -- needs: ue
 if not ue then return end
 local U = unreal or {}
@@ -172,6 +174,24 @@ local function row_value(rs, size, pointer, ctx, paths)
   local ok, bytes = pcall(mem.read, pointer, size)
   if not ok then return {error = 'the row is unreadable: ' .. tostring(bytes)} end
   return P.decode({type = 'StructProperty', struct = rs, size = size}, bytes, ctx, 0, 0, pointer)
+end
+
+-- What unreal.get shows for a DataTable's RowMap (no reflected field): the
+-- row count, or why the map could not be checked, and how to read the rows.
+-- nil for an object that is no DataTable.
+function P.table_rows_note(r)
+  local dt = table_class(r)
+  if not dt then return nil end
+  local out = {native = true, read = 'rows: unreal.rows(table, {first, n, fields, match}) in lua_read'}
+  local ok, got = pcall(function()
+    local l = ue.layout()
+    local prop = row_struct_prop(dt)
+    local rs_raw = ue.read(r, prop.offset, 8)
+    return #read_map(r, prop.offset + l.reflection.row_map_after_row_struct, l.reflection.map_bytes, {}, prop.offset,
+                     rs_raw).slots
+  end)
+  if ok then out.count = got else out.error = tostring(got) end
+  return out
 end
 
 local RowsOptions = {'first', 'n', 'fields', 'nonzero', 'match', 'elements'}

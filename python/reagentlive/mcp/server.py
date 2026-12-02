@@ -62,7 +62,9 @@ FIND_TEXT = ('Unreal objects by name text (any case) and/or class (the class or 
 GET_TEXT = ("An Unreal object's reflected values: every field, one path (\"Health\", \"Stats.Armor\", "
             "\"Items[2].Count\"; object pointers are followed), or a list of paths. Arrays, sets and maps show "
             "their first elements (16; elements raises it) with count and truncated; nonzero leaves out zero fields. "
-            "A Function object with no paths gives its flags, exec (RVA), parms_size and params (out or ret marked).")
+            "A Function object with no paths gives its flags, exec (RVA), parms_size and params (out or ret marked). "
+            "A DataTable's rows are no field: its RowMap shows their count; unreal.rows in lua_read reads them. "
+            "Paths step into an InstancedStruct's payload (Items[2].value.Field).")
 EACH_TEXT = ("One row per live instance of an Unreal class (or a subclass) with the chosen fields' values: "
              "{rows: [{ref, name, <path>: value}], more, note?}; a path that fails gives {error}.")
 SCRIPT_TEXT = ("A Blueprint function's bytecode as statements with offsets, its operands named (properties, "
