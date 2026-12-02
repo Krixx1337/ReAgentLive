@@ -60,21 +60,22 @@
   constant. `jumps` steps through a jump stub; an `import` names an API.
 - `whole` from any address inside a function the exception table lists
   starts at that entry's exact start (`bounds` `pdata`). Where it has no
-  entry (a leaf, or a packed image that leaves functions out) it walks
-  back to a start (`bounds` `walk`) and says how sure: `start_sure`
-  `prologue` (one decodes on to your address), `boundary` (after padding,
-  no prologue: a leaf?) or `guess` (no start decodes on to it: a
-  mid-instruction address, the previous function's tail, or junk before
-  the real start; `piece.start` is the likeliest start). Real starts sit on
-  16-byte boundaries: an unaligned `guess` right after a return is usually
-  junk, the aligned prologue a few bytes on the start. `xrefs` with no rows
-  lists `near_starts`, call targets a few bytes off: a walked start may be
-  one of them. An `unlisted` `xrefs` or `touches` row's
-  `function.start_sure` says the same. The end is a heuristic: past a tail
-  jump a walk may run into the next function.
-- A start you know is never walked back: a call target (`start_sure`
-  `called`), an aligned prologue at the address, or `start: true` for one
-  you know otherwise, such as a vtable entry (`given`).
+  entry (a leaf, or a packed image that leaves functions out) it gives the
+  analysed function whose blocks hold the address (`bounds` `analysis`):
+  its end follows the control flow, so a tail jump ends it. `function.start_sure`
+  says how its start was found: `exported`, `pointer` (a code pointer: a
+  vtable entry, a callback), `called` (from two sites or more),
+  `called_once` (one site: often a false hit) or `prelude`. `asked`: no
+  known start holds the address, so it was analysed as a start itself and
+  may be mid-function; `save` refuses it. `xrefs` with no rows lists
+  `near_starts`, call targets a few bytes off. An `unlisted` `xrefs` or
+  `touches` row's `function.start_sure`, and a `vcalls` row's
+  `start_sure`, say the same.
+- `function.coverage` `incomplete` (`coverage_why`): the analysis met a
+  snapshot hole, so the function may be cut short there. Live bytes the
+  call read do not fill it in.
+- `start: true` says the address is a start you know otherwise, such as a
+  vtable entry (`given`).
 - `save` writes the whole function (it implies `whole`, takes no
   `count`); `save.callees` 0 to 3, 0 the function alone.
 - A listing past `max_chars` keeps the instructions that fit and gives

@@ -99,14 +99,16 @@ CODE_NOTE = (' Runs in the code helper on a snapshot of the module (copied once 
              'sizes and counts a number or "0x..." text.')
 CODE_TEXT = {
     'disasm': 'Instructions at addr (count, default 24), or the whole function (whole: from the exception-table entry '
-              'holding addr, bounds "pdata"; without one a walk from the function start found walking back, bounds '
-              '"walk", start_sure prologue, boundary or guess; a call target, an aligned prologue at addr, or start '
-              'true (addr is a start you know: a vtable entry; it implies whole) is kept, start_sure called or '
-              'given); save {file, '
+              'holding addr, bounds "pdata"; without one the analysed function holding addr, bounds "analysis", '
+              'function.start_sure saying how its start was found: exported, pointer (a code pointer such as a vtable '
+              'entry), called (from two sites or more), called_once or prelude; asked when no known start holds addr '
+              'and it was analysed as a start itself; start true (addr is a start you know: a vtable entry; it '
+              'implies whole) gives given; function.coverage incomplete (coverage_why) when the analysis met a '
+              'snapshot hole); save {file, '
               'callees 0..3 (0: the function alone), labels} writes the whole function (save implies whole, takes '
-              'no count) and its read-only data for a static tool; jumps steps through up to 3 direct jumps; view '
-              '{cursor} continues at next_cursor (also where max_chars cut the listing). Keep count small; whole '
-              'from an address no exception-table entry holds walks (a notice says so).',
+              'no count; refused from an asked start) and its read-only data for a static tool; jumps steps through '
+              'up to 3 direct jumps; view {cursor} continues at next_cursor (also where max_chars cut the listing). '
+              'Keep count small.',
     'xrefs': 'What points at addr: rel32 fields and stored pointers in a module (the one holding addr, or module), '
              'each with its function; loose adds unverified hits; kinds counts every hit. view {limit (64; 0 all), '
              'cursor} pages the rows (next_cursor, total_rows). The module\'s writable sections are read live. Calls '

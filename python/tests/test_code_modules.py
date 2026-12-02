@@ -4,7 +4,7 @@ import pytest
 
 from reagentlive.client.connection import CallFailed
 from reagentlive.code.verbs import (_number, _page, _view, address_of, explain_holes, explain_near, explain_stop,
-                                    explain_thunks, explain_walk, lift_note, outside_note, parse_live, touched)
+                                    explain_bounds, explain_thunks, lift_note, outside_note, parse_live, touched)
 
 MODULES = [{'name': 'Game.exe', 'base': 0x140000000, 'size': 0x1000000},
            {'name': 'kernel32.dll', 'base': 0x7ff800000000, 'size': 0x100000}]
@@ -102,22 +102,28 @@ def test_xrefs_with_near_starts_names_them():
     assert notices == []
 
 
-def test_a_guessed_walk_names_the_likeliest_start():
+def test_an_asked_start_and_a_hole_are_said_first():
+    notices = ['snapshot']
+    explain_bounds({'bounds': 'analysis', 'address': '0x140001250',
+                    'function': {'start': '0x140001250', 'end': '0x140001287', 'start_sure': 'asked',
+                                 'coverage': 'incomplete', 'coverage_why': 'a block runs into a snapshot hole'}},
+                   {}, notices)
+    assert notices[0].startswith('disasm whole at 0x140001250 (bounds analysis): no known start')
+    assert 'start_sure asked' in notices[0] and 'a block runs into a snapshot hole' in notices[0]
+    # A start the analysis found, every byte readable: start_sure says it all, no notice.
     notices = []
-    explain_walk({'bounds': 'walk', 'address': '0x140001250', 'start_sure': 'guess',
-                  'piece': {'start': '0x1400010a0', 'end': '0x140001287'}}, {}, notices)
-    assert 'The likeliest start walking back is 0x1400010a0' in notices[0]
-    # Right after a return, off the 16-byte grid: no piece, but the aligned start is named as likelier.
-    notices = []
-    explain_walk({'bounds': 'walk', 'address': '0x14000109d', 'start_sure': 'guess'}, {}, notices)
-    assert 'aligned prologue a few bytes on is likelier' in notices[0]
+    explain_bounds({'bounds': 'analysis', 'address': '0x140001240',
+                    'function': {'start': '0x140001240', 'end': '0x140001287', 'start_sure': 'pointer'}}, {}, notices)
+    assert notices == []
+    # A page asked with view.cursor gets none.
+    explain_bounds({'bounds': 'walk', 'address': '0x140001240'}, {'view': {'cursor': 1}}, notices)
+    assert notices == []
 
 
-def test_a_kept_start_says_why():
-    for sure, why in (('called', 'a call targets it'), ('given', 'start says so')):
-        notices = []
-        explain_walk({'bounds': 'walk', 'address': '0x140001139', 'start_sure': sure}, {}, notices)
-        assert why in notices[0] and 'never walked back' in notices[0]
+def test_a_walk_says_it_may_start_mid_function():
+    notices = []
+    explain_bounds({'bounds': 'walk', 'address': '0x140001139'}, {}, notices)
+    assert notices[0].startswith('disasm whole walked from 0x140001139 (bounds walk)')
 
 
 def test_every_address_form_reads_the_same_and_a_refusal_shows_what_it_got():

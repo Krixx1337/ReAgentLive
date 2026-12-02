@@ -369,54 +369,51 @@ def explain_stop(value: dict, snapshots: list, live, notices: list[str], modules
                        f'{around}')
 
 
-def explain_walk(value: dict, args: dict, notices: list[str]):
-    """A `whole` the helper had to walk (no exception-table entry holds the address): from a start it found
-    walking back (`start_sure` prologue or boundary), else, unless the address starts the unlisted piece holding
-    it, it may be mid-function and the walk run on into the next function. The notice goes first, before a
-    snapshot's; a page asked with view.cursor gets none."""
+def explain_bounds(value: dict, args: dict, notices: list[str]):
+    """A `whole` no exception-table entry bounds. `bounds analysis`: the analysed function holding the address
+    (`function.start_sure` says how its start was found); a notice only when no known start holds it
+    (`asked`: listed as if it started there) or the function touched a snapshot hole (`coverage`). `bounds walk`
+    (nothing to analyse): from the address to the first end no forward branch passes. The notice goes first,
+    before a snapshot's; a page asked with view.cursor gets none."""
     view = args.get('view')
-    if value.get('bounds') != 'walk' or (isinstance(view, dict) and 'cursor' in view):
+    if isinstance(view, dict) and 'cursor' in view:
         return
     address = _number(value.get('address'))
-    piece = value.get('piece') if isinstance(value.get('piece'), dict) else {}
-    if address is None or _number(piece.get('start')) == address:
+    function = value.get('function') if isinstance(value.get('function'), dict) else {}
+    if address is None:
         return
-    sure = value.get('start_sure')
-    if sure in ('called', 'given'):
-        why = 'a call targets it' if sure == 'called' else 'start says so'
-        notices.insert(0, f'disasm whole walked from {address:#x} (bounds walk): no exception-table entry holds it; '
-                          f'kept as the start ({why}, start_sure {sure}), never walked back. The end is a heuristic: '
-                          f'past a tail jump it may run on into the next function')
+    if value.get('bounds') == 'walk':
+        notices.insert(0, f'disasm whole walked from {address:#x} (bounds walk): no exception-table entry holds it '
+                          f'and its code could not be analysed, so the listing may start mid-function and run on '
+                          f'into the next one. Start at a known start (a call target, an xrefs hit) or give a small '
+                          f'count.')
         return
-    if sure in ('prologue', 'boundary'):
-        found = 'a prologue' if sure == 'prologue' else 'padding or a 16-byte boundary, no prologue (a leaf?)'
-        notices.insert(0, f'disasm whole walked from {address:#x} (bounds walk): no exception-table entry holds it; '
-                          f'the start was found walking back ({found}, start_sure {sure}). The end is a heuristic: '
-                          f'past a tail jump it may run on into the next function')
+    if value.get('bounds') != 'analysis':
         return
-    likely = _number(piece.get('start'))
-    start = (f' The likeliest start walking back is {likely:#x} (no decode from it lands on {address:#x}: is the '
-             f'address mid-instruction?); try disasm whole there.' if likely is not None and likely < address else
-             ' Junk often sits between a return and the real start, which compilers align to 16 bytes: an aligned '
-             'prologue a few bytes on is likelier.' if address % 16 else '')
-    notices.insert(0, f'disasm whole walked from {address:#x} (bounds walk): no exception-table entry holds it, so '
-                      f'the listing may start mid-function and run on into the next one. bounds pdata needs an '
-                      f'address inside a function the exception table lists; else start at a known start (a call '
-                      f'target, an xrefs hit) or give a small count.' + start)
+    said = []
+    if function.get('start_sure') == 'asked':
+        said.append(f'no known start (call target, code pointer, export) holds {address:#x}, so it was analysed as '
+                    f'if a function started there (start_sure asked): it may be mid-function. xrefs on a start '
+                    f'before it, or start: true on one you know, gives the whole function')
+    if function.get('coverage'):
+        said.append(f'the function touches a snapshot hole (coverage {function["coverage"]}: '
+                    f'{function.get("coverage_why", "")}): its blocks may stop short or hold missing bytes')
+    if said:
+        notices.insert(0, f'disasm whole at {address:#x} (bounds analysis): ' + '; '.join(said))
 
 
 def explain_near(value, notices: list[str]):
     """xrefs found nothing on an address no exception-table entry starts: the calls and jumps landing near it
-    (`near_starts`) name the likelier start of a function whose start was walked back a few bytes off."""
+    (`near_starts`) name likelier starts (the address may lie inside a function, or an analysed start be off)."""
     near = value.get('near_starts') if isinstance(value, dict) else None
     address = _number(value.get('address')) if isinstance(value, dict) else None
     if not near or address is None:
         return
     shown = ', '.join(f'{row["address"]} ({row["distance"]:+d}: {row["calls"]} calls, {row["jumps"]} jumps)'
                       for row in near[:3] if isinstance(row, dict))
-    notices.append(f'xrefs: nothing references {address:#x}, but calls or jumps land near it: {shown}. A start '
-                   f'walked back (start_sure guess or boundary) may be off by a few bytes: try xrefs or disasm whole '
-                   f'there')
+    notices.append(f'xrefs: nothing references {address:#x}, but calls or jumps land near it: {shown}. The '
+                   f'address may lie inside a function, or a start (start_sure asked or called_once) be off by a few '
+                   f'bytes: try xrefs or disasm whole there')
 
 
 def lift_note(verb: str, value, notices: list[str]):
@@ -826,7 +823,7 @@ class CodeTools:
                 if known:
                     answer['value'] = labelled(answer['value'], known)
             if verb == 'disasm' and answer.get('ok') and isinstance(answer.get('value'), dict):
-                explain_walk(answer['value'], args, notices)
+                explain_bounds(answer['value'], args, notices)
                 answer['value'] = fit_disasm(answer['value'], self.max_chars if max_chars is None else max_chars,
                                              self.options, notices)
             envelope = {'ok': bool(answer.get('ok'))}

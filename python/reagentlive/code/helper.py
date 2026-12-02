@@ -4,11 +4,12 @@
     answer = await helper.call('disasm', {'addr': '0x7ff6...'}, modules, live, timeout=60)
     answer['ok'], answer.get('value'), answer.get('error')
 
-- **A hash-named copy runs, never the build's file:** the helper is copied to
-  `<home>\\bin\\reagentlive-code-<sha256 prefix>.exe` (a temporary, then a rename
-  that refuses an existing name), so a rebuild never meets a locked file and two
-  clients of one build share one copy. Copies of other builds are removed when no
-  process runs them.
+- **A hash-named copy runs, never the build's file:** the helper and the DLLs
+  beside it (not the agent's) are copied to
+  `<home>\\bin\\reagentlive-code-<sha256 prefix>\\` (a temporary folder, then a
+  rename that refuses an existing name), so a rebuild never meets a locked file and
+  two clients of one build share one copy. Copies of other builds are removed when
+  no process runs them.
 - **`hello` first:** a helper of another protocol is refused (`helper`).
 - **One request at a time,** in order; frames are a 4-byte little-endian length
   and a MessagePack map.
@@ -25,6 +26,7 @@ import glob
 import hashlib
 import os
 import secrets
+import shutil
 import struct
 import subprocess
 
@@ -55,29 +57,47 @@ def find_helper() -> str:
     raise CallFailed('helper', f'set REAGENTLIVE_CODE to the path to {EXE} from your release or development build')
 
 
+def _libraries(source: str) -> list[str]:
+    """The DLLs the helper loads from its own folder: every DLL beside it but the agent's."""
+    folder = os.path.dirname(os.path.abspath(source))
+    return sorted(path for path in glob.glob(os.path.join(folder, '*.dll'))
+                  if not os.path.basename(path).lower().startswith('reagentlive'))
+
+
 def hashed_copy(source: str, folder: str | None = None) -> str:
-    """`source` copied to `<folder>/reagentlive-code-<hash>.exe` once; returns the copy's path."""
+    """`source` and its DLLs copied to `<folder>/reagentlive-code-<hash>/` once; returns the copied exe's path."""
     folder = folder or under('bin')
     os.makedirs(folder, exist_ok=True)
-    with open(source, 'rb') as handle:
-        data = handle.read()
-    digest = hashlib.sha256(data).hexdigest()[:16]
-    target = os.path.join(folder, f'reagentlive-code-{digest}.exe')
-    if not os.path.isfile(target) or os.path.getsize(target) != len(data):
-        temp = os.path.join(folder, f'.part-{secrets.token_hex(6)}.exe')
-        with open(temp, 'wb') as out:
-            out.write(data)
+    files = [source, *_libraries(source)]
+    digest = hashlib.sha256()
+    for path in files:
+        digest.update(os.path.basename(path).lower().encode() + bytes(1))
+        with open(path, 'rb') as handle:
+            digest.update(hashlib.file_digest(handle, 'sha256').digest())
+    target = os.path.join(folder, f'reagentlive-code-{digest.hexdigest()[:16]}')
+    exe = os.path.join(target, os.path.basename(source))
+    if not os.path.isdir(target):
+        temp = os.path.join(folder, f'.part-{secrets.token_hex(6)}')
+        os.makedirs(temp)
+        for path in files:
+            shutil.copyfile(path, os.path.join(temp, os.path.basename(path)))
         try:
-            os.rename(temp, target)   # Windows: refuses an existing name; another client made it first
-        except FileExistsError:
-            os.unlink(temp)
-    for old in glob.glob(os.path.join(folder, 'reagentlive-code-*.exe')):
-        if os.path.normcase(old) != os.path.normcase(target):
-            try:
-                os.unlink(old)        # refused while a process runs it: it goes next time
-            except OSError:
-                pass
-    return target
+            os.rename(temp, target)   # refuses an existing name: another client made it first
+        except OSError:
+            if not os.path.isdir(target):
+                raise
+            shutil.rmtree(temp, ignore_errors=True)
+    for old in glob.glob(os.path.join(folder, 'reagentlive-code-*')):
+        if os.path.normcase(old) == os.path.normcase(target) or not os.path.isdir(old):
+            continue
+        try:
+            for name in os.listdir(old):  # the exe first: refused while a process runs it, and then all stays
+                if name.lower().endswith('.exe'):
+                    os.unlink(os.path.join(old, name))
+        except OSError:
+            continue
+        shutil.rmtree(old, ignore_errors=True)
+    return exe
 
 
 class Helper:
