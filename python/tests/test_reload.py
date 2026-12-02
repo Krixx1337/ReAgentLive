@@ -164,6 +164,16 @@ def test_an_edit_reloads_within_seconds_with_no_call_running(server_of, fake, pr
     assert server.call('probe') == (True, '["second"]')
 
 
+def test_an_edit_to_the_host_config_reloads_too(server_of, fake, project):
+    (project / 'reagentlive.json').write_text('{}', encoding='utf-8')
+    server = server_of('--prefix', fake.prefix, '--project', str(project))
+    before = json.loads(server.call('status')[1])['code']['python']
+    (project / 'reagentlive.json').write_text('{"names": {"enabled": false}}', encoding='utf-8')
+    time.sleep(4.0)   # idle: only the front's watch can reload
+    code = json.loads(server.call('status')[1])['code']
+    assert code['stale'] is False and code['python'] != before, code
+
+
 def test_an_envelope_client_keeps_its_era_through_reloads(server_of, fake, project):
     server = server_of('--prefix', fake.prefix, '--project', str(project), envelope=True)
     assert 'reload' in server.tools()

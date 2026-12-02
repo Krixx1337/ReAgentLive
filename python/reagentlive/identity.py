@@ -3,7 +3,8 @@ whether a fix on disk is live, and the MCP front can tell when to reload its wor
 
 Python is hashed at start (what the process loaded; a module imported later loads what is on disk then) and
 compared with the disk on request. The Lua library is read from disk on every call, so its hash is what the
-next call sends and it is never stale. A project's Python (`DIR/*.py`) counts with the package's.
+next call sends and it is never stale. A project's Python (`DIR/*.py`) counts with the package's, and so does
+its host config (the nearest `reagentlive.json` at or above it), which the worker reads only at start.
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from ._resources import lua_root
 PACKAGE = Path(__file__).resolve().parent
 # What the MCP front itself runs; a change to these needs the client to restart the server.
 FRONT_FILES = ('mcp/front.py', 'runtime.py', 'identity.py')
+CONFIG = 'reagentlive.json'   # the host config (names.find_config finds it the same way)
 
 
 def version() -> str:
@@ -32,6 +34,23 @@ def python_files(project: str | None = None) -> list[Path]:
     if project and os.path.isdir(project):
         files += sorted(Path(project).resolve().glob('*.py'))
     return files
+
+
+def host_config(project: str | None) -> Path | None:
+    """The project's host config: `reagentlive.json` in its folder or the nearest folder above it."""
+    if not project:
+        return None
+    folder = Path(project).resolve()
+    for place in (folder, *folder.parents):
+        if (place / CONFIG).is_file():
+            return place / CONFIG
+    return None
+
+
+def code_files(project: str | None = None) -> list[Path]:
+    """What a worker loads at start and needs a reload to take up: `python_files`, then the host config."""
+    config = host_config(project)
+    return python_files(project) + ([config] if config else [])
 
 
 def lua_files() -> list[Path]:
@@ -83,10 +102,10 @@ class Loaded:
 
     def __init__(self, project: str | None = None):
         self.project = project
-        self.python = snapshot(python_files(project))
+        self.python = snapshot(code_files(project))
 
     def report(self) -> dict:
-        now = snapshot(python_files(self.project))
+        now = snapshot(code_files(self.project))
         stale = changed(self.python, now)
         out = {'version': version(), 'python': digest(self.python), 'lua': digest(snapshot(lua_files())),
                'stale': bool(stale)}
@@ -95,5 +114,5 @@ class Loaded:
         return out
 
 
-__all__ = ['FRONT_FILES', 'Loaded', 'changed', 'digest', 'lua_files', 'python_files', 'snapshot', 'stamp',
-           'version']
+__all__ = ['CONFIG', 'FRONT_FILES', 'Loaded', 'changed', 'code_files', 'digest', 'host_config', 'lua_files',
+           'python_files', 'snapshot', 'stamp', 'version']

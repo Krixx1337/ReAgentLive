@@ -1,5 +1,6 @@
 """The MCP server's front: owns the client's stdio session and forwards it, line by line, to a worker process
-(`python -m reagentlive mcp ... --worker`, the server proper), which it restarts when the Python changes.
+(`python -m reagentlive mcp ... --worker`, the server proper), which it restarts when the Python or the host
+config changes.
 
 Design and rejected alternatives: the private ADR "the MCP server reloads its Python". In short:
 
@@ -7,9 +8,9 @@ Design and rejected alternatives: the private ADR "the MCP server reloads its Py
   client's protocol era (a handshake client's `initialize` is replayed to a new worker; an envelope
   client's envelope rides on the front's own requests), track requests in flight, answer `reload` itself
   (and list it in `tools/list`), and note the session names `tools/call` uses;
-- a change on disk (`identity.python_files`, polled by stat key every `POLL` s, settled `SETTLE` s) reloads
-  the worker once no call is in flight and it runs no mod; `reload` reloads now; a worker that exits is
-  started again by the next message;
+- a change on disk (`identity.code_files`: the Python and the host config; polled by stat key every `POLL` s,
+  settled `SETTLE` s) reloads the worker once no call is in flight and it runs no mod; `reload` reloads now;
+  a worker that exits is started again by the next message;
 - a call sent to a worker that then stops fails (`agent`, "reloading ..."), never re-sent; a call that
   arrives while a worker starts waits for it;
 - the old worker gets end of file on stdin: it stops its mods (`on_stop`) and the code helper, then exits.
@@ -147,7 +148,7 @@ class Front:
 
     # The worker
     def _files(self) -> list:
-        return identity.python_files(self.project)
+        return identity.code_files(self.project)
 
     async def _spawn(self) -> Worker:
         files = self._files()
@@ -477,7 +478,7 @@ class Front:
                 self.mods_checked, self.mods_block = time.monotonic(), stamp
                 continue
             if self.worker is worker and not self.pending and not self.backlog:
-                await self.reload('the Python on disk changed')
+                await self.reload('the Python or host config on disk changed')
 
     # Running
     async def run(self, parent: runtime.ParentWatch | None = None):

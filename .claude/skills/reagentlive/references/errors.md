@@ -22,7 +22,8 @@
 ## The server's code
 
 `status` `code`: `version`, `python` and `lua` hashes, and `stale` when
-the Python on disk differs from what runs (`stale_files`). `reload: auto`
+the Python or the host config (`reagentlive.json`) on disk differs from
+what runs (`stale_files`). `reload: auto`
 reloads by itself once no call runs; running tick mods hold it off
 (`note`): `mod_stop` them or call `reload`, which stops them (`on_stop`
 runs) and ends named sessions. `reload: off` (`--no-reload`): the user
