@@ -30,7 +30,9 @@
   subagents use distinct session names.
 - A cut result (a digest, `truncated`) is whole in `last`: refine it with
   another chunk in the same session (`return #last`, a filter, a sort)
-  instead of paging it into context. `describe` with `session` lists its
+  instead of paging it into context. `last` is the session's latest call,
+  whatever the tool: a parallel call in that session replaces it, so a
+  refinement reads nil. Refine in order, or keep the value in a global. `describe` with `session` lists its
   globals and leaves `last` alone.
 - `close` ends a session; a takeover or a dropped connection ends them all
   (the next call's notice says so).
