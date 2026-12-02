@@ -77,12 +77,14 @@ function U.name_index(text)
   local cursor = 0
   while cursor and not found do
     local idx, txt
-    idx, txt, cursor = ue.names(cursor, 4096)
+    -- 1024 a batch: a miss walks the whole pool, and a 4096 batch held a tick for most of its budget.
+    idx, txt, cursor = ue.names(cursor, 1024)
     for i = 1, #txt do
       if txt[i] == text then found = {index = idx[i], number = 0} break end
       if base and txt[i] == base and #n < 10 and (#n == 1 or ssub(n, 1, 1) ~= '0') then
         found = found or {index = idx[i], number = tonumber(n) + 1}
       end
+      if (i & 255) == 0 then P.breathe() end
     end
     P.breathe()
   end
