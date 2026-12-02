@@ -27,10 +27,10 @@ missing in **one message**:
    (`.cursor/mcp.json`), `codex`, `antigravity`, or `manual`.
 5. **Optional:** do they have a DLL loader, and do they use IDA Pro 9?
 
-## 2a. Install from a checkout (preview)
+## 2a. Install from a checkout
 
-Until release bundles are published, use a clone of this repository and its
-prebuilt `bin/`. One clone serves every workspace:
+A clone of this repository with its prebuilt `bin/`; one clone serves
+every workspace. For a downloaded release, use 2b instead.
 
 ```powershell
 git clone --branch main --single-branch https://github.com/Krixx1337/ReAgentLive.git C:\reagentlive

@@ -5,7 +5,7 @@ keeping its notes, Lua, `verbs.py` and other MCP entries. Run every step
 yourself; ask the user only where a step says to. Never mix a new DLL with
 an old Python package or helper.
 
-## Checkout (preview)
+## Checkout
 
 See what is coming without changing anything:
 
@@ -26,7 +26,7 @@ C:\reversing\my-target\.reagentlive\venv\Scripts\python.exe -m pip install --upg
 ```
 
 Verify `bin/` against `SHA256SUMS.txt` as in
-[setup](setup.md#2a-install-from-a-checkout-preview). To roll back, check
+[setup](setup.md#2a-install-from-a-checkout). To roll back, check
 out the noted commit and reinstall.
 
 ## Release bundle
