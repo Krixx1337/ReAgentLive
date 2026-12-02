@@ -28,7 +28,19 @@
   no-access region (packed or protected code): it stays unreadable until
   the game itself runs code there, and `live` fails the same way until
   then. Read around it: callers and callees on readable pages, a script
-  function's bytecode (`script`), the data it uses.
+  function's bytecode (`script`), the data it uses. Such snapshot holes
+  fill in by themselves once the target can read them (a notice says
+  `filled in`); every address form (a number, `"0x..."`, `{module, rva}`,
+  `{base, offset}`) works in `addr` and `live` alike.
+- **An `xrefs` with no rows is not proof of none.** Its `holes` (also on
+  `touches`, `disp_scan`, `vcalls` and the signature tools) says how much
+  of what it scanned was unreadable and where: callers there are not seen
+  until they fill in. Calls through a jump stub (`jmp [rip+x]`, or
+  `mov reg, [rip+g]` then `jmp reg` / `jmp [reg+d]`) come back with `via`
+  the stub; `thunks` counts the stubs seen, those reaching the target and
+  those it could not resolve. A stub of another shape, a target computed
+  at run time, or a call through a register: `disasm` the suspect stub,
+  then a static tool (`rl.fetch` and decompile).
 - A `snapshot: deadline` error happens before the code helper runs. Retry
   once at the same limits; a warm success does not erase the cold failure.
   Inspect the tool's error before treating an acceptance summary's zero

@@ -49,13 +49,23 @@ from ..budget import DEFAULT_MAX_CHARS, DEFAULT_OPTIONS, Options, display, rende
 from ..budget.render import dumps
 from ..client.client import Client, Outcome, failed
 from ..client.connection import CallFailed
-from ..client.snapshot import CopyFailed, SnapshotCache, copy_range
+from ..client.snapshot import REFRESH_CAP, CopyFailed, SnapshotCache, copy_range, refresh
 from .. import ida_store
 from ..log import CallLog
 from .helper import Helper
 
 PAGE = 0x1000
 LIVE_CAP = 64 << 20       # live bytes one call sends at most; past it the rest reads from the snapshot
+REFRESH_EVERY = 5.0       # seconds between two checks of one snapshot's holes in a process
+THUNK_READS = 4096        # stub pointers one xrefs reads live at most (the helper caps its reads list the same)
+READ_SPANS = """local spans = ...
+local out = {}
+for i = 1, #spans, 2 do
+  local a, n = spans[i], spans[i + 1]
+  out[#out + 1] = mem.readable(a, n) and rl.bin(mem.read(a, n)) or false
+  if rl.budget_us() < 1000 then rl.yield() end
+end
+return out"""
 MODULES_CHUNK = 'return mem.modules()'
 MODULES_LISTED = 40       # loaded module names an unknown-module error lists
 SECTIONS_CHUNK = 'local m = ...\nreturn mem.sections(m)'
@@ -112,16 +122,49 @@ class Answer:
 
 
 def _number(value) -> int | None:
+    """The one number reader of every address, size and count, as the helper's: an integer, a float that is a
+    whole number (some JSON writers send integers so), or decimal or "0x..." text (spaces around it ignored)."""
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
         return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
     if isinstance(value, str):
+        text = value.strip()
         try:
-            return int(value, 0)
+            return int(text, 16) if text[:2].lower() == '0x' else int(text, 10)
         except ValueError:
             return None
     return None
+
+
+def address_of(value, modules: list[dict], key: str = 'addr') -> int:
+    """An address argument in any of its forms, as the helper reads them: a number, "0x..." text, {module, rva}
+    or {base, offset} (module "base" is the main one). Raises CallFailed('validation') saying what it got."""
+    shown = json.dumps(value, default=str)[:60]
+    if isinstance(value, dict):
+        if 'module' in value:
+            module = _loaded(value['module'], modules) if isinstance(value['module'], str) else None
+            rva = _number(value.get('rva'))
+            if module is None or rva is None or rva < 0:
+                raise CallFailed('validation', f'{key}: {{module, rva}} takes a module name and a number or "0x..." '
+                                               f'rva; got {shown}')
+            if rva >= module['size']:
+                raise CallFailed('validation', f'{key}: rva {rva:#x} is past the image of {module["name"]} '
+                                               f'({module["size"]:#x} bytes)')
+            return module['base'] + rva
+        if 'base' in value:
+            base = address_of(value['base'], modules, f'{key}.base')
+            offset = _number(value.get('offset', 0))
+            if offset is None:
+                raise CallFailed('validation', f'{key}.offset: a number or "0x..." text; got {shown}')
+            return base + offset
+    at = _number(value)
+    if at is None or at < 0:
+        raise CallFailed('validation', f'{key}: an address is a number, "0x..." text, {{module, rva}} or '
+                                       f'{{base, offset}}; got {shown}')
+    return at
 
 
 def _named(name: str, modules: list[dict]) -> dict | None:
@@ -155,18 +198,13 @@ def touched(verb: str, args: dict, modules: list[dict]) -> list[dict]:
             out.append(module)
 
     def address(value):
-        if isinstance(value, dict):
-            if isinstance(value.get('module'), str):
-                add(_loaded(value['module'], modules))
-                return
-            if 'base' in value:
-                base = _number(value.get('base'))
-                if base is not None:
-                    add(_holding(base + (_number(value.get('offset')) or 0), modules))
+        if isinstance(value, dict) and isinstance(value.get('module'), str):
+            add(_loaded(value['module'], modules))   # an unknown name raises with the loaded ones
             return
-        at = _number(value)
-        if at is not None:
-            add(_holding(at, modules))
+        try:
+            add(_holding(address_of(value, modules), modules))
+        except CallFailed:
+            pass   # the helper refuses it, saying why
     for key in ('addr', 'expect', 'vtable'):
         address(args.get(key))
     view = args.get('view')
@@ -250,19 +288,22 @@ def pages(ranges) -> list[tuple[int, int]]:
     return [(start, end) for start, end in out]
 
 
-def parse_live(live) -> list[tuple[int, int]]:
-    """The `live` argument: [[address, length], ...] or [{address, length}, ...], addresses as numbers or hex."""
+def parse_live(live, modules: list[dict] | None = None) -> list[tuple[int, int]]:
+    """The `live` argument: [[address, length], ...] or [{address, length}, ...]; each address in any form
+    `address_of` takes ({module, rva} needs `modules`), each length a number or "0x..." text."""
     out = []
+    if live is not None and not isinstance(live, (list, tuple)):
+        raise CallFailed('validation', f'live: a list of [address, length] ranges; got {json.dumps(live, default=str)[:60]}')
     for item in live or []:
-        if isinstance(item, dict):
+        if isinstance(item, dict) and 'address' in item:
             address, length = item.get('address'), item.get('length')
         elif isinstance(item, (list, tuple)) and len(item) == 2:
             address, length = item
         else:
-            raise CallFailed('runtime', f'live: each range is [address, length] or {{address, length}}, not {item!r}')
-        address, length = _number(address), _number(length)
-        if address is None or length is None or length <= 0 or address <= 0:
-            raise CallFailed('runtime', f'live: {item!r} is not an address and a length above 0')
+            raise CallFailed('validation', f'live: each range is [address, length] or {{address, length}}, not {item!r}')
+        address, length = address_of(address, modules or [], 'live address'), _number(length)
+        if length is None or length <= 0 or address <= 0:
+            raise CallFailed('validation', f'live: {item!r} is not an address and a length above 0')
         out.append((address, length))
     return out
 
@@ -301,7 +342,7 @@ def explain_stop(value: dict, snapshots: list, live, notices: list[str], modules
     if address is None:
         return
     page = address & ~(PAGE - 1)
-    in_live = any(start <= address < start + length for start, length in parse_live(live))
+    in_live = any(start <= address < start + length for start, length in parse_live(live, modules))
     in_module = any(m['base'] <= address < m['base'] + m['size'] for m in modules or []) if modules is not None \
         else any(snap.base <= address < snap.base + snap.size for snap in snapshots)
     if not in_module and (stop == 'undecodable' or not value.get('rows')):
@@ -321,11 +362,11 @@ def explain_stop(value: dict, snapshots: list, live, notices: list[str], modules
                        f'still keeps it unreadable (a no-access region stays so until the game itself runs code '
                        f'there; lua_read mem.region({page:#x}) shows its protection); {around}')
     elif in_hole:
-        notices.append(f'disasm stopped at {address:#x}: the page was unreadable when the snapshot was copied. '
-                       f'A no-access region (protected or packed code) stays unreadable until the game itself '
-                       f'runs code there, and a live read fails the same way until then: lua_read '
-                       f'mem.region({page:#x}) shows its protection now, and once it is readable live '
-                       f'[["{page:#x}", {PAGE:#x}]] reads it. Meanwhile {around}')
+        notices.append(f'disasm stopped at {address:#x}: the page was no-access when the snapshot was copied and '
+                       f'still was at the check this call made (each code call fills in the holes the target has made '
+                       f'readable since). A no-access region (protected or packed code) stays so until the game '
+                       f'itself runs code there; lua_read mem.region({page:#x}) shows its protection. Meanwhile '
+                       f'{around}')
 
 
 def explain_walk(value: dict, args: dict, notices: list[str]):
@@ -383,6 +424,43 @@ def lift_note(verb: str, value, notices: list[str]):
     nothing, how vcalls ranks) as the first notice, so it reads before the rows."""
     if isinstance(value, dict) and isinstance(value.get('note'), str):
         notices.insert(0, f'{verb.replace("-", "_")}: {value.pop("note")}')
+
+
+def explain_holes(verb: str, value, notices: list[str]):
+    """A scan whose range held snapshot holes (`holes`: pages no-access when the snapshot was copied and at this
+    call's check): what it could not see, so no rows is never read as none."""
+    holes = value.get('holes') if isinstance(value, dict) else None
+    if not isinstance(holes, dict) or not holes.get('bytes'):
+        return
+    first = holes.get('first') or [{}]
+    notices.append(f'{verb.replace("-", "_")}: {holes["bytes"] / (1 << 20):.2f} MiB of what it scanned '
+                   f'({holes.get("ranges")} ranges, the first at {first[0].get("address")}) were no-access pages '
+                   f'when the snapshot was copied and still were at the check this call made, so hits there are missing: '
+                   f'no rows is not proof of none. Holes fill in by themselves once the game has run code there '
+                   f'(a later call checks again); meanwhile follow callers you can see, or read the code around it '
+                   f'in IDA (rl.fetch)')
+
+
+def explain_thunks(value, notices: list[str]):
+    """xrefs' calls through jump stubs: how many rows came through one, and the stubs whose target stayed
+    unknown (the static tool's job)."""
+    thunks = value.get('thunks') if isinstance(value, dict) else None
+    if not isinstance(thunks, dict):
+        return
+    via = sum(1 for row in value.get('rows') or [] if isinstance(row, dict) and 'via' in row)
+    reaching = thunks.get('reaching') or []
+    if reaching:
+        notices.append(f'xrefs: {len(reaching)} jump stubs lead to it ({", ".join(str(t.get("address")) for t in reaching[:4])}'
+                       f'{", ..." if len(reaching) > 4 else ""}); {via} rows are calls or jumps through one (`via`: '
+                       f'the stub). A stub reads its target from a pointer (thunks.reaching: shape, slot, read live '
+                       f'or from the snapshot): a pointer the game changes later moves it')
+    # The pointers the helper asked for are the client's business (one live round, _thunk_reads): not shown.
+    thunks.pop('reads', None)
+    if thunks.get('unresolved'):
+        notices.append(f'xrefs: {thunks["unresolved"]} of the {thunks.get("stubs")} jump stubs have a '
+                       f'target that could not be read (a pointer unreadable even live, or past the {THUNK_READS} '
+                       f'pointers a call reads live), so calls through them are not counted; a stub you meet in '
+                       f'code: read it in IDA (rl.fetch the caller)')
 
 
 def labelled(value, known: dict[int, str], depth: int = 0):
@@ -455,6 +533,7 @@ class CodeTools:
         self.checked: dict[tuple, dict[int, tuple[str, str]]] = {}   # (file, version, build) -> {rva: (name, kind)}
         self.last_snapshots: list = []   # the snapshots the last request read
         self.ported: set[tuple[str, str]] = set()   # (labels file, build key) this process looked at for a port
+        self.refreshed: dict[str, float] = {}   # snapshot path -> when this process last checked its holes
 
     async def _value(self, chunk: str, args=None):
         outcome = await self.client.run(chunk=chunk, args=args or [], timeout=30)
@@ -463,9 +542,38 @@ class CodeTools:
             raise CallFailed(error.get('kind', 'agent'), error.get('message', ''))
         return outcome.envelope.get('value')
 
+    async def _refresh(self, snapshots, notices: list[str]) -> list[dict]:
+        """Fills the holes of the snapshots a call reads that the target has made readable since (client/snapshot.py
+        `refresh`), at most once every REFRESH_EVERY seconds per snapshot in this process. Returns the filled
+        bytes it could not write into a snapshot file, as this call's live pieces."""
+        out = []
+        for snap in snapshots:
+            now = time.monotonic()
+            if not snap.unreadable or now - self.refreshed.get(snap.path, -REFRESH_EVERY) < REFRESH_EVERY:
+                continue
+            self.refreshed[snap.path] = now
+            try:
+                done = await refresh(self.client, snap)
+            except CopyFailed as error:
+                notices.append(f'snapshot of {snap.module}: its holes were not checked ({error.message})')
+                continue
+            if not done.filled:
+                continue
+            text = (f'snapshot of {snap.module}: {done.filled >> 10} KiB of pages that were no-access when it was '
+                    f'copied are readable now and were filled in; {done.left / (1 << 20):.1f} MiB stay unreadable')
+            if done.capped:
+                text += f' (filled at most {REFRESH_CAP >> 20} MiB a call: the next call goes on)'
+            if done.live:
+                text += f'; not written into the snapshot file ({done.why}), so read live for this call only'
+                out += done.live
+            notices.append(text)
+        return out
+
     async def _live(self, verb: str, args: dict, modules: list[dict], wanted: list[dict], live,
-                    notices: list[str]) -> tuple[list[dict], list[tuple[int, int]]]:
-        ranges = parse_live(live)
+                    notices: list[str], pieces: list[dict] = ()) -> tuple[list[dict], list[tuple[int, int]]]:
+        """The call's live ranges as whole pages read now, and `pieces` ({address, bytes}: already read) where
+        no page covers them."""
+        ranges = parse_live(live, modules)
         if verb in ('disasm', 'sig-bytes'):
             at = _number(args.get('addr'))
             if at is not None and at > 0 and _holding(at, modules) is None and not any(
@@ -491,10 +599,16 @@ class CodeTools:
                     out.append({'address': at, 'bytes': data[at - start:hole - start]})
                 at = max(at, hole + length)
             sent += end - start
+        covered = [(piece['address'], piece['address'] + len(piece['bytes'])) for piece in out]
+        for piece in pieces:
+            start, end = piece['address'], piece['address'] + len(piece['bytes'])
+            if not any(lo < end and start < hi for lo, hi in covered):
+                out.append(piece)
+                covered.append((start, end))
         return out, ranges
 
     async def _request(self, verb: str, args: dict, live, notices: list[str], timeout: float | None,
-                       again: bool = True) -> dict:
+                       again: bool = True, pieces: list[dict] = ()) -> dict:
         modules = await self._value(MODULES_CHUNK)
         modules = [{'name': m['name'], 'base': m['base'], 'size': m['size']} for m in modules]
         wanted = touched(verb, args, modules)
@@ -512,7 +626,8 @@ class CodeTools:
             if snap is not None:
                 entry.update(image=snap.path, key=snap.key)
             entries.append(entry)
-        ranges, live_used = await self._live(verb, args, modules, wanted, live, notices)
+        pieces = list(pieces) + await self._refresh(list(snapshots.values()), notices)
+        ranges, live_used = await self._live(verb, args, modules, wanted, live, notices, pieces)
         answer = await self.helper.call(verb, args, entries, ranges, timeout=timeout)
         error = answer.get('error') or {}
         if not answer.get('ok') and error.get('kind') == 'unavailable' and error.get('reason') == 'snapshot' \
@@ -520,11 +635,33 @@ class CodeTools:
             for snap in snapshots.values():
                 self.cache.discard(snap)
             notices.append(f'the helper refused a snapshot ({error.get("message", "")}); copied again')
-            return await self._request(verb, args, live, notices, timeout, False)
+            return await self._request(verb, args, live, notices, timeout, False, pieces)
         if verb == 'disasm' and answer.get('ok') and isinstance(answer.get('value'), dict):
             explain_stop(answer['value'], list(snapshots.values()), live_used, notices, modules, args.get('addr'))
         self.last_snapshots = list(snapshots.values())
         return answer
+
+    async def _thunk_reads(self, args: dict, live, notices: list[str], timeout: float | None, answer: dict) -> dict:
+        """xrefs once more with the stub pointers its first answer could not read (`thunks.reads`) read live now:
+        one round, at most THUNK_READS pointers. The first answer stands when none reads."""
+        thunks = (answer.get('value') or {}).get('thunks') if isinstance(answer.get('value'), dict) else None
+        reads = [a for a in map(_number, (thunks or {}).get('reads') or []) if a is not None][:THUNK_READS]
+        if not reads:
+            return answer
+        spans: list[list[int]] = []
+        for address in sorted(set(reads)):
+            if spans and address <= spans[-1][1]:
+                spans[-1][1] = max(spans[-1][1], address + 8)
+            else:
+                spans.append([address, address + 8])
+        flat = [n for start, end in spans for n in (start, end - start)]
+        got = await self._value(READ_SPANS, [flat])
+        pieces = [{'address': start, 'bytes': data} for (start, _), data in zip(spans, got or [])
+                  if isinstance(data, (bytes, bytearray)) and data]
+        if not pieces:
+            return answer
+        again = await self._request('xrefs', args, live, notices, timeout, pieces=pieces)
+        return again if again.get('ok') else answer
 
     async def _known(self, value, snapshots: list, notices: list[str]) -> dict[int, str]:
         """The label names of the addresses value shows: this build's signed rows labels-check finds in place."""
@@ -668,8 +805,15 @@ class CodeTools:
                 raise CallFailed('runtime', f'no code verb {verb!r}: {", ".join(VERBS)}')
             args = dict(args or {})
             page = _view(args.pop('view', None), verb) if verb in PAGED else None
-            answer = await self._request(verb, _absolute(args), live, notices,
-                                         TIMEOUTS[verb] if timeout is None else timeout)
+            asked = _absolute(args)
+            answer = await self._request(verb, asked, live, notices, TIMEOUTS[verb] if timeout is None else timeout)
+            if verb == 'xrefs' and answer.get('ok'):
+                answer = await self._thunk_reads(asked, live, notices, TIMEOUTS[verb] if timeout is None else timeout,
+                                                 answer)
+            if answer.get('ok'):
+                explain_holes(verb, answer.get('value'), notices)
+                if verb == 'xrefs':
+                    explain_thunks(answer.get('value'), notices)
             if page is not None and answer.get('ok'):
                 answer['value'] = _page(answer.get('value'), *page)
                 explain_near(answer['value'], notices)
@@ -710,5 +854,5 @@ class CodeTools:
         await self.helper.close()
 
 
-__all__ = ['Answer', 'CodeTools', 'LIVE_CAP', 'TIMEOUTS', 'VERBS', 'explain_near', 'explain_stop', 'lift_note', 'outside_note',
-           'pages', 'parse_live', 'touched']
+__all__ = ['Answer', 'CodeTools', 'LIVE_CAP', 'TIMEOUTS', 'VERBS', 'address_of', 'explain_holes', 'explain_near',
+           'explain_stop', 'explain_thunks', 'lift_note', 'outside_note', 'pages', 'parse_live', 'touched']

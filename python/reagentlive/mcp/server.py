@@ -91,21 +91,27 @@ NATIVE_MEMBER_TEXT = ("Names state reflection does not list (inside padding) for
                       'show it as {native: true, ...} on that class; a later line for the same owner and offset '
                       'replaces it; stale: labelled under another build. Writes only the local file, never the target.')
 
-CODE_NOTE = (' Runs in the code helper on a snapshot of the module (copied once per build, then reused) and live '
+CODE_NOTE = (' Runs in the code helper on a snapshot of the module (copied once per build, then reused; pages '
+             'no-access when it was copied fill in by themselves once the target makes them readable) and live '
              'ranges: live [[address, length], ...] reads those bytes from the target instead (code changed at run '
-             'time). Addresses: a number, "0x..." text, {module, rva} or {base, offset}.')
+             'time). A scan whose range still held such holes says so (holes, a notice): no rows there is not '
+             'proof of none. Every address (live too): a number, "0x..." text, {module, rva} or {base, offset}; '
+             'sizes and counts a number or "0x..." text.')
 CODE_TEXT = {
     'disasm': 'Instructions at addr (count, default 24), or the whole function (whole: from the exception-table entry '
               'holding addr, bounds "pdata"; without one a walk from the function start found walking back, bounds '
               '"walk", start_sure prologue, boundary or guess; a call target, an aligned prologue at addr, or start '
-              'true (addr is a start you know: a vtable entry) is kept, start_sure called or given); save {file, '
+              'true (addr is a start you know: a vtable entry; it implies whole) is kept, start_sure called or '
+              'given); save {file, '
               'callees 0..3 (0: the function alone), labels} writes the whole function (save implies whole, takes '
               'no count) and its read-only data for a static tool; jumps steps through up to 3 direct jumps; view '
               '{cursor} continues at next_cursor (also where max_chars cut the listing). Keep count small; whole '
               'from an address no exception-table entry holds walks (a notice says so).',
     'xrefs': 'What points at addr: rel32 fields and stored pointers in a module (the one holding addr, or module), '
              'each with its function; loose adds unverified hits; kinds counts every hit. view {limit (64; 0 all), '
-             'cursor} pages the rows (next_cursor, total_rows). The module\'s writable sections are read live.',
+             'cursor} pages the rows (next_cursor, total_rows). The module\'s writable sections are read live. Calls '
+             'through jump stubs (jmp [rip+x]; mov reg, [rip+g] then jmp [reg+d] or jmp reg) whose pointers lead to '
+             'addr are rows too, via the stub (thunks: stubs, reaching, unresolved; thunks false skips them).',
     'touches': 'Functions within range (512 KiB) of addr whose [reg + disp] operands use offsets (up to 8): access '
                'write, read or any; bases limits the base registers. Most offsets first.',
     'disp_scan': 'Instructions in the main module with a [reg + disp] operand at offsets (up to 8), paged: access '
@@ -267,7 +273,7 @@ def code_schemas() -> dict:
     shapes = {
         'disasm': ({'addr': address, 'count': number, 'whole': flag, 'start': flag, 'save': obj, 'jumps': flag,
                     'meta': flag, 'view': obj}, ['addr']),
-        'xrefs': ({'addr': address, 'module': text, 'loose': flag, 'view': obj}, ['addr']),
+        'xrefs': ({'addr': address, 'module': text, 'loose': flag, 'thunks': flag, 'view': obj}, ['addr']),
         'touches': ({'addr': address, 'offsets': numbers, 'range': number, 'access': text, 'bases': texts},
                     ['addr', 'offsets']),
         'disp_scan': ({'offsets': numbers, 'access': text, 'width': number, 'imm': number, 'bases': texts,

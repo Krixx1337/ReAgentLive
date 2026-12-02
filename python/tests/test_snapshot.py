@@ -8,8 +8,9 @@ import msgpack
 import pytest
 
 from reagentlive.client import Client
-from reagentlive.client.snapshot import (CAPTURE_FORMAT, COPY_IMAGE, COPY_RANGE, IMAGE_KEY, CopyFailed, SnapshotCache, copy_image,
-                                         copy_range, copy_ranges, evict, read_capture, snapshot_name)
+from reagentlive.client.snapshot import (CAPTURE_FORMAT, COPY_IMAGE, COPY_RANGE, IMAGE_KEY, READABLE_RUNS, CopyFailed,
+                                         SnapshotCache, copy_image, copy_range, copy_ranges, evict, read_capture,
+                                         refresh, snapshot_name)
 
 BASE, SIZE, STAMP = 0x7FF6_0000_0000, 3 * (1 << 20) + 12345, 0x5F00_0001
 IMAGE = bytes((i * 7) & 0xFF for i in range(SIZE))
@@ -252,3 +253,86 @@ def test_copy_ranges_leaves_out_what_the_target_cannot_read(fake, tmp_path):
     assert summary['ranges'] == 1 and summary['empty'] == 1
     capture = read_capture(summary['path'])
     assert [(r['a'], r['what']) for r in capture['ranges']] == [(0x7f0000001000, 'object')]
+
+
+def serve_refresh(fake, readable, unreadable_now=()):
+    """The target's region walk (`readable`: (address, size) runs) and its range copies, the image's bytes
+    with `unreadable_now` ranges failing."""
+    copies = []
+
+    async def runs(request, conn):
+        start, end = request.args
+        return [n for a, size in readable if a < end and start < a + size for n in (a, size)]
+
+    async def copy_one(request, conn):
+        a, n = request.args
+        copies.append((a, n))
+        lost = [x for lo, size in unreadable_now if lo < a + n and a < lo + size for x in (max(a, lo), min(a + n, lo + size) - max(a, lo))]
+        return {'a': a, 'n': n, 'bytes': IMAGE[a - BASE:a - BASE + n], 'unreadable': lost}
+    fake.on(READABLE_RUNS, runs)
+    fake.on(COPY_RANGE, copy_one)
+    return copies
+
+
+def test_refresh_fills_the_holes_the_target_reads_now_in_place_and_shrinks_the_sidecar(fake, tmp_path):
+    serve_image(fake)
+    snap = copy(fake, tmp_path)
+    start, length = HOLE
+    # Its first page is readable now (and a run outside the hole, which is no business of the refresh).
+    copies = serve_refresh(fake, [(BASE, 0x1000), (BASE + start, 0x1000)])
+
+    async def go():
+        async with Client(fake.prefix, fake.pid, stall=5) as client:
+            return await refresh(client, snap)
+    done = asyncio.run(go())
+    assert (done.filled, done.left, done.live) == (0x1000, 0x1000, [])
+    assert copies == [(BASE + start, 0x1000)]
+    with open(snap.path, 'rb') as handle:
+        handle.seek(start)
+        assert handle.read(0x2000) == IMAGE[start:start + 0x1000] + bytes(0x1000)
+    meta = json.loads(open(snap.meta_path, encoding='utf-8').read())
+    assert meta['unreadable'] == [[start + 0x1000, 0x1000]] and 'filled' in meta
+    assert snap.unreadable == [(start + 0x1000, 0x1000)]
+    # Reused by another client: the sidecar says the smaller hole.
+    assert copy(fake, tmp_path).unreadable == [(start + 0x1000, 0x1000)]
+
+
+def test_refresh_keeps_a_page_the_copy_could_not_read_and_does_nothing_without_holes(fake, tmp_path):
+    serve_image(fake)
+    snap = copy(fake, tmp_path)
+    start, length = HOLE
+    serve_refresh(fake, [(BASE + start, length)], unreadable_now=[(BASE + start, 0x1000)])
+
+    async def go():
+        async with Client(fake.prefix, fake.pid, stall=5) as client:
+            first = await refresh(client, snap)
+            second = await refresh(client, snap)
+            return first, second
+    first, second = asyncio.run(go())
+    assert (first.filled, first.left) == (0x1000, 0x1000)
+    assert snap.unreadable == [(start, 0x1000)]
+    assert second.filled == 0 and second.left == 0x1000
+
+
+def test_refresh_hands_the_bytes_over_live_when_the_file_cannot_be_written(fake, tmp_path, monkeypatch):
+    serve_image(fake)
+    snap = copy(fake, tmp_path)
+    start, length = HOLE
+    serve_refresh(fake, [(BASE + start, length)])
+    real_open = open
+
+    def held(path, mode='r', *args, **kwargs):
+        if path == snap.path and 'r+' in mode:
+            raise PermissionError(13, 'held without sharing write')
+        return real_open(path, mode, *args, **kwargs)
+    monkeypatch.setattr('builtins.open', held)
+
+    async def go():
+        async with Client(fake.prefix, fake.pid, stall=5) as client:
+            return await refresh(client, snap)
+    done = asyncio.run(go())
+    monkeypatch.undo()
+    assert done.filled == length and 'held without sharing write' in done.why
+    assert [(piece['address'], len(piece['bytes'])) for piece in done.live] == [(BASE + start, length)]
+    assert snap.unreadable == [HOLE]
+    assert json.loads(open(snap.meta_path, encoding='utf-8').read())['unreadable'] == [list(HOLE)]

@@ -28,6 +28,18 @@ game process: one file pair per build key, `<module>-<timestamp>-<size>-<base>`.
 `copy_range` copies one range (`mem.copy`) the same way, for the live bytes a
 code verb sends; `copy_ranges` copies several into one capture file: what a
 chunk names (the pages a module reads, say), saved for tests.
+
+**Holes fill in place.** A target may keep code pages no-access until it runs
+them, so a snapshot holds holes that become readable later. `refresh` asks
+which hole pages are readable now (`mem.regions`, off the tick), copies them
+(`mem.copy`, off the tick, at most `REFRESH_CAP` a call) and writes them into
+the image file at their offsets, then replaces the sidecar with the holes
+left, under the snapshot's file lock (`<stem>.lock`). Readable bytes are never
+rewritten, and a reader holding the old sidecar never reads a hole's bytes as
+data, so this is safe beside the helper and other clients; the helper reopens
+a snapshot whose sidecar changed. A file another process holds without sharing
+write (an older helper) cannot be written: the filled bytes then go to that
+one call as live ranges.
 """
 from __future__ import annotations
 
@@ -54,6 +66,18 @@ PART_AGE = 3600.0         # a temporary older than this is a crashed copy's
 CAPTURE_FORMAT = 'reagentlive-capture-1'
 SIDECAR_FORMAT = 'flat, file offset = RVA; unreadable (rva, length) pairs read as zero'
 
+REFRESH_CAP = 64 << 20    # hole bytes one refresh copies at most; the rest waits for the next
+LOCK_SECONDS = 10.0       # a snapshot's file lock, at most (then the filled bytes go live for one call)
+READABLE_RUNS = '''local from, to = ...
+local out, at = {}, from
+while at do
+  local regions, next = mem.regions{at, to, 4096}
+  for _, r in ipairs(regions) do
+    if r.readable then out[#out + 1] = r.base; out[#out + 1] = r.size end
+  end
+  at = next
+end
+return out'''
 COPY_IMAGE = 'local module, offset, n = ...\nreturn mem.copy_image{module, offset, n}'
 COPY_RANGE = 'local a, n = ...\nreturn mem.copy{a, n}'
 # A module's build key from its headers, on one tick (a posted copy takes two): all a reuse needs.
@@ -282,6 +306,108 @@ async def _await_commit(image_path: str, meta_path: str, base: int, size: int, t
         await asyncio.sleep(0.05)
 
 
+def _merged(ranges) -> list[tuple[int, int]]:
+    """(start, end) ranges sorted and merged where they touch."""
+    out: list[list[int]] = []
+    for start, end in sorted(ranges):
+        if end <= start:
+            continue
+        if out and start <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], end)
+        else:
+            out.append([start, end])
+    return [(start, end) for start, end in out]
+
+
+def _minus(ranges, cuts) -> list[tuple[int, int]]:
+    """(start, end) ranges less the (start, end) cuts."""
+    cuts = _merged(cuts)
+    out = []
+    for start, end in _merged(ranges):
+        for cut_start, cut_end in cuts:
+            if cut_end <= start or cut_start >= end:
+                continue
+            if cut_start > start:
+                out.append((start, cut_start))
+            start = max(start, cut_end)
+            if start >= end:
+                break
+        if start < end:
+            out.append((start, end))
+    return out
+
+
+def _intersect(ranges, others) -> list[tuple[int, int]]:
+    others = _merged(others)
+    out = []
+    for start, end in _merged(ranges):
+        for other_start, other_end in others:
+            lo, hi = max(start, other_start), min(end, other_end)
+            if lo < hi:
+                out.append((lo, hi))
+    return out
+
+
+@dataclass
+class Refresh:
+    filled: int = 0                  # hole bytes readable now and filled in
+    left: int = 0                    # hole bytes still unreadable
+    capped: bool = False             # REFRESH_CAP left some readable holes for the next refresh
+    live: list[dict] = field(default_factory=list)   # [{address, bytes}] not written (file held): this call's live bytes
+    why: str = ''                    # why they were not written
+
+
+async def refresh(client, snapshot: Snapshot, *, cap: int = REFRESH_CAP, timeout: float = 60.0) -> Refresh:
+    """Fills the snapshot's holes the target can read now (the module docstring); updates `snapshot.unreadable`."""
+    base = snapshot.base
+    holes = _merged((base + rva, base + rva + length) for rva, length in snapshot.unreadable)
+    out = Refresh(left=sum(end - start for start, end in holes))
+    if not holes:
+        return out
+    flat = _value(await client.run(chunk=READABLE_RUNS, args=[holes[0][0], holes[-1][1]], timeout=timeout))
+    readable = [(flat[i], flat[i] + flat[i + 1]) for i in range(0, len(flat or []) - 1, 2)]
+    wanted = _intersect(holes, readable)
+    pieces: list[tuple[int, bytes]] = []
+    taken = 0
+    for start, end in wanted:
+        if taken >= cap:
+            out.capped = True
+            break
+        end = min(end, start + cap - taken)
+        data, unreadable = await copy_range(client, start, end - start, timeout=timeout)
+        taken += end - start
+        for lo, hi in _minus([(start, end)], [(a, a + n) for a, n in unreadable]):
+            pieces.append((lo, data[lo - start:hi - start]))
+    if not pieces:
+        return out
+    filled = [(address, address + len(data)) for address, data in pieces]
+    stem = snapshot.meta_path[:-len('.json')]
+    from ..ida_store import LockTimeout, lock_file   # a plain file lock; no import cycle at load
+    try:
+        with lock_file(stem + '.lock', LOCK_SECONDS):
+            meta = _read_meta(snapshot.meta_path)
+            if meta is None:
+                raise OSError(f'{snapshot.meta_path} is gone (evicted)')
+            with open(snapshot.path, 'r+b') as image:
+                for address, data in pieces:
+                    image.seek(address - base)
+                    image.write(data)
+                image.flush()
+                os.fsync(image.fileno())
+            now = _minus(((base + rva, base + rva + n) for rva, n in meta.get('unreadable', [])), filled)
+            meta['unreadable'] = [[start - base, end - start] for start, end in now]
+            meta['filled'] = dt.datetime.now().astimezone().isoformat(timespec='seconds')
+            _write_atomic(snapshot.meta_path, json.dumps(meta, indent=1).encode('utf-8'))
+    except (OSError, LockTimeout) as error:
+        out.live = [{'address': address, 'bytes': data} for address, data in pieces]
+        out.why = str(error)
+    if not out.live:
+        snapshot.unreadable = [(start - base, end - start) for start, end in now]
+    out.filled = sum(len(data) for _, data in pieces)
+    out.left = sum(end - start for start, end in _minus(holes, filled))
+    return out
+
+
 def discard(snapshot: Snapshot):
     """Removes a snapshot (sidecar first, so it is never served half): the helper refused it."""
     _unlink(snapshot.meta_path)
@@ -352,6 +478,7 @@ def evict(directory: str, module: str, *, keep: int = KEEP, fixtures: str | None
     for _, old in sorted(found, reverse=True)[keep:]:
         if _unlink(old + '.json'):
             _unlink(old + '.img')
+            _unlink(old + '.lock')
             removed.append(os.path.basename(old))
     return removed
 
@@ -438,6 +565,6 @@ def read_capture(path: str) -> dict:
     return capture
 
 
-__all__ = ['CAPTURE_FORMAT', 'COPY_IMAGE', 'COPY_RANGE', 'IMAGE_KEY', 'CopyFailed', 'IN_FLIGHT', 'KEEP', 'Snapshot', 'SnapshotCache',
-           'WINDOW', 'copy_image', 'copy_range', 'copy_ranges', 'default_directory', 'discard', 'evict',
-           'read_capture', 'snapshot_name']
+__all__ = ['CAPTURE_FORMAT', 'COPY_IMAGE', 'COPY_RANGE', 'IMAGE_KEY', 'READABLE_RUNS', 'REFRESH_CAP', 'CopyFailed',
+           'IN_FLIGHT', 'KEEP', 'Refresh', 'Snapshot', 'SnapshotCache', 'WINDOW', 'copy_image', 'copy_range',
+           'copy_ranges', 'default_directory', 'discard', 'evict', 'read_capture', 'refresh', 'snapshot_name']

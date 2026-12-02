@@ -3,7 +3,8 @@ from types import SimpleNamespace
 import pytest
 
 from reagentlive.client.connection import CallFailed
-from reagentlive.code.verbs import _page, _view, explain_near, explain_stop, explain_walk, lift_note, outside_note, touched
+from reagentlive.code.verbs import (_number, _page, _view, address_of, explain_holes, explain_near, explain_stop,
+                                    explain_thunks, explain_walk, lift_note, outside_note, parse_live, touched)
 
 MODULES = [{'name': 'Game.exe', 'base': 0x140000000, 'size': 0x1000000},
            {'name': 'kernel32.dll', 'base': 0x7ff800000000, 'size': 0x100000}]
@@ -65,8 +66,8 @@ def test_a_no_access_stop_says_the_page_stays_unreadable_and_what_to_read_instea
     explain_stop({'stop': NO_ACCESS, 'end': {'address': '0x140002010'}, 'rows': [{}]}, [SNAP], None, notices,
                  MODULES)
     assert len(notices) == 1
-    assert 'stays unreadable until the game itself runs code there' in notices[0]
-    assert 'live read fails the same way' in notices[0]
+    assert 'still was at the check this call made' in notices[0]
+    assert 'stays so until the game itself runs code there' in notices[0]
     assert 'callers or callees on readable pages' in notices[0] and 'script' in notices[0]
     # The live read of it failed too: said plainly, with the same way around.
     notices = []
@@ -117,3 +118,50 @@ def test_a_kept_start_says_why():
         notices = []
         explain_walk({'bounds': 'walk', 'address': '0x140001139', 'start_sure': sure}, {}, notices)
         assert why in notices[0] and 'never walked back' in notices[0]
+
+
+def test_every_address_form_reads_the_same_and_a_refusal_shows_what_it_got():
+    at = 0x140001230
+    for given in (at, '0x140001230', ' 0x140001230 ', '0X140001230', float(at), str(at),
+                  {'module': 'Game.exe', 'rva': '0x1230'}, {'module': 'base', 'rva': 0x1230},
+                  {'base': '0x140000000', 'offset': '0x1230'}, {'base': {'module': 'Game.exe', 'rva': 0}, 'offset': 0x1230}):
+        assert address_of(given, MODULES) == at, given
+    for bad in ('0x14zz', 1.5, True, None, {'module': 'Game.exe'}, {'rva': 3}):
+        with pytest.raises(CallFailed) as raised:
+            address_of(bad, MODULES)
+        assert 'got' in str(raised.value) or 'no loaded module' in str(raised.value)
+    with pytest.raises(CallFailed, match='past the image of Game.exe'):
+        address_of({'module': 'Game.exe', 'rva': 0x2000000}, MODULES)
+    assert _number('0x40000') == 0x40000 and _number(' 64 ') == 64 and _number(2.0) == 2 and _number('x') is None
+
+
+def test_live_ranges_take_every_address_form():
+    assert parse_live([[{'module': 'Game.exe', 'rva': '0x2000'}, '0x1000'], {'address': '0x140003000', 'length': 16},
+                       [{'base': 0x140000000, 'offset': 0x4000}, 8.0]], MODULES) == \
+        [(0x140002000, 0x1000), (0x140003000, 16), (0x140004000, 8)]
+    with pytest.raises(CallFailed, match='above 0'):
+        parse_live([['0x140002000', 0]], MODULES)
+    with pytest.raises(CallFailed, match='a list'):
+        parse_live('0x140002000', MODULES)
+
+
+def test_a_scan_over_snapshot_holes_says_so_and_points_on():
+    notices = []
+    explain_holes('xrefs', {'rows': [], 'holes': {'bytes': 3 << 20, 'ranges': 12,
+                                                    'first': [{'address': '0x140010000', 'length': 4096}]}}, notices)
+    assert len(notices) == 1 and '3.00 MiB' in notices[0] and '0x140010000' in notices[0]
+    assert 'no rows is not proof of none' in notices[0] and 'rl.fetch' in notices[0]
+    notices = []
+    explain_holes('xrefs', {'rows': []}, notices)
+    assert notices == []
+
+
+def test_calls_through_stubs_are_named_and_unknown_stubs_point_to_ida():
+    notices = []
+    value = {'rows': [{'kind': 'call', 'via': '0x140000010'}, {'kind': 'lea'}],
+             'thunks': {'stubs': 9, 'unresolved': 2, 'reaching': [{'address': '0x140000010'}], 'reads': ['0x10']}}
+    explain_thunks(value, notices)
+    assert 'reads' not in value['thunks']   # the client's live round, not the reader's
+    assert len(notices) == 2
+    assert '1 jump stubs lead to it (0x140000010); 1 rows are calls or jumps through one' in notices[0]
+    assert '2 of the 9 jump stubs' in notices[1] and 'IDA' in notices[1]
