@@ -4,8 +4,8 @@
 -- args: base (an address), offsets (a list of integers), kind (optional: the
 --   value to read at the end: 'u8' ... 'u64', 'i8' ... 'i64', 'f32', 'f64',
 --   'ptr', 'cstr' or 'wstr'; none reads nothing)
--- returns: {addr, value, module (where the end lies, with its rva)}, or
---   {broken = {at, addr, why}} for the hop that could not be read
+-- returns: {address, value, module (where the end lies, with its rva)}, or
+--   {broken = {at, address, why}} for the hop that could not be read
 -- example: lua_read{file = 'lua/pointer_chain.lua', args = {'0x7ff6a1b2c3d0', {0x30, 0x2a8}, 'f32'}}
 -- needs: (none)
 local base, offsets, kind = ...
@@ -13,7 +13,7 @@ if type(base) == 'string' then base = tonumber(base:gsub('^0[xX]', ''), 16) end
 if math.type(base) ~= 'integer' then error('pointer_chain: base is an address', 0) end
 local addr, broken = native.chain(base, offsets or {})
 if not addr then return {broken = broken} end
-local out = {addr = addr}
+local out = {address = addr}
 local m = native.module(addr)
 if m then out.module = {name = m.name, rva = m.rva} end
 if kind then

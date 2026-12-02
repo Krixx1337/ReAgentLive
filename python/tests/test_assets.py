@@ -197,12 +197,12 @@ def test_the_tools_answer_a_summary_and_peek_rows(fake, home, tmp_path):
 
     async def peek(request, conn):
         peeked.append(request.args)
-        return {'addr': 0x1000, 'rows': [
-            {'addr': 0x1000, 'offset': 0, 'kind': 'object', 'ptr': 0x2100,
+        return {'address': 0x1000, 'rows': [
+            {'address': 0x1000, 'offset': 0, 'kind': 'object', 'ptr': 0x2100,
              'object': {'ref': ref(1, '_kkk'), 'name': '_aaa', 'class': '_kkk'}},
-            {'addr': 0x1008, 'offset': 8, 'kind': 'module', 'ptr': 0x140001000, 'module': 'Game.exe', 'rva': 0x1000,
+            {'address': 0x1008, 'offset': 8, 'kind': 'module', 'ptr': 0x140001000, 'module': 'Game.exe', 'rva': 0x1000,
              'code': True},
-            {'addr': 0x1010, 'offset': 16, 'kind': 'value', 'hex': '0x2a', 'i32': [42, 0], 'name_hint': '_aaa'}]}
+            {'address': 0x1010, 'offset': 16, 'kind': 'value', 'hex': '0x2a', 'i32': [42, 0], 'name_hint': '_aaa'}]}
     fake.on(PEEK_CHUNK, peek)
     (tmp_path / 'names.json').write_text(json.dumps({'names': {'_aaa': 'Health', '_kkk': 'Tank'}}), encoding='utf-8')
     (tmp_path / 'labels.jsonl').write_text(json.dumps({'module': 'Other.dll', 'rva': '0x10', 'sig': '48',

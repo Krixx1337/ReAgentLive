@@ -6,7 +6,7 @@
 --   (code: the section is executable), or nil;
 -- native.vtable(x [, {n, offset}]): the table at x (x is the table when its
 --   first entry is code, else an object whose qword at offset, 0, points to
---   one): {addr, table_addr, entries = {{slot, addr, module, rva}}, stop}
+--   one): {address, table_addr, entries = {{slot, address, module, rva}}, stop}
 --   (stop: 'count' after n, 'not code' or 'unreadable'); n up to 512;
 -- native.rtti(x): the MSVC run-time type information of an object or a table:
 --   {name, decorated, offset (the part's offset in the whole object), bases =
@@ -16,7 +16,7 @@
 -- native.string(a [, {wide, max}]): the C string at a (UTF-16 with wide), and
 --   whether a NUL ended it;
 -- native.chain(base, offsets): base, then for each offset the pointer read
---   there plus the offset; the last address (not read), or nil and {at, addr,
+--   there plus the offset; the last address (not read), or nil and {at, address,
 --   why} for the hop that broke;
 -- native.layout(text): a typed layout ('u8 phase, pad 3, f32 duration,
 --   f64[3] start': fields in memory order, each a type (i8 u8 i16 u16 i32
@@ -30,10 +30,10 @@
 --   decimal text; native.unpack(bytes, layout) decodes bytes already read
 --   (ue.read, mem.read);
 -- native.peek(a [, {n, regions, classify}]): what n (8, at most 64) qwords
---   at a hold, a row each {addr, offset, kind}: module (ptr, module, rva,
+--   at a hold, a row each {address, offset, kind}: module (ptr, module, rva,
 --   section, code), heap (ptr, region {type, protect, alloc_addr}; kind
 --   mapped or image for such a region), value (hex; i32 and f32 pairs, f64,
---   a float false where implausible) or unreadable; {addr, where, rows,
+--   a float false where implausible) or unreadable; {address, where, rows,
 --   note?}. Each new region costs a tick (16 at most); regions false: none;
 --   classify(rows, values): the host's own kinds first (unreal.peek).
 -- Example: return native.vtable(obj, {n = 8}).entries
@@ -73,7 +73,8 @@ end
 local function address(x, op)
   if mtype(x) ~= 'integer' then
     -- An object ref, its printed text, or a result row holding one, stands for the object's address.
-    if type(x) == 'table' and x.ref ~= nil then x = x.ref end
+    if type(x) == 'table' and x.ref ~= nil then x = x.ref
+    elseif type(x) == 'table' and mtype(x.address) == 'integer' then return x.address end   -- a row with an address
     if type(x) == 'string' and sfind(x, '^0[xX]%x+$') then return tonumber(ssub(x, 3), 16) end
     if type(x) == 'string' and ue and ue.ref and sfind(x, '^ue:[^@%s]*@0[xX]%x+#%d') then
       local ok, r = pcall(ue.ref, x)
@@ -132,14 +133,14 @@ function N.vtable(x, opts)
   local n, offset = opts.n or MaxSlots, opts.offset or 0
   if mtype(n) ~= 'integer' or n < 1 or n > MaxSlots then error('native.vtable: n is 1 to ' .. MaxSlots, 2) end
   local t, why = table_of(x, offset)
-  if not t then return {addr = x, error = why} end
-  local out = {addr = x, table_addr = t, entries = {}, stop = 'count'}
+  if not t then return {address = x, error = why} end
+  local out = {address = x, table_addr = t, entries = {}, stop = 'count'}
   for slot = 0, n - 1 do
     local entry = qword(t + slot * 8)
     if not entry then out.stop = 'unreadable' break end
     local m = N.module(entry)
     if not (m and m.code) then out.stop, out.stop_value = 'not code', entry break end
-    out.entries[#out.entries + 1] = {slot = slot, addr = entry, module = m.name, rva = m.rva}
+    out.entries[#out.entries + 1] = {slot = slot, address = entry, module = m.name, rva = m.rva}
   end
   return out
 end
@@ -243,8 +244,8 @@ function N.chain(base, offsets)
   for i, offset in ipairs(offsets) do
     if mtype(offset) ~= 'integer' then error(sformat('native.chain: offset %d is not an integer', i), 2) end
     local p = qword(a)
-    if not p then return nil, {at = i, addr = a, why = 'unreadable'} end
-    if p == 0 then return nil, {at = i, addr = a, why = 'null'} end
+    if not p then return nil, {at = i, address = a, why = 'unreadable'} end
+    if p == 0 then return nil, {at = i, address = a, why = 'null'} end
     a = p + offset
   end
   return a
@@ -417,7 +418,7 @@ function N.peek(a, opts)
   if n > PeekMax then error('native.peek: n is 1 to ' .. PeekMax, 2) end
   local values, rows = qwords(a, n), {}
   for i = 1, n do
-    local v, row = values[i], {addr = a + (i - 1) * 8, offset = (i - 1) * 8}
+    local v, row = values[i], {address = a + (i - 1) * 8, offset = (i - 1) * 8}
     if v == nil then
       row.kind = 'unreadable'
     else
@@ -459,5 +460,5 @@ function N.peek(a, opts)
       note = sformat('%d heap rows have no region: at most %d regions a call (peek fewer qwords)', left, PeekRegions)
     end
   end
-  return {addr = a, where = N.module(a), rows = rows, note = note}
+  return {address = a, where = N.module(a), rows = rows, note = note}
 end

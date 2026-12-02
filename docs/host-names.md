@@ -92,7 +92,7 @@ The labels files' rows of the running build (module, image size and
 timestamp) that carry a `sig` name the addresses `disasm`, `xrefs`,
 `touches` and `disp_scan` show: `label` beside an `address`, `<key>_label`
 beside any other. `peek` names a module row's value (`label`) and a
-qword's own address (`addr_label`), snapshotting a module only when a
+qword's own address (`address_label`), snapshotting a module only when a
 file holds a signed row at one of them. A row counts only where `labels_check` finds its
 signature in place; the first answer showing one checks the file once for
 that build (a notice says so), and later calls reuse it. A user name wins

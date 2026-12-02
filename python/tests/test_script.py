@@ -56,7 +56,7 @@ def value(answer):
 
 def test_script_decodes_the_bytecode_and_names_its_operands_in_one_more_call(fake):
     async def bytecode(request, conn):
-        return {'fn': FN, 'addr': 0x7ff600001000, 'name': 'IsFaster', 'owner': 'Mine_C', 'code': compare_code()}
+        return {'fn': FN, 'address': 0x7ff600001000, 'name': 'IsFaster', 'owner': 'Mine_C', 'code': compare_code()}
     fake.on(SCRIPT_CHUNK, bytecode)
     fake.on(SYMBOLS_CHUNK, symbols)
     answer = run(fake, lambda tools: tools.script('Mine_C', 'IsFaster'))
@@ -78,7 +78,7 @@ def test_script_decodes_the_bytecode_and_names_its_operands_in_one_more_call(fak
 
 def test_script_takes_a_ref_text_entry_to_and_match(fake):
     async def bytecode(request, conn):
-        return {'fn': FN, 'addr': 0x7ff600001000, 'name': 'IsFaster', 'owner': 'Mine_C', 'code': compare_code()}
+        return {'fn': FN, 'address': 0x7ff600001000, 'name': 'IsFaster', 'owner': 'Mine_C', 'code': compare_code()}
     fake.on(SCRIPT_CHUNK, bytecode)
     fake.on(SYMBOLS_CHUNK, symbols)
     code = compare_code()
@@ -112,7 +112,7 @@ def test_an_uber_graph_lists_the_events_entering_it(fake):
 
     async def bytecode(request, conn):
         assert request.args[2] is True
-        return {'fn': GRAPH, 'addr': Graph, 'name': 'ExecuteUbergraph_Mine', 'owner': 'Mine_C', 'code': bytes(graph.b),
+        return {'fn': GRAPH, 'address': Graph, 'name': 'ExecuteUbergraph_Mine', 'owner': 'Mine_C', 'code': bytes(graph.b),
                 'others': [{'name': 'Tick', 'code': stub(0x20)}, {'name': 'BeginPlay', 'code': stub(9)}]}
     fake.on(SCRIPT_CHUNK, bytecode)
     fake.on(SYMBOLS_CHUNK, symbols)
@@ -127,7 +127,7 @@ def test_raw_native_unknown_opcodes_and_errors(fake):
     async def bytecode(request, conn):
         if request.args[0] == 'missing':
             return Error('runtime', 'script: no function Nope on Mine_C')
-        return {'fn': FN, 'addr': 1, 'name': calls['name'], 'owner': 'Mine_C', 'code': calls['code']}
+        return {'fn': FN, 'address': 1, 'name': calls['name'], 'owner': 'Mine_C', 'code': calls['code']}
     fake.on(SCRIPT_CHUNK, bytecode)
     fake.on(SYMBOLS_CHUNK, symbols)
 
@@ -152,7 +152,7 @@ def test_raw_native_unknown_opcodes_and_errors(fake):
 
 def test_a_failed_operand_call_is_the_answer(fake):
     async def bytecode(request, conn):
-        return {'fn': FN, 'addr': 1, 'name': 'IsFaster', 'owner': 'Mine_C', 'code': compare_code()}
+        return {'fn': FN, 'address': 1, 'name': 'IsFaster', 'owner': 'Mine_C', 'code': compare_code()}
 
     async def stale(request, conn):
         return Error('stale_ref', 'ue: ref 12 (0x7ff600001000) is stale')
@@ -166,7 +166,7 @@ def test_unresolved_operands_keep_their_addresses(fake):
     async def bytecode(request, conn):
         b = Bytes()
         b.op(ex.FinalFunction).ptr(Print).local(0x30000000).op(ex.EndFunctionParms)
-        return {'fn': FN, 'addr': 1, 'name': 'F', 'code': bytes(b.b)}
+        return {'fn': FN, 'address': 1, 'name': 'F', 'code': bytes(b.b)}
 
     async def nothing(request, conn):
         return {'objects': [False], 'properties': [False], 'names': {}}
@@ -192,7 +192,7 @@ def test_uber_graph_still_decodes_when_events_unavailable(fake):
     graph.op(ex.Return).op(ex.Nothing).op(ex.EndOfScript)
 
     async def bytecode(request, conn):
-        return {'fn': GRAPH, 'addr': Graph, 'name': 'ExecuteUbergraph_Mine', 'owner': 'Mine_C',
+        return {'fn': GRAPH, 'address': Graph, 'name': 'ExecuteUbergraph_Mine', 'owner': 'Mine_C',
                 'code': bytes(graph.b), 'events_note': 'uber graph events unavailable: ue.funcs: layout check failed'}
     fake.on(SCRIPT_CHUNK, bytecode)
     fake.on(SYMBOLS_CHUNK, symbols)

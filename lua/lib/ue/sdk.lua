@@ -33,19 +33,19 @@ local Batch = 1024
 -- name, package, flags, entries}}, unreadable = {paths}, after (the next
 -- slot; nil at the end)}. With functions, a class's own functions (ue.funcs;
 -- script structs have none): {name, flags, parms_size, return_offset (nil
--- when none), exec ({rva, module?} or {addr} when in no module; nil when
+-- when none), exec ({rva, module?} or {address} when in no module; nil when
 -- null), params (P.layout_field each)}; a class whose functions do not read
 -- keeps its fields and says functions_unreadable. An owner whose slot holds
 -- another object after a yield is left out, as field_find leaves it.
 local NoReturn = 0xFFFF   -- UFunction::ReturnValueOffset when it returns nothing
--- Where an address is: {rva, module?} in mods (the first the process image), {addr} in none.
+-- Where an address is: {rva, module?} in mods (the first the process image), {address} in none.
 local function placed_in(mods, addr)
   for k, m in ipairs(mods) do
     if addr >= m.base and addr - m.base < m.size then
       return {rva = addr - m.base, module = k > 1 and m.name or nil}
     end
   end
-  return {addr = addr}
+  return {address = addr}
 end
 -- One function's row (the dump's and get's): {name, flags, parms_size, return_offset?, exec?, params}.
 function P.function_row(fn, name, flags, mods)
@@ -330,13 +330,13 @@ local function process_event(layout, mods, image, holder)
             how = how .. (ok and cdo and ': its vtable or that entry is unreadable' or ': no Default__Object')}
   end
   local m = holder(entry)
-  if not m then return {status = 'outside', addr = entry, slot = slot, check = check, what = what, how = how .. '; in no loaded module'} end
+  if not m then return {status = 'outside', address = entry, slot = slot, check = check, what = what, how = how .. '; in no loaded module'} end
   local code = false
   for _, s in ipairs(mem.sections(m.base).sections) do
     if s.executable and entry >= s.addr and entry - s.addr < s.size then code = true end
   end
   if not code then
-    return {status = 'unavailable', addr = entry, slot = slot, check = check, what = what,
+    return {status = 'unavailable', address = entry, slot = slot, check = check, what = what,
             how = how .. ': the entry is in no executable section of ' .. m.name}
   end
   local out = {status = 'found', rva = entry - m.base, slot = slot, check = check, what = what, how = how}
@@ -392,7 +392,7 @@ function P.sdk_globals(image)
   end
   local function placed(addr, what, how)
     local m = holder(addr)
-    if not m then return {status = 'outside', addr = addr, what = what, how = how .. '; in no loaded module'} end
+    if not m then return {status = 'outside', address = addr, what = what, how = how .. '; in no loaded module'} end
     local out = {status = 'found', rva = addr - m.base, what = what, how = how}
     if m.base ~= image.base then out.module = m.name end
     return out

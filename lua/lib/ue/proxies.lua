@@ -15,7 +15,7 @@
 -- copies (assigning raises: unreal.set the whole struct under lua_write);
 -- arrays, sets and maps in unreal.get's shape, frozen, object elements as
 -- proxies; the rest as unreal.get decodes it, frozen. A copy raises on a
--- member it lacks, but next, from, truncated, addr, error and a soft
+-- member it lacks, but next, from, truncated, address, error and a soft
 -- reference's object (none loaded) and mismatch read nil.
 -- p:Fn{Name = value} (p.Fn{...} too): every input by name, none left out (a
 -- world context is never filled in: pass the world); returns the return
@@ -88,7 +88,7 @@ end
 -- so a result holds the data). A text key a copy lacks raises (closest
 -- first), except the optional keys of unreal.get's shapes, which read nil;
 -- every copy raises on assignment.
-local Optional = {next = true, from = true, truncated = true, rows_error = true, container_error = true, addr = true,
+local Optional = {next = true, from = true, truncated = true, rows_error = true, container_error = true, address = true,
                   error = true, object = true, mismatch = true}
 
 local function is_wrapped(v)

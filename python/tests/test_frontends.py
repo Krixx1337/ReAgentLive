@@ -122,7 +122,7 @@ def test_the_script_tool_runs_both_chunks_and_checks_its_arguments(fake):
     fn = {'ref': [12, 0, 0x7ff600001000], 'kind': 'ue', 'class': 'Function'}
 
     async def bytecode(request, conn):
-        return {'fn': fn, 'addr': 0x7ff600001000, 'name': 'Tick', 'owner': 'Actor_C', 'code': b'S'}
+        return {'fn': fn, 'address': 0x7ff600001000, 'name': 'Tick', 'owner': 'Actor_C', 'code': b'S'}
 
     async def symbols(request, conn):
         return {'objects': [], 'properties': [], 'names': []}

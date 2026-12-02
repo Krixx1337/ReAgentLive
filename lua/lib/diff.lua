@@ -4,9 +4,9 @@
 --   after} rows (at most max, default 200) and whether more differed;
 -- diff.snap(addr [, n]): captures n bytes (default 256, max 65536) at addr
 --   (an integer, "0x..." text, or a UE object ref or proxy when ue is loaded):
---   {addr, n, bytes, tick};
--- diff.mem(snap [, after_or_opts]): re-reads snap.addr (or compares against a
---   second snap) and returns changed byte spans {offset, addr, size, before,
+--   {address, n, bytes, tick};
+-- diff.mem(snap [, after_or_opts]): re-reads snap.address (or compares against a
+--   second snap) and returns changed byte spans {offset, address, size, before,
 --   after, word_offset?, i32?, f32?, i64?, f64?} (at most max, default 200)
 --   and whether more differed.
 -- Example: S = diff.snap(addr, 0x200) -- act -- return diff.mem(S)
@@ -128,7 +128,7 @@ function D.snap(addr, n)
   if mtype(size) ~= 'integer' or size < 1 or size > MaxSnapBytes then
     error('diff.snap: n is 1 to ' .. MaxSnapBytes .. ' bytes', 2)
   end
-  return {addr = a, n = size, bytes = mem.read(a, size), tick = rl.tick()}
+  return {address = a, n = size, bytes = mem.read(a, size), tick = rl.tick()}
 end
 
 local function hex_bytes(s, first, last)
@@ -142,7 +142,7 @@ local function finite(v)
 end
 
 function D.mem(snap, opts)
-  if type(snap) ~= 'table' or mtype(snap.addr) ~= 'integer' or type(snap.bytes) ~= 'string' then
+  if type(snap) ~= 'table' or mtype(snap.address) ~= 'integer' or type(snap.bytes) ~= 'string' then
     error('diff.mem: give a snapshot from diff.snap(addr, n)', 2)
   end
   local after_bytes, limit
@@ -152,7 +152,7 @@ function D.mem(snap, opts)
     opts = check.options(opts, MaxOption, 'diff.mem') or {}
     limit = opts.max or DefaultMax
     if mtype(limit) ~= 'integer' or limit < 1 then error('diff.mem: max is a positive integer', 2) end
-    after_bytes = mem.read(snap.addr, #snap.bytes)
+    after_bytes = mem.read(snap.address, #snap.bytes)
   end
   local a, b = snap.bytes, after_bytes
   local n = #a < #b and #a or #b
@@ -169,7 +169,7 @@ function D.mem(snap, opts)
       local off, size = start - 1, i - start + 1
       local row = {
         offset = off,
-        addr = snap.addr + off,
+        address = snap.address + off,
         size = size,
         before = hex_bytes(a, start, i),
         after = hex_bytes(b, start, i),
