@@ -1,4 +1,4 @@
-"""Where ReAgentLive v2 keeps its files: `REAGENTLIVE_HOME`, else `%USERPROFILE%\\.reagentlive\\`.
+"""Where ReAgentLive keeps its files: `REAGENTLIVE_HOME`, else `%USERPROFILE%\\.reagentlive\\`.
 
     <home>/logs/client.jsonl         the per-call log (REAGENTLIVE_LOG overrides it)
     <home>/fixtures/*.capture        the ue tests' captured images (REAGENTLIVE_UE_IMAGE names one)

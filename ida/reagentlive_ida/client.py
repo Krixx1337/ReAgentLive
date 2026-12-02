@@ -1,4 +1,4 @@
-"""Which Python runs the v2 client for fetch and finish, and how. Plain Python: IDA's own Python and
+"""Which Python runs the ReAgentLive client for fetch and finish, and how. Plain Python: IDA's own Python and
 ida_setup.py both use it.
 
 IDA's Python often lacks the client's packages (msgpack), and IDA sets PYTHONHOME and PYTHONPATH for

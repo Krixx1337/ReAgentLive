@@ -34,7 +34,7 @@ folder. Then `import reagentlive_ida as rl` in IDA, and:
 - `store()`: the store (reagentlive.ida_store: the build's shared database or a fresh one, made by the
   client's `ida_workspace`) the open database belongs to, or None.
 - `fetch(addrs, callees=True, depth=1, decompile_dir=None, grep=None, timeout=120, *, prefix=None, pid=None, python=None, labels=None, full=False, agent=None)`:
-  v2's `disasm` save of each address (and its callees, `depth` levels;
+  ReAgentLive's `disasm` save of each address (and its callees, `depth` levels;
   0: none), added to the open database, decompiled into `decompile_dir`:
   one call from an address to pseudocode. A compact answer (counts; `full`:
   the lists). Uses the configured workspace, else needs no argument: IDA's
@@ -45,7 +45,7 @@ folder. Then `import reagentlive_ida as rl` in IDA, and:
   In a store, each save is also copied into it and the database saved to disk.
 - `workspace(files=None)`: start: import_labels from `files` (or any labels
   files recorded on the database or its store). `finish(names_file=None, agent=None)`: your
-  names signed by v2 `labels-sign` in a private file, then only the signed ones merged into
+  names signed by `labels-sign` in a private file, then only the signed ones merged into
   `names_file` (default: the store's host labels file) under its file lock.
 - `import_layouts(path)`: local types from an `export-layout` file, a packed
   struct per class or struct and an enum per enum; an SDK dump's globals row of

@@ -1,4 +1,4 @@
-"""The client side of the v2 wire: frames, the status section, and the client
+"""The client side of the wire: frames, the status section, and the client
 that connects to the live agent and runs calls on it.
 
     async with Client(prefix='reagentlive', pid=None) as client:

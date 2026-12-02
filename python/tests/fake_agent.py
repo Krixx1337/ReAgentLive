@@ -1,4 +1,4 @@
-"""A fake v2 agent for the client's tests: a named-pipe server speaking the
+"""A fake agent for the client's tests: a named-pipe server speaking the
 agent's frames, and a status section laid out as `status.h` says, written as
 the agent writes it. It runs on its own Proactor loop in a thread, as a real
 agent runs beside the client.

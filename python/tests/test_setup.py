@@ -57,7 +57,7 @@ def command(action: str, project: Path, release: Path | None = None, *extra: str
 
 
 def test_setup_rerun_keeps_other_servers_and_workspace_files(workspace, tmp_path):
-    release = bundle(tmp_path / 'Release 1', '2.0.0')
+    release = bundle(tmp_path / 'Release 1', '0.8.0')
     another = {'type': 'stdio', 'command': 'some-tool', 'args': ['serve']}
     mcp = workspace / '.mcp.json'
     mcp.write_text(json.dumps({'mcpServers': {'another': another}, 'extra': 42}), encoding='utf-8')
@@ -87,14 +87,14 @@ def test_setup_rerun_keeps_other_servers_and_workspace_files(workspace, tmp_path
     assert command('setup', workspace)['written'] == []
 
     result = command('check', workspace, None, '--live', '--pid', '42')
-    assert result['checks'] == {'version': '2.0.0', 'prefix': 'reagentlive', 'live': True, 'pid': 42}
+    assert result['checks'] == {'version': '0.8.0', 'prefix': 'reagentlive', 'live': True, 'pid': 42}
 
 
 @pytest.mark.parametrize('damage', [
     'traversal', 'checksum', 'missing_core', 'missing_unreal', 'missing_helper', 'version', 'protocol',
 ])
 def test_invalid_release_is_refused_before_workspace_changes(workspace, tmp_path, damage):
-    release = bundle(tmp_path / 'Release 1', '2.0.0')
+    release = bundle(tmp_path / 'Release 1', '0.8.0')
     manifest_path = release / 'release.json'
     manifest = json.loads(manifest_path.read_bytes())
     if damage == 'traversal':
@@ -118,7 +118,7 @@ def test_invalid_release_is_refused_before_workspace_changes(workspace, tmp_path
 
 
 def test_failed_update_keeps_old_registration_and_data(workspace, tmp_path, monkeypatch):
-    old = bundle(tmp_path / 'Release 1', '2.0.0')
+    old = bundle(tmp_path / 'Release 1', '0.8.0')
     new = bundle(tmp_path / 'Release 2', '2.1.0')
     first = command('setup', workspace, old, '--client', 'copilot', '--approval', 'auto')
     record = workspace / setup.RECORD
@@ -140,13 +140,13 @@ def test_failed_update_keeps_old_registration_and_data(workspace, tmp_path, monk
     assert result['restart']
     assert current['runtime_dir'] == str(new)
     assert Path(first['mcp']['server']['command']).is_file()
-    assert Path(first['dll']).read_bytes() == b'2.0.0'
+    assert Path(first['dll']).read_bytes() == b'0.8.0'
     assert current['python'] != first['mcp']['server']['command']
     assert '--read-only' not in result['mcp']['server']['args']
 
 
 def test_manual_config_and_mcp_name_collision(workspace, tmp_path):
-    release = bundle(tmp_path / 'Release 1', '2.0.0')
+    release = bundle(tmp_path / 'Release 1', '0.8.0')
     result = command('setup', workspace, release)
     assert result['client'] == 'manual'
     assert 'file' not in result['mcp']
@@ -162,7 +162,7 @@ def test_manual_config_and_mcp_name_collision(workspace, tmp_path):
 
 
 def test_update_switches_mcp_file_and_keeps_unrelated_entries(workspace, tmp_path):
-    old = bundle(tmp_path / 'Release 1', '2.0.0')
+    old = bundle(tmp_path / 'Release 1', '0.8.0')
     new = bundle(tmp_path / 'Release 2', '2.1.0')
     mcp = workspace / '.mcp.json'
     other = {'command': 'user-server'}
@@ -188,7 +188,7 @@ def test_update_switches_mcp_file_and_keeps_unrelated_entries(workspace, tmp_pat
 
 
 def test_rerun_repairs_bad_environment_without_replacing_it(workspace, tmp_path, monkeypatch):
-    release = bundle(tmp_path / 'Release 1', '2.0.0')
+    release = bundle(tmp_path / 'Release 1', '0.8.0')
     original = command('setup', workspace, release)['mcp']['server']['command']
     good_check = setup.check_python
 
@@ -205,7 +205,7 @@ def test_rerun_repairs_bad_environment_without_replacing_it(workspace, tmp_path,
 
 
 def test_first_setup_ignores_environment_without_workspace_record(workspace, tmp_path, monkeypatch):
-    release = bundle(tmp_path / 'Release 1', '2.0.0')
+    release = bundle(tmp_path / 'Release 1', '0.8.0')
     fingerprint = setup.Release.read(release).fingerprint[:24]
     preexisting = workspace / f'.reagentlive/venvs/{fingerprint}/Scripts/python.exe'
     preexisting.parent.mkdir(parents=True)
@@ -223,7 +223,7 @@ def test_first_setup_ignores_environment_without_workspace_record(workspace, tmp
 
 
 def test_install_reloads_existing_mcp_entries_after_pip(workspace, tmp_path, monkeypatch):
-    release = bundle(tmp_path / 'Release 1', '2.0.0')
+    release = bundle(tmp_path / 'Release 1', '0.8.0')
     install = setup.install_python
     mcp = workspace / '.mcp.json'
     other = {'command': 'configured-during-install'}
@@ -252,7 +252,7 @@ def test_wheel_provenance_supports_python_311_bundled_pip(archive, matches):
     ('unreal', 'reagentlive-ue', 'bin/reagentlive-unreal.dll'),
 ])
 def test_profiles_select_matching_dll_prefix_and_live_check(workspace, tmp_path, name, prefix, dll):
-    release = bundle(tmp_path / 'Release 1', '2.0.0')
+    release = bundle(tmp_path / 'Release 1', '0.8.0')
     result = command('setup', workspace, release, '--profile', name, '--client', 'claude-code')
     assert result['profile'] == name
     assert result['prefix'] == prefix
@@ -265,11 +265,11 @@ def test_profiles_select_matching_dll_prefix_and_live_check(workspace, tmp_path,
     assert checked['profile'] == name
     assert checked['prefix'] == prefix
     assert checked['dll'] == str(release / dll)
-    assert checked['checks'] == {'version': '2.0.0', 'prefix': prefix, 'live': True, 'pid': 7}
+    assert checked['checks'] == {'version': '0.8.0', 'prefix': prefix, 'live': True, 'pid': 7}
 
 
 def test_profile_is_preserved_across_updates_and_can_switch(workspace, tmp_path):
-    old = bundle(tmp_path / 'Release 1', '2.0.0')
+    old = bundle(tmp_path / 'Release 1', '0.8.0')
     new = bundle(tmp_path / 'Release 2', '2.1.0')
     command('setup', workspace, old, '--profile', 'unreal', '--client', 'claude-code')
 
@@ -294,7 +294,7 @@ def test_profile_is_preserved_across_updates_and_can_switch(workspace, tmp_path)
 
 
 def test_manual_profile_change_reports_cleanup_and_record_tampering_fails_check(workspace, tmp_path):
-    release = bundle(tmp_path / 'Release 1', '2.0.0')
+    release = bundle(tmp_path / 'Release 1', '0.8.0')
     command('setup', workspace, release, '--profile', 'core')
     changed = command('setup', workspace, release, '--profile', 'unreal')
     assert changed['restart']

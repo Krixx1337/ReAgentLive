@@ -42,7 +42,7 @@ if '_CHECKED' not in globals():
 
 
 class FetchError(RuntimeError):
-    """fetch or finish could not complete a v2 call: `refusal` is the v2 error object (kind, message, ...)
+    """fetch or finish could not complete a call: `refusal` is the error object (kind, message, ...)
     when the agent or code helper refused a call, else None (transport or setup error)."""
 
     def __init__(self, message, refusal=None):
@@ -136,7 +136,7 @@ def _address_text(address):
 
 
 def fetch_calls(addrs, folder, callees=True, depth=1, labels=None):
-    """The v2 code calls fetch sends, one `disasm` save per address into `folder`, and the files:
+    """The code calls fetch sends, one `disasm` save per address into `folder`, and the files:
     (calls, paths). `addrs` is one address (an int or '0x..' text) or a list of them. Depth 0 or
     `callees` false: the function alone. `labels` attaches a labels JSONL file to `save.labels`."""
     if isinstance(addrs, (str, int)):
@@ -155,7 +155,7 @@ def fetch_calls(addrs, folder, callees=True, depth=1, labels=None):
 
 
 def resolve_target(prefix=None, pid=None, recorded=None):
-    """The v2 target `(prefix, pid)`: argument, then `REAGENTLIVE_PREFIX` / `REAGENTLIVE_PID`,
+    """The target `(prefix, pid)`: argument, then `REAGENTLIVE_PREFIX` / `REAGENTLIVE_PID`,
     then the database's recorded metadata, else `('reagentlive', None)`."""
     recorded = recorded or {}
     resolved_prefix = prefix or os.environ.get(_PREFIX_ENV) or recorded.get('prefix') or _DEFAULT_PREFIX
@@ -175,7 +175,7 @@ def resolve_target(prefix=None, pid=None, recorded=None):
 
 
 def parse_result(text, verb='call'):
-    """Parses one v2 JSON result document (from `CodeTools.call` or `python -m reagentlive <verb>`),
+    """Parses one JSON result document (from `CodeTools.call` or `python -m reagentlive <verb>`),
     raising `FetchError` with `refusal` attached when the document carries an `error`."""
     doc = None
     stripped = (text or '').strip()
@@ -197,10 +197,10 @@ def parse_result(text, verb='call'):
                 except ValueError:
                     continue
     if doc is None:
-        raise FetchError(f'v2 {verb} returned no JSON result')
+        raise FetchError(f'{verb} returned no JSON result')
     if 'error' in doc:
         error = doc['error'] if isinstance(doc['error'], dict) else {'kind': 'agent', 'message': str(doc['error'])}
-        raise FetchError(f"v2 refused {verb}: {error.get('message', error)}", error)
+        raise FetchError(f"refused {verb}: {error.get('message', error)}", error)
     if 'result' in doc and isinstance(doc['result'], dict):
         return doc['result']
     return {key: value for key, value in doc.items() if key not in ('status', 'notices')}
@@ -260,7 +260,7 @@ def _import_client():
         from reagentlive.client import Client
         from reagentlive.code import CodeTools
     except ImportError as error:
-        raise FetchError(f'cannot import ReAgentLive v2 client in this Python ({error})') from error
+        raise FetchError(f'cannot import the ReAgentLive client in this Python ({error})') from error
     return Client, CodeTools
 
 
@@ -323,7 +323,7 @@ def _run_async(coro):
 
 
 def _run_direct(calls, *, prefix, pid, timeout):
-    """Runs `calls` ([{verb, args}]) over one in-process v2 `Client` + `CodeTools` session."""
+    """Runs `calls` ([{verb, args}]) over one in-process `Client` + `CodeTools` session."""
     Client, CodeTools = _import_client()
 
     async def go():
@@ -343,7 +343,7 @@ def _run_direct(calls, *, prefix, pid, timeout):
 
 def _run_subprocess(command, calls, *, prefix, pid, timeout, helper=None):
     """Runs `calls` ([{verb, args}]) through an isolated Python executable
-    or custom command list (`command`), one v2 CLI invocation per call."""
+    or custom command list (`command`), one CLI invocation per call."""
     base = list(command)
     env = client.clean_env({'REAGENTLIVE_CODE': str(helper)} if helper is not None else None)
 
@@ -360,7 +360,7 @@ def _run_subprocess(command, calls, *, prefix, pid, timeout, helper=None):
             ran = subprocess.run(argv, capture_output=True, text=True, encoding='utf-8', errors='replace',
                                  timeout=timeout + 30 if timeout is not None else None, env=env)
         except (OSError, subprocess.TimeoutExpired) as error:
-            raise FetchError(f'v2 {verb} ({base[0]}): {error}') from error
+            raise FetchError(f'{verb} ({base[0]}): {error}') from error
         try:
             results.append(parse_result(ran.stdout, verb))
         except FetchError as error:
@@ -405,7 +405,7 @@ def _keep_save(found, path, notices, agent=None):
 
 def fetch(addrs, callees=True, depth=1, decompile_dir=None, grep=None, timeout=120, *,
           prefix=None, pid=None, python=None, labels=None, full=False, agent=None):
-    """IDA: save the functions at `addrs` from the live process through ReAgentLive v2 and add them
+    """IDA: save the functions at `addrs` from the live process through ReAgentLive and add them
     to the open database in one call: runs one `disasm` save per address (`save.callees` = `depth`,
     0..3; 0 or `callees` false: the function alone; `labels`, a labels file, into `save.labels`:
     by default a store's first host labels file), then `add_saved` for each file, then with
@@ -419,7 +419,7 @@ def fetch(addrs, callees=True, depth=1, decompile_dir=None, grep=None, timeout=1
     client ran (client_python), 'seconds': {'client', 'load', 'decompile'}}, plus 'stored' (saves
     copied into the store) in a store and 'notices' (the code tools' own: a snapshot copied, holes filled
     in; a store's) when any; `full` adds each of the counted lists under its
-    own key. Raises FetchError with the v2 refusal attached, SaveError when a file does not load."""
+    own key. Raises FetchError with the refusal attached, SaveError when a file does not load."""
     if not 0 <= depth <= 3:
         raise ValueError('depth is 0..3 (0: the function alone, no callees)')
     found = store()
@@ -589,7 +589,7 @@ def signed_rows(lines):
 
 def finish(names_file=None, timeout=300, *, prefix=None, pid=None, python=None, agent=None):
     """IDA: finish work: your names (with `agent`, the ones that agent gave through rl.name; else every
-    name a person gave) into a private names file, v2 `labels-sign` on it (reads the target snapshot,
+    name a person gave) into a private names file, `labels-sign` on it (reads the target snapshot,
     writes only that file), then only the signed rows merged into `names_file` under its file lock:
     a name whose signature fails is reported in 'unsigned_rows', not written. `names_file` defaults to
     a shared store's first host labels file, a fresh store's own names.jsonl (nothing goes back), else

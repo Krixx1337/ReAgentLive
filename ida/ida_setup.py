@@ -233,7 +233,7 @@ def main(argv=None):
         report['installed_now']['msgpack'] = install_msgpack(args.python)
         report['client'] = client_check(args.python)
     if report['client']['mode'] is None:
-        report['why'].append('no Python runs the v2 client for fetch (each one tried lacks msgpack or the client): '
+        report['why'].append('no Python runs the ReAgentLive client for fetch (each one tried lacks msgpack or the client): '
                              "--install installs msgpack into IDA's Python")
         if report['state'] == 'current':
             report['state'] = 'stale'

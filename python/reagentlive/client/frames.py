@@ -1,4 +1,4 @@
-"""Frames of the v2 wire and the MessagePack rules on the Python side.
+"""Frames of the wire and the MessagePack rules on the Python side.
 
 A frame is a 16-byte little-endian header `{u32 length, u16 type, u16 flags,
 u32 request_id, u32 seq}` and `length` bytes of body, at most `FRAME_BODY`.

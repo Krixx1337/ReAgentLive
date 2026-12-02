@@ -1,4 +1,4 @@
-"""The v2 client: finds the live agent through its status section, keeps one
+"""The client: finds the live agent through its status section, keeps one
 pipe connection to it, and runs calls on it, many at once.
 
 Every call ends: with the agent's envelope, or with a synthesized one whose

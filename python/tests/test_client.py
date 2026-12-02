@@ -1,4 +1,4 @@
-"""The v2 client against the fake agent: the status section, the pipe, multiplexing,
+"""The client against the fake agent: the status section, the pipe, multiplexing,
 chunked values, timeouts and cancel, stalls, takeover and broken connections.
 
 The rule every test here keeps: a call always ends, with a clear error kind."""

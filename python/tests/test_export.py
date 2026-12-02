@@ -1,4 +1,4 @@
-"""Tests for v2 export_labels and export_layout (ue/export.py, CLI, MCP, and IDA round-trip)."""
+"""Tests for export_labels and export_layout (ue/export.py, CLI, MCP, and IDA round-trip)."""
 import asyncio
 import json
 import os

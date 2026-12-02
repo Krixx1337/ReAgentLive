@@ -1,5 +1,5 @@
-"""The IDA loader's fetch/finish over ReAgentLive v2: target resolution, v2 result parsing,
-direct in-process v2 client calls, and subprocess CLI fallback, with the IDA steps stubbed."""
+"""The IDA loader's fetch/finish over ReAgentLive: target resolution, result parsing,
+direct in-process client calls, and subprocess CLI fallback, with the IDA steps stubbed."""
 import contextlib
 import io
 import json
@@ -17,8 +17,8 @@ import fetch_timing
 import ida_setup
 import reagentlive_ida as rl
 
-# A v2 CLI stand-in: accepts `<verb> --prefix ... --log '' --max-chars 0 ... key=value`,
-# logs argv, writes a synthetic save file for `disasm`, and prints one v2 JSON document.
+# A CLI stand-in: accepts `<verb> --prefix ... --log '' --max-chars 0 ... key=value`,
+# logs argv, writes a synthetic save file for `disasm`, and prints one JSON document.
 FAKE_CLI = r'''
 import json, os, sys
 argv = sys.argv[1:]
