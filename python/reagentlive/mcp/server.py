@@ -1,9 +1,8 @@
-"""The v2 MCP server: `lua_read`, `lua_write`, `describe`, `status`, the typed reads (`find`, `get`,
-`each`, `read`, `peek` over the shipped library, and `script`, a function's bytecode decoded) and the code verbs
+"""The v2 MCP server: `lua_read`, `lua_write`, `describe`, `status`, the code verbs
 (`disasm`, `xrefs`, `touches`, `disp_scan`, `vcalls`, `sig_check`, `sig_bytes`, `labels_sign`, `labels_port`,
 `labels_check`, in the code helper on image snapshots), `ida_workspace` (the IDA database to open for this build)
-and the tick mods (`mod_start`, `mod_stop`, `mod_list`,
-which loop in this process) on one client.
+the tick mods (`mod_start`, `mod_stop`, `mod_list`, which loop in this process) and each engine module's tools
+(engines.py) on one client.
 
     python -m reagentlive mcp [--read-only] [--pid N] [--prefix P] [--project DIR] [--no-reload]
 
@@ -23,10 +22,10 @@ import anyio
 from mcp import types
 from mcp.server.lowlevel import NotificationOptions, Server
 
+from .. import engines
 from ..budget import DEFAULT_MAX_CHARS
 from ..budget.result import refusal
 from ..client.client import DEFAULT_TIMEOUT, MAX_TIMEOUT
-from ..code.verbs import _number
 from ..runtime import ParentWatch
 from ..verbs import Tools
 from ..verbs.project import Project
@@ -54,48 +53,6 @@ DESCRIBE_TEXT = ('The agent\'s ops matching filter (a namespace such as "mem", o
                  'examples adds summaries and examples; session adds that session\'s globals. Also each '
                  'module\'s state, the Lua library\'s functions whose name holds filter (library: unreal.*, '
                  'native.*, shape.* and a host\'s own, each {fn (its signature), doc}) and the matching scripts.')
-
-REF_TEXT = ('An object: a ref as results print it ("ue:Class@0x7ff6...#12"), an address ("0x..."), an '
-            'exact object name, or a path name ("/Script/Pkg.Default__Class", the path the SDK dump writes).')
-FIND_TEXT = ('Unreal objects by name text (any case) and/or class (the class or a parent): {rows: [{ref, name, '
-             'class, outer}], more, note?}, at most max (200) rows, more true when there were more. exact: the '
-             'whole name, case sensitive. name, class and outer also take a path name ("/Script/Pkg.Name"). live: '
-             'no Default__ or archetype objects. A whole-table walk spans ticks. In a chunk unreal.find{...} returns '
-             'the rows list first, then more and note (local rows, more, note = unreal.find{...}).')
-GET_TEXT = ("An Unreal object's reflected values: every field, one path (\"Health\", \"Stats.Armor\", "
-            "\"Items[2].Count\"; object pointers are followed), or a list of paths. Arrays, sets and maps show "
-            "their first elements (16; elements raises it) with count and truncated; nonzero leaves out zero fields. "
-            "A Function object with no paths gives its flags, exec (RVA), parms_size and params (out or ret marked). "
-            "A DataTable's rows are no field: its RowMap shows their count (a CurveTable's: its first curves with "
-            "their keys); unreal.rows in lua_read reads them. "
-            "Paths step into an InstancedStruct's payload (Items[2].value.Field). A null object pointer reads as "
-            "false (nonzero leaves it out); a weak pointer to a freed object as {index, serial, gone}.")
-EACH_TEXT = ("One row per live instance of an Unreal class (or a subclass) with the chosen fields' values: "
-             "{rows: [{ref, name, <path>: value}], more, note?, failed?}; a path that fails gives {error}, or, when "
-             "it failed the same way on every row, leaves the rows and failed {path: error} names it once. A null "
-             "object pointer reads as false; a weak pointer to a freed object as {index, serial, gone}.")
-SCRIPT_TEXT = ("A Blueprint function's bytecode as statements with offsets, its operands named (properties, "
-               "functions with their owner, names); an uber graph read whole adds the events entering it. object: "
-               "the function, or an object or class with function its name (Owner:Name picks one). entry: one event, "
-               "the statements reachable from that offset (gotos, branches and pushes followed); to: statements "
-               "before it (with entry: from entry to there); match: text or op containing it (matched: how many). "
-               "raw: the bytes. An unknown opcode stops the decode (stopped).")
-READ_TEXT = ('Raw bytes: n (64) at an address, or of an object at offset (its ref checked first), as hex; or layout, '
-             'a typed layout ("u8 phase, pad 3, f32 duration, f64[3] start": types i8 u8 i16 u16 i32 u32 i64 u64 '
-             'f32 f64 ptr, [n] counts, optional names, pad n gaps) decoded into {name: value} (an unnamed field '
-             'under "+0x<offset>"), its size read.')
-PEEK_TEXT = ('What n (8, at most 64) qwords at an address (or an object\'s, at offset) hold, a row each {address, '
-             'offset, kind}: object (a live object: ref, name, class), module (ptr, module, rva, section, code: '
-             'code or data; label where the host\'s checked labels name it), heap (region: type, protect; kind '
-             'mapped or image for such memory), value (hex, i32/f32 pairs, f64, name_hint: a pooled name its low '
-             'half indexes, only a hint) or unreadable. Each new heap region costs a tick (regions false: none); '
-             'owner gives each heap row the object holding it (one object table walk).')
-NATIVE_MEMBER_TEXT = ("Names state reflection does not list (inside padding) for good: appends <owner> <offset> <type> "
-                      "<name> to the host's native members file, after checking it against the object's class "
-                      'chain (refused when it overlaps a reflected field or ends past the class size). type is one '
-                      'typed-layout field ("f64[3]"), name a trailing "?" when unconfirmed. get and unreal.fields then '
-                      'show it as {native: true, ...} on that class; a later line for the same owner and offset '
-                      'replaces it; stale: labelled under another build. Writes only the local file, never the target.')
 
 CODE_NOTE = (' Runs in the code helper on a snapshot of the module (copied once per build, then reused; pages '
              'no-access when it was copied fill in by themselves once the target makes them readable) and live '
@@ -155,28 +112,7 @@ CODE_TEXT = {
 # The tools that write a local file (the labels file) beside reading the target.
 CODE_WRITES_FILES = frozenset({'labels_sign', 'labels_port'})
 
-EXPORT_TEXT = {
-    'export_labels': ('Exports reflected native UFunction exec thunks (Class::execName) and class default object '
-                      'vtables (vtbl_Class) for a module into a labels JSONL file; preserves user names, globals, '
-                      'signatures and other builds\' lines. Writes only the local file, never the target.'),
-    'export_layout': ('Exports Unreal classes, structs, their own reflected fields (sorted by offset) and enums '
-                      'into a layout JSONL file for IDA (import_layouts); closure follows super chains and '
-                      'referenced types N steps (capped at 1024 types). Writes only the local file, never the target.'),
-    'sdk_dump': ('Walks every loaded Unreal class, script struct and enum (own fields, each class\'s own functions '
-                 'with their parameters, enum values) into this '
-                 "build's SDK file (<home>/sdk/<exe>-<timestamp>-<size>.jsonl, the layout rows plus path), merged "
-                 'with the rows already there (or a fresh, unmerged file at `file`), plus one globals row (GObjects, GNames, GWorld, GEngine, ProcessEvent as '
-                 'RVAs, and EngineVersion); '
-                 'needs a game-thread tick. Returns the file, counts, unreadable owners and the globals. Writes '
-                 'only the local file, never the target.'),
-    'assets_export': ('Writes each live object of the classes (and subclasses; no Default__ or archetypes) to '
-                      'its own JSON file, <home>/assets/<build key>/<Class>/<path>.json (non-zero reflected values, '
-                      "a DataTable's or CurveTable's rows; nested object refs left out so builds compare; names: raw to readable "
-                      'when the host\'s names are on), with index.json; a class asked again replaces its folder. '
-                      'match: names holding it; at most max (2000) objects a call. Returns dir, counts per class, '
-                      'skipped classes and failed objects with why (a class with no objects: why, as its why), never '
-                      'the data. Writes only local files.'),
-    'ida_workspace': ("The IDA database to open for the target build: mode shared (default) is the build's "
+IDA_WORKSPACE_TEXT = ("The IDA database to open for the target build: mode shared (default) is the build's "
                       "own, under <home>/ida/<build key>/, shared by every agent (made on first use: the host's "
                       'labels ported to a new build, every labelled function plus one level of callees saved and '
                       'named, capped); fresh is a private, cold one (no names; seed: named like shared) that '
@@ -184,8 +120,7 @@ EXPORT_TEXT = {
                       'a save file of the build (no target: the workspace is that save alone). Returns open (the '
                       'path for the IDA open_database tool; pass its instance_id to every IDA call after), store, '
                       'agent (pass agent= to rl.fetch, rl.name, rl.finish), created, seeded and ported counts. '
-                      'Writes only local files.'),
-}
+                      'Writes only local files.')
 
 MOD_START_TEXT = ('Starts a tick mod: Lua (chunk and/or file) defining on_tick(), and optionally on_start() and '
                   'on_stop(), in its own session through the writing path (it may write: announce it as for '
@@ -203,14 +138,6 @@ MOD_LIST_TEXT = ('The tick mods: state (running, stopping or off), ticks run and
 
 STATUS_TEXT = ('The live agent: build, generation, tick counter and rate, the last tick\'s kind and age, the '
                'last game-thread tick, modules and their state, and this server\'s open sessions.')
-GAME_THREAD_TEXT = ('Inspect, check, arm or disarm the Unreal game-thread Draw hook (needed for ue.* / find / get / '
-                    'each / script on standalone Unreal DLLs). action="state" reads state; "find" checks the viewport '
-                    'Draw vtable slot without writing; "arm" swaps one vtable pointer in a private copy (arm only as the '
-                    'host notes allow, else ask the user first; never pass force=true unless the user explicitly '
-                    'overrides a failed check); "off" restores '
-                    'the table. Available in --read-only mode without exposing lua_write.')
-
-
 def chunk_schema() -> dict:
     return {
         'type': 'object', 'additionalProperties': False,
@@ -236,37 +163,6 @@ def describe_schema() -> dict:
     return {'type': 'object', 'additionalProperties': False, 'properties': {
         'filter': {'type': 'string'}, 'examples': {'type': 'boolean'}, 'session': {'type': 'string'},
         'max_chars': {'type': 'integer', 'minimum': 0}}}
-
-
-def typed_schemas() -> dict:
-    common = {'session': {'type': 'string', 'description': 'Keeps globals and `last` between calls.'},
-              'timeout': {'type': 'number', 'exclusiveMinimum': 0},
-              'max_chars': {'type': 'integer', 'minimum': 0}}
-    target = {'anyOf': [{'type': 'string'}, {'type': 'integer'}, {'type': 'object'}], 'description': REF_TEXT}
-
-    def schema(properties: dict, required: list) -> dict:
-        return {'type': 'object', 'additionalProperties': False, 'required': required,
-                'properties': {**properties, **common}}
-    paths = {'anyOf': [{'type': 'string'}, {'type': 'array', 'items': {'type': 'string'}}]}
-    number = {'anyOf': [{'type': 'integer'}, {'type': 'string'}], 'description': 'A number or "0x..." text.'}
-    return {
-        'find': (FIND_TEXT, schema({'name': {'type': 'string'}, 'class': {'type': 'string'}, 'outer': target,
-                                    'exact': {'type': 'boolean'}, 'live': {'type': 'boolean'},
-                                    'max': {'type': 'integer', 'minimum': 1}}, [])),
-        'get': (GET_TEXT, schema({'object': target, 'paths': paths, 'elements': {'type': 'integer', 'minimum': 1},
-                                  'nonzero': {'type': 'boolean'}}, ['object'])),
-        'each': (EACH_TEXT, schema({'class': {'type': 'string'}, 'fields': {'type': 'array', 'items': {'type': 'string'}},
-                                    'outer': target, 'live': {'type': 'boolean'},
-                                    'max': {'type': 'integer', 'minimum': 1}}, ['class'])),
-        'read': (READ_TEXT, schema({'target': target, 'n': number, 'offset': number, 'layout': {'type': 'string'}},
-                                   ['target'])),
-        'peek': (PEEK_TEXT, schema({'target': target, 'n': number, 'offset': number, 'owner': {'type': 'boolean'},
-                                    'regions': {'type': 'boolean'}}, ['target'])),
-        'script': (SCRIPT_TEXT, schema({'object': target, 'function': {'type': 'string'}, 'raw': {'type': 'boolean'},
-                                        'entry': {'type': 'integer', 'minimum': 0},
-                                        'to': {'type': 'integer', 'minimum': 0}, 'match': {'type': 'string'}},
-                                       ['object'])),
-    }
 
 
 def code_schemas() -> dict:
@@ -307,66 +203,18 @@ def code_schemas() -> dict:
             for name, (properties, required) in shapes.items()}
 
 
-def export_schemas() -> dict:
-    common = {'timeout': {'type': 'number', 'exclusiveMinimum': 0},
-              'max_chars': {'type': 'integer', 'minimum': 0}}
+def ida_workspace_schema() -> dict:
     return {
-        'export_labels': (EXPORT_TEXT['export_labels'], {
-            'type': 'object', 'additionalProperties': False, 'required': ['file'],
-            'properties': {
-                'file': {'type': 'string', 'description': 'Destination labels JSONL file (merged in place).'},
-                'module': {'type': 'string', 'description': 'Module name (default: main module).'},
-                'kinds': {'type': 'array', 'items': {'type': 'string'},
-                          'description': 'Kinds to derive: ["exec", "vtable"] (default: both).'},
-                **common,
-            },
-        }),
-        'export_layout': (EXPORT_TEXT['export_layout'], {
-            'type': 'object', 'additionalProperties': False, 'required': ['file', 'types'],
-            'properties': {
-                'file': {'type': 'string', 'description': 'Destination layout JSONL file.'},
-                'types': {'type': 'array', 'items': {'type': 'string'},
-                          'description': 'Class, struct or enum names to export.'},
-                'closure': {'type': 'integer', 'minimum': 0,
-                            'description': 'Follow super chains and field references N steps (0: super chains only).'},
-                **common,
-            },
-        }),
-        'assets_export': (EXPORT_TEXT['assets_export'], {
-            'type': 'object', 'additionalProperties': False, 'required': ['classes'],
-            'properties': {
-                'classes': {'type': 'array', 'items': {'type': 'string'},
-                            'description': 'Class names (or path names); subclasses count.'},
-                'match': {'type': 'string', 'description': 'Only objects whose name holds it (any case).'},
-                'max': {'type': 'integer', 'minimum': 1, 'maximum': 2000,
-                        'description': 'Objects this call writes at most (2000).'},
-                **common,
-            },
-        }),
-        'ida_workspace': (EXPORT_TEXT['ida_workspace'], {
-            'type': 'object', 'additionalProperties': False,
-            'properties': {'mode': {'type': 'string', 'enum': ['shared', 'fresh'],
-                                    'description': "shared (default): the build's database; fresh: a private one."},
-                           'seed': {'type': 'boolean',
-                                    'description': 'fresh only: fetch and name the labelled functions (default '
-                                                   'false: cold).'},
-                           'addr': {'type': 'string', 'description': 'A function start to add first ("0x...").'},
-                           'save': {'type': 'string', 'description': 'A save file of the build, for no target.'},
-                           'module': {'type': 'string', 'description': 'Module name (default: main module).'},
-                           'max_chars': {'type': 'integer', 'minimum': 0}},
-        }),
-        'sdk_dump': (EXPORT_TEXT['sdk_dump'], {
-            'type': 'object', 'additionalProperties': False,
-            'properties': {'timeout': {'type': 'number', 'exclusiveMinimum': 0,
-                                       'description': 'Seconds per page of the walk (default 120).'},
-                           'functions': {'type': 'boolean',
-                                         'description': "Each class's own functions and parameters (default true)."},
-                           'file': {'type': 'string',
-                                    'description': ("Write here instead (relative to the server's folder): a "
-                                                    'fresh file from this walk alone, never merged; the '
-                                                    "build's own SDK file is left as it is.")},
-                           'max_chars': {'type': 'integer', 'minimum': 0}},
-        }),
+        'type': 'object', 'additionalProperties': False,
+        'properties': {'mode': {'type': 'string', 'enum': ['shared', 'fresh'],
+                                'description': "shared (default): the build's database; fresh: a private one."},
+                       'seed': {'type': 'boolean',
+                                'description': 'fresh only: fetch and name the labelled functions (default '
+                                               'false: cold).'},
+                       'addr': {'type': 'string', 'description': 'A function start to add first ("0x...").'},
+                       'save': {'type': 'string', 'description': 'A save file of the build, for no target.'},
+                       'module': {'type': 'string', 'description': 'Module name (default: main module).'},
+                       'max_chars': {'type': 'integer', 'minimum': 0}},
     }
 
 
@@ -381,21 +229,6 @@ def host_tools(project: Project | None, read_only: bool) -> list[types.Tool]:
         out.append(types.Tool(name=verb.name, description=verb.description, input_schema=verb.schema(),
                               annotations=annotations))
     return out
-
-
-def game_thread_schema() -> dict:
-    return {
-        'type': 'object', 'additionalProperties': False,
-        'properties': {
-            'action': {'type': 'string', 'enum': ['state', 'find', 'arm', 'off'],
-                       'description': 'state (default), find (read-only check), arm (hook Draw), or off (restore).'},
-            'force': {'type': 'boolean',
-                      'description': 'Override a failed entry check on arm (only when explicitly authorized by user).'},
-            'wait_ms': {'type': 'integer', 'minimum': 0,
-                        'description': 'Milliseconds to wait for find/arm to finish checking (default 2000).'},
-            'timeout': {'type': 'number', 'exclusiveMinimum': 0},
-        },
-    }
 
 
 def mod_schemas() -> dict:
@@ -413,53 +246,42 @@ def mod_schemas() -> dict:
     }
 
 
-def native_member_schema() -> dict:
-    return {'type': 'object', 'additionalProperties': False, 'required': ['object', 'offset', 'type', 'name'],
-            'properties': {
-                'object': {'anyOf': [{'type': 'string'}, {'type': 'integer'}, {'type': 'object'}],
-                           'description': REF_TEXT + ' Its class chain decides the owner.'},
-                'offset': {'anyOf': [{'type': 'integer'}, {'type': 'string'}],
-                           'description': "The member's offset in the object (0x538)."},
-                'type': {'type': 'string', 'description': 'One typed-layout field: "f32", "f64[3]", "ptr".'},
-                'name': {'type': 'string', 'description': 'Letters, digits and _; a trailing ? marks it unconfirmed.'},
-                'timeout': {'type': 'number', 'exclusiveMinimum': 0},
-                'max_chars': {'type': 'integer', 'minimum': 0}}}
-
-
 def tool_list(read_only: bool, native: bool = False) -> list[types.Tool]:
-    """The tools; `native`: the host names a native members file (native_member)."""
+    """The tools, the core's and the engines' sorted by rank (engines.py); `native`: the host names a native
+    members file (an engine tool marked native)."""
     read = types.ToolAnnotations(read_only_hint=True, destructive_hint=False)
-    tools = [types.Tool(name='lua_read', description=CHEAT_SHEET, input_schema=chunk_schema(), annotations=read)]
-    if not read_only:
-        tools.append(types.Tool(name='lua_write', description=WRITE_TEXT, input_schema=chunk_schema(),
-                                annotations=types.ToolAnnotations(read_only_hint=False, destructive_hint=True)))
-    tools.append(types.Tool(name='describe', description=DESCRIBE_TEXT, input_schema=describe_schema(),
-                            annotations=read))
-    for name, (description, schema) in typed_schemas().items():
-        tools.append(types.Tool(name=name, description=description, input_schema=schema, annotations=read))
-    for name, (description, schema) in code_schemas().items():
-        annotations = read if name not in CODE_WRITES_FILES else types.ToolAnnotations(
-            read_only_hint=False, destructive_hint=False)   # the labels file, never the target
-        tools.append(types.Tool(name=name, description=description, input_schema=schema, annotations=annotations))
     file_write = types.ToolAnnotations(read_only_hint=False, destructive_hint=False)   # local file only, never target
-    for name, (description, schema) in export_schemas().items():
-        tools.append(types.Tool(name=name, description=description, input_schema=schema, annotations=file_write))
+    ranked = [(0, types.Tool(name='lua_read', description=CHEAT_SHEET, input_schema=chunk_schema(), annotations=read))]
+    if not read_only:
+        ranked.append((1, types.Tool(name='lua_write', description=WRITE_TEXT, input_schema=chunk_schema(),
+                                     annotations=types.ToolAnnotations(read_only_hint=False, destructive_hint=True))))
+    ranked.append((2, types.Tool(name='describe', description=DESCRIBE_TEXT, input_schema=describe_schema(),
+                                 annotations=read)))
+    for name, (description, schema) in code_schemas().items():
+        annotations = read if name not in CODE_WRITES_FILES else file_write   # the labels file, never the target
+        ranked.append((30, types.Tool(name=name, description=description, input_schema=schema,
+                                      annotations=annotations)))
+    ranked.append((43, types.Tool(name='ida_workspace', description=IDA_WORKSPACE_TEXT,
+                                  input_schema=ida_workspace_schema(), annotations=file_write)))
     if not read_only:
         for name, (description, schema) in mod_schemas().items():
             annotations = read if name == 'mod_list' else types.ToolAnnotations(read_only_hint=False,
                                                                                  destructive_hint=True)
-            tools.append(types.Tool(name=name, description=description, input_schema=schema, annotations=annotations))
-    if native:
-        tools.append(types.Tool(name='native_member', description=NATIVE_MEMBER_TEXT,
-                                input_schema=native_member_schema(), annotations=file_write))
-    tools.append(types.Tool(name='game_thread', description=GAME_THREAD_TEXT, input_schema=game_thread_schema(),
-                            annotations=types.ToolAnnotations(read_only_hint=False, destructive_hint=False)))
-    tools.append(types.Tool(name='status', description=STATUS_TEXT,
-                            input_schema={'type': 'object', 'additionalProperties': False, 'properties': {}},
-                            annotations=read))
-    return tools
+            ranked.append((50, types.Tool(name=name, description=description, input_schema=schema,
+                                          annotations=annotations)))
+    ranked.append((90, types.Tool(name='status', description=STATUS_TEXT,
+                                  input_schema={'type': 'object', 'additionalProperties': False, 'properties': {}},
+                                  annotations=read)))
+    for tool in engines.tools():
+        if tool.native and not native:
+            continue
+        ranked.append((tool.rank, types.Tool(name=tool.name, description=tool.description, input_schema=tool.schema,
+                                             annotations=read if tool.read_only else file_write)))
+    return [tool for _, tool in sorted(ranked, key=lambda pair: pair[0])]
 
 
+# The argument keys whose arrays hold text only; an engine adds its own (engines.Engine.string_lists).
+STRING_LISTS = frozenset({'file', 'bases', 'status'})
 TYPES = {'string': str, 'boolean': bool, 'array': list, 'integer': int, 'number': (int, float), 'object': dict}
 
 
@@ -475,7 +297,7 @@ def check_arguments(schema: dict, arguments: dict) -> str | None:
         kinds = [option['type'] for option in spec['anyOf']] if 'anyOf' in spec else [spec['type']]
         good = any(isinstance(value, TYPES[kind]) and not (kind in ('integer', 'number') and isinstance(value, bool))
                    for kind in kinds)
-        if 'array' in kinds and isinstance(value, list) and key in ('file', 'fields', 'bases', 'status', 'kinds', 'types', 'classes'):
+        if 'array' in kinds and isinstance(value, list) and key in STRING_LISTS | engines.string_lists():
             good = all(isinstance(item, str) for item in value)
         if not good:
             return f'{key} must be {" or ".join(kinds)}, not {type(value).__name__}'
@@ -494,26 +316,6 @@ def _call(arguments: dict) -> dict:
     return {key: arguments[key] for key in ('session', 'timeout', 'max_chars') if key in arguments}
 
 
-# The typed tools' number arguments (a number or "0x..." text, as the code tools take them): their bounds.
-TYPED_NUMBERS = {'read': {'n': (0, None), 'offset': (0, None)}, 'peek': {'n': (1, 64), 'offset': (0, None)}}
-
-TYPED = {
-    'find': lambda tools, a: tools.find(name=a.get('name'), cls=a.get('class'), outer=a.get('outer'),
-                                        exact=a.get('exact', False), live=a.get('live', False), max=a.get('max'),
-                                        **_call(a)),
-    'get': lambda tools, a: tools.get(a['object'], a.get('paths'), elements=a.get('elements'),
-                                      nonzero=a.get('nonzero', False), **_call(a)),
-    'each': lambda tools, a: tools.each(cls=a['class'], fields=a.get('fields'), outer=a.get('outer'),
-                                        live=a.get('live', True), max=a.get('max'), **_call(a)),
-    'peek': lambda tools, a: tools.peek(a['target'], a.get('n'), offset=a.get('offset', 0),
-                                        owner=a.get('owner', False), regions=a.get('regions', True), **_call(a)),
-    'read': lambda tools, a: tools.read(a['target'], a.get('n'), offset=a.get('offset', 0), layout=a.get('layout'),
-                                        **_call(a)),
-    'script': lambda tools, a: tools.script(a['object'], a.get('function'), raw=a.get('raw', False),
-                                            entry=a.get('entry'), to=a.get('to'), match=a.get('match'), **_call(a)),
-}
-
-
 def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', project: Project | None = None,
           worker: bool = False) -> Server:
     """The server. `worker`: run under the reloading front (front.py), which calls the unlisted `__state`
@@ -521,6 +323,7 @@ def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', p
     hosted = host_tools(project, read_only)
     listed = tool_list(read_only, native=tools.names is not None and tools.names.native is not None) + hosted
     verbs = {tool.name: project.verbs[tool.name] for tool in hosted}
+    engine_tools = {tool.name: tool for tool in engines.tools()}
     schemas = {tool.name: tool.input_schema for tool in listed}
 
     def result(answer) -> types.CallToolResult:
@@ -560,22 +363,11 @@ def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', p
             return result(await tools.mod_stop(arguments['name']))
         if name_ == 'mod_list':
             return result(tools.mod_list())
-        if name_ == 'native_member':
-            return result(await tools.native_member(arguments['object'], arguments['offset'], arguments['type'],
-                                                    arguments['name'], timeout=arguments.get('timeout'),
-                                                    max_chars=arguments.get('max_chars')))
-        if name_ in TYPED:
-            for key, (low, high) in TYPED_NUMBERS.get(name_, {}).items():
-                if key in arguments:
-                    value = _number(arguments[key])
-                    if value is None:
-                        return refused(f'{key} must be a number or "0x..." text, not {arguments[key]!r}')
-                    if value < low:
-                        return refused(f'{key} must be at least {low}, not {value}')
-                    if high is not None and value > high:
-                        return refused(f'{key} must be at most {high}, not {value}')
-                    arguments[key] = value
-            return result(await TYPED[name_](tools, arguments))
+        if name_ in engine_tools:
+            try:
+                return result(await engine_tools[name_].call(tools, arguments))
+            except engines.Refused as error:
+                return refused(str(error))
         if name_ in verbs:
             verb = verbs[name_]
             return result(await tools.host_verb(verb, project.path(verb), arguments,
@@ -583,35 +375,15 @@ def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', p
         if name_ in CODE_TEXT:
             call = {key: arguments.pop(key) for key in ('live', 'timeout', 'max_chars') if key in arguments}
             return result(await tools.code_verb(name_.replace('_', '-'), arguments, **call))
-        if name_ == 'export_labels':
-            return result(await tools.export_labels(
-                arguments['file'], module=arguments.get('module'), kinds=arguments.get('kinds', ('exec', 'vtable')),
-                timeout=arguments.get('timeout'), max_chars=arguments.get('max_chars')))
-        if name_ == 'export_layout':
-            return result(await tools.export_layout(
-                arguments['file'], arguments['types'], closure=arguments.get('closure'),
-                timeout=arguments.get('timeout'), max_chars=arguments.get('max_chars')))
-        if name_ == 'assets_export':
-            return result(await tools.assets_export(arguments['classes'], match=arguments.get('match'),
-                                                    max=arguments.get('max'), timeout=arguments.get('timeout'),
-                                                    max_chars=arguments.get('max_chars')))
         if name_ == 'ida_workspace':
             return result(await tools.ida_workspace(mode=arguments.get('mode', 'shared'), seed=arguments.get('seed'),
                                                     addr=arguments.get('addr'), save=arguments.get('save'),
                                                     module=arguments.get('module'),
                                                     max_chars=arguments.get('max_chars')))
-        if name_ == 'sdk_dump':
-            return result(await tools.sdk_dump(timeout=arguments.get('timeout'), functions=arguments.get('functions'),
-                                               file=arguments.get('file'), max_chars=arguments.get('max_chars')))
         if name_ == 'describe':
             return result(await tools.describe(arguments.get('filter'), examples=arguments.get('examples', False),
                                                session=arguments.get('session'),
                                                max_chars=arguments.get('max_chars')))
-        if name_ == 'game_thread':
-            return result(await tools.game_thread(arguments.get('action', 'state'),
-                                                  force=arguments.get('force', False),
-                                                  wait_ms=arguments.get('wait_ms', 2000),
-                                                  timeout=arguments.get('timeout')))
         return result(await tools.status())
 
     extra = f' Host verbs: {", ".join(verbs)} (each runs a project script).' if verbs else ''

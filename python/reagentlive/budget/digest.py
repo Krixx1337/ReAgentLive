@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from ..printers import ref_text
+from ..engines import ref_text
 from .render import DEFAULT_OPTIONS, Options, display, dumps, entries, is_ext, kind
 
 MAX_NAMED_KEYS = 32      # A map with more keys folds them into one path, as an array's elements.

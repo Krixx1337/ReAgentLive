@@ -14,8 +14,9 @@ from reagentlive.cli import parse_arg
 from reagentlive.client import Client
 from reagentlive.log import CallLog
 from reagentlive.mcp import CHEAT_SHEET, build
-from reagentlive.verbs import (EACH_CHUNK, FIND_CHUNK, GAME_THREAD_CHUNK, GET_CHUNK, READ_CHUNK, SCRIPT_CHUNK,
-                               SYMBOLS_CHUNK, Tools)
+from reagentlive.ue.verbs import (EACH_CHUNK, FIND_CHUNK, GAME_THREAD_CHUNK, GET_CHUNK, READ_CHUNK, SCRIPT_CHUNK,
+                                  SYMBOLS_CHUNK)
+from reagentlive.verbs import Tools
 
 
 def mcp_session(fake, body, log_path=None, read_only=False, **client_options):

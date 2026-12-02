@@ -15,7 +15,9 @@ from reagentlive.client import Client
 from reagentlive.code.verbs import labelled
 from reagentlive.log import CallLog
 from reagentlive.mcp import build
-from reagentlive.verbs import GET_CHUNK, NATIVE_MEMBER_CHUNK, Tools
+from reagentlive.ue.export import readable_row
+from reagentlive.ue.verbs import GET_CHUNK, NATIVE_MEMBER_CHUNK
+from reagentlive.verbs import Tools
 from reagentlive.verbs.project import ProjectError, load as load_project
 
 from fake_agent import Error
@@ -108,10 +110,10 @@ def test_the_native_members_file_reads_and_appends(tmp_path, host):
 
 def test_sdk_rows_carry_readable_names(host):
     field = {'kind': 'field', 'owner': 'Pawn', 'field': '_bbb', 'type': 'FloatProperty', 'size': 4, 'readable': 'x'}
-    assert host.sdk_row(dict(field))['readable'] == 'Speed?'
-    assert 'readable' not in host.sdk_row(dict(field, size=8))
+    assert readable_row(host, dict(field))['readable'] == 'Speed?'
+    assert 'readable' not in readable_row(host, dict(field, size=8))
     fn = {'kind': 'function', 'owner': 'Pawn', 'name': '_aaa', 'params': [{'name': '_aaa', 'type': 'IntProperty'}]}
-    row = host.sdk_row(fn)
+    row = readable_row(host, fn)
     assert row['readable'] == 'Health' and row['params'][0]['readable'] == 'Health'
 
 

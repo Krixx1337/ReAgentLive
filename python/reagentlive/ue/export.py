@@ -578,6 +578,30 @@ def sdk_path(module: str, timestamp: int, size: int) -> str:
     return under('sdk', build_key(module, timestamp, size) + '.jsonl')
 
 
+def readable_row(host, row: dict) -> dict:
+    """An SDK file row with `readable` beside its own name (and each param's) from the host's names map
+    (names.HostNames), or none of them."""
+    row.pop('readable', None)
+    for param in row.get('params') or []:
+        if isinstance(param, dict):
+            param.pop('readable', None)
+    if host.map is None:
+        return row
+    host.map.fresh()
+    key = 'field' if row.get('kind') == 'field' else 'name'
+    if isinstance(row.get(key), str):
+        shown = host.map.for_row(row[key], row.get('owner'), row.get('type'), row.get('size'))
+        if shown is not None:
+            row['readable'] = shown
+    if row.get('kind') == 'function':
+        for param in row.get('params') or []:
+            if isinstance(param, dict) and isinstance(param.get('name'), str):
+                shown = host.map.for_row(param['name'], row.get('name'), param.get('type'), param.get('size'))
+                if shown is not None:
+                    param['readable'] = shown
+    return row
+
+
 def _dumps(row: dict) -> str:
     return json.dumps(row, ensure_ascii=False, separators=(',', ':'))
 
@@ -803,8 +827,8 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
     merged: a type or enum seen again replaces its rows (a type's fields with it, and its
     functions when they were walked and read), one not seen is kept, a new one is added. Rows are sorted by
     path (fields by offset, functions by name): one state, one file. functions: each class's own functions.
-    names: the host's names (names.HostNames.sdk_row) giving each row its `readable` name; without it no row
-    keeps one."""
+    names: a row's namer (readable_row over the host's names) giving each row its `readable` name;
+    without it no row keeps one."""
     started = time.monotonic()
     key = _check_outcome(await client.run(chunk=MODULE_KEY_CHUNK, args=[None], timeout=min(timeout, 30.0)))
     module, size, timestamp = key['module'], int(key['size']), int(key['timestamp'])
@@ -950,6 +974,6 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
 __all__ = [
     'DEFAULT_LABELS_TIMEOUT', 'DEFAULT_LAYOUT_TIMEOUT', 'DEFAULT_SDK_TIMEOUT', 'EXEC_LABELS_CHUNK', 'LABEL_KINDS',
     'LAYOUT_ENUMS_CHUNK', 'LAYOUT_TYPES_CHUNK', 'MAX_LAYOUT_TYPES', 'MODULE_KEY_CHUNK', 'SDK_GLOBALS_CHUNK',
-    'SDK_FUNCTIONS', 'SDK_GLOBAL_NAMES', 'SDK_GLOBALS_PATH', 'SDK_PAGE_CHUNK', 'SDK_TICK_CHUNK', 'VTABLE_LABELS_CHUNK', 'dump_sdk', 'export_labels', 'export_layout', 'merge_labels',
+    'SDK_FUNCTIONS', 'SDK_GLOBAL_NAMES', 'SDK_GLOBALS_PATH', 'SDK_PAGE_CHUNK', 'SDK_TICK_CHUNK', 'VTABLE_LABELS_CHUNK', 'dump_sdk', 'export_labels', 'export_layout', 'merge_labels', 'readable_row',
     'sdk_path',
 ]

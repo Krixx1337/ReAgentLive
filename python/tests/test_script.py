@@ -9,7 +9,8 @@ from test_kismet import (Alive, Bytes, GetSpeed, Graph, Greater, Limit, Print, R
 from reagentlive.client import Client
 from reagentlive.log import CallLog
 from reagentlive.ue.kismet import cast, ex
-from reagentlive.verbs import SCRIPT_CHUNK, SYMBOLS_CHUNK, Tools
+from reagentlive.ue.verbs import SCRIPT_CHUNK, SYMBOLS_CHUNK, script
+from reagentlive.verbs import Tools
 
 FN = {'ref': [12, 0, 0x7ff600001000], 'kind': 'ue', 'class': 'Function'}
 GRAPH = {'ref': [13, 0, Graph], 'kind': 'ue', 'class': 'Function'}
@@ -59,7 +60,7 @@ def test_script_decodes_the_bytecode_and_names_its_operands_in_one_more_call(fak
         return {'fn': FN, 'address': 0x7ff600001000, 'name': 'IsFaster', 'owner': 'Mine_C', 'code': compare_code()}
     fake.on(SCRIPT_CHUNK, bytecode)
     fake.on(SYMBOLS_CHUNK, symbols)
-    answer = run(fake, lambda tools: tools.script('Mine_C', 'IsFaster'))
+    answer = run(fake, lambda tools: script(tools, 'Mine_C', 'IsFaster'))
     out = value(answer)
     assert out['function'] == 'Mine_C:IsFaster' and out['ref'] == 'ue:Function@0x7ff600001000#12'
     assert out['size'] == len(compare_code()) and 'stopped' not in out
@@ -85,10 +86,10 @@ def test_script_takes_a_ref_text_entry_to_and_match(fake):
     third = code.index(bytes([ex.LetBool]))
 
     async def body(tools):
-        return (await tools.script('ue:Function@0x7ff600001000#12', match='(SPEED)'),
-                await tools.script('0x7ff600001000', entry=third),
-                await tools.script(FN, to=third),
-                await tools.script(FN, match='nothing like it'))
+        return (await script(tools, 'ue:Function@0x7ff600001000#12', match='(SPEED)'),
+                await script(tools, '0x7ff600001000', entry=third),
+                await script(tools, FN, to=third),
+                await script(tools, FN, match='nothing like it'))
     matched, event, before, none = run(fake, body)
     assert fake.requests[0].args == [FN, None, True, True]     # the ref text arrives as its ref value
     assert fake.requests[2].args[0] == 0x7ff600001000          # hex text as the address
@@ -121,7 +122,7 @@ def test_an_uber_graph_lists_the_events_entering_it(fake):
                 'others': [{'name': 'Tick', 'code': stub(0x20)}, {'name': 'BeginPlay', 'code': stub(9)}]}
     fake.on(SCRIPT_CHUNK, bytecode)
     fake.on(SYMBOLS_CHUNK, symbols)
-    out = value(run(fake, lambda tools: tools.script(GRAPH)))
+    out = value(run(fake, lambda tools: script(tools, GRAPH)))
     assert out['events'] == [{'offset': '+0x9', 'function': 'BeginPlay'}, {'offset': '+0x20', 'function': 'Tick'}]
     assert [row['text'] for row in out['statements']] == ['goto Speed', 'Faster = true', 'return', 'end']
 
@@ -137,11 +138,11 @@ def test_raw_native_unknown_opcodes_and_errors(fake):
     fake.on(SYMBOLS_CHUNK, symbols)
 
     async def body(tools):
-        stopped = await tools.script(FN)
-        raw = await tools.script(FN, raw=True)
+        stopped = await script(tools, FN)
+        raw = await script(tools, FN, raw=True)
         calls['code'] = b''
-        native = await tools.script(FN)
-        missing = await tools.script('missing', 'Nope')
+        native = await script(tools, FN)
+        missing = await script(tools, 'missing', 'Nope')
         return stopped, raw, native, missing
     stopped, raw, native, missing = run(fake, body)
     out = value(stopped)
@@ -163,7 +164,7 @@ def test_a_failed_operand_call_is_the_answer(fake):
         return Error('stale_ref', 'ue: ref 12 (0x7ff600001000) is stale')
     fake.on(SCRIPT_CHUNK, bytecode)
     fake.on(SYMBOLS_CHUNK, stale)
-    answer = run(fake, lambda tools: tools.script(FN))
+    answer = run(fake, lambda tools: script(tools, FN))
     assert not answer.ok and error_of(answer.text)['kind'] == 'stale_ref'
 
 
@@ -177,14 +178,14 @@ def test_unresolved_operands_keep_their_addresses(fake):
         return {'objects': [False], 'properties': [False], 'names': {}}
     fake.on(SCRIPT_CHUNK, bytecode)
     fake.on(SYMBOLS_CHUNK, nothing)
-    out = value(run(fake, lambda tools: tools.script(FN)))
+    out = value(run(fake, lambda tools: script(tools, FN)))
     assert out['function'] == 'F' and 'functions' not in out
     assert [row['text'] for row in out['statements']] == ['fn@0x20000600(prop@0x30000000)']
 
 
 def test_script_refuses_a_negative_entry_or_to_before_any_call(fake):
     async def body(tools):
-        return await tools.script(FN, entry=-1), await tools.script(FN, to=-4)
+        return await script(tools, FN, entry=-1), await script(tools, FN, to=-4)
     entry, to = run(fake, body)
     assert not entry.ok and 'entry must be at least 0' in entry.text
     assert not to.ok and 'to must be at least 0' in to.text
@@ -201,7 +202,7 @@ def test_uber_graph_still_decodes_when_events_unavailable(fake):
                 'code': bytes(graph.b), 'events_note': 'uber graph events unavailable: ue.funcs: layout check failed'}
     fake.on(SCRIPT_CHUNK, bytecode)
     fake.on(SYMBOLS_CHUNK, symbols)
-    out = value(run(fake, lambda tools: tools.script(GRAPH)))
+    out = value(run(fake, lambda tools: script(tools, GRAPH)))
     assert [row['text'] for row in out['statements']] == ['Faster = true', 'return', 'end']
     assert 'events' not in out
     assert 'uber graph events unavailable' in out['note']
@@ -222,7 +223,7 @@ def test_the_vector_structs_size_picks_float_or_double_constants(fake):
     fake.on(SYMBOLS_CHUNK, symbols)
 
     async def body(tools):
-        return await tools.script(FN), await tools.script(FN), await tools.script(FN)
+        return await script(tools, FN), await script(tools, FN), await script(tools, FN)
     floats, doubles, unknown = run(fake, body)
     assert [row['text'] for row in value(floats)['statements']] == ['Vector(1.0, 2.0, 3.0)', 'end']
     assert 'stopped' in value(doubles)

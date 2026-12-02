@@ -41,7 +41,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
-from .printers import ref_text
+from .engines import ref_text
 
 CONFIG = 'reagentlive.json'
 IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
@@ -427,28 +427,6 @@ class HostNames:
                     walk(element, depth + 1)
         walk(value, 0)
         return out
-
-    def sdk_row(self, row: dict) -> dict:
-        """An SDK file row with `readable` beside its own name (and each param's), or none of them."""
-        row.pop('readable', None)
-        for param in row.get('params') or []:
-            if isinstance(param, dict):
-                param.pop('readable', None)
-        if self.map is None:
-            return row
-        self.map.fresh()
-        key = 'field' if row.get('kind') == 'field' else 'name'
-        if isinstance(row.get(key), str):
-            shown = self.map.for_row(row[key], row.get('owner'), row.get('type'), row.get('size'))
-            if shown is not None:
-                row['readable'] = shown
-        if row.get('kind') == 'function':
-            for param in row.get('params') or []:
-                if isinstance(param, dict) and isinstance(param.get('name'), str):
-                    shown = self.map.for_row(param['name'], row.get('name'), param.get('type'), param.get('size'))
-                    if shown is not None:
-                        param['readable'] = shown
-        return row
 
     def status(self) -> dict:
         out = {'config': self.config}

@@ -16,7 +16,8 @@ from reagentlive.client import Client
 from reagentlive.log import CallLog
 from reagentlive.mcp import build
 from reagentlive.ue import assets, export
-from reagentlive.verbs import PEEK_CHUNK, Tools
+from reagentlive.ue.verbs import PEEK_CHUNK
+from reagentlive.verbs import Tools
 
 KEY = {'module': 'Game.exe', 'base': 0x140000000, 'size': 0x10000, 'timestamp': 42}
 

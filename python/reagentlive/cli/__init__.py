@@ -2,19 +2,14 @@
 
     python -m reagentlive run <file.lua | -e chunk> [args...]   one call; args are hex, numbers, JSON or text
     python -m reagentlive describe [filter] [--examples]
-    python -m reagentlive game-thread [state|find|arm|off] [--force] [--wait-ms N]
     python -m reagentlive status
     python -m reagentlive <code verb> [key=value...] [--live A:N]   disasm, xrefs, touches, disp-scan, vcalls,
                                                      sig-check, sig-bytes, labels-sign, labels-port, labels-check
-    python -m reagentlive export-labels --file PATH [--module NAME] [--kinds exec,vtable]
-    python -m reagentlive export-layout --file PATH [--closure N] TYPE...
-    python -m reagentlive sdk-dump [--timeout S] [--no-functions] [--file F]   every loaded type into <home>/sdk/<build key>.jsonl (merged), or F (fresh)
-    python -m reagentlive assets-export [--match T] [--max N] CLASS...   live objects to <home>/assets/<build key>/
     python -m reagentlive ida-workspace [--fresh] [--seed] [--addr A] [--save F] [--module M]   the IDA database to open
     python -m reagentlive verb <name> [key=value...]       a --project host verb (verbs/project.py)
     python -m reagentlive mod run <file.lua>... [--name N]...   tick mods in the foreground until Ctrl+C (mod_run.py)
     python -m reagentlive mcp [--read-only]
-    python -m reagentlive capture [--out DIR] [--sample N]   the ue tests' fixture from a live engine
+    python -m reagentlive <engine command> ...             each engine module's own (engines.py)
 
 Every command takes --pid (else the one process with a live agent) and
 --prefix (the host's status-section prefix), and --project (a host's verbs and scripts folder). A CLI run is its own connection,
@@ -35,7 +30,7 @@ from ..budget import DEFAULT_MAX_CHARS
 from ..budget.result import refusal
 from ..client.client import DROPPED, DEFAULT_PREFIX, DEFAULT_STALL, DEFAULT_TIMEOUT, Client, convert_args
 from ..code import VERBS as CODE_VERBS
-from .. import identity, runtime
+from .. import engines, identity, runtime
 from ..log import CallLog
 from ..runtime import ParentWatch
 from ..verbs import Tools
@@ -96,6 +91,12 @@ def parser() -> argparse.ArgumentParser:
     common.add_argument('--log', default=None, help='the JSONL call log (default REAGENTLIVE_LOG, else logs under REAGENTLIVE_HOME or ~/.reagentlive; "" none)')
     top = Parser(prog='python -m reagentlive', description=__doc__.split('\n\n')[0])
     commands = top.add_subparsers(dest='command', required=True)
+    pending = sorted(engines.commands(), key=lambda command: command.rank)
+
+    def engine_commands(before: int):
+        """The engines' commands ranked before a core command of rank `before` (engines.py)."""
+        while pending and pending[0].rank < before:
+            pending.pop(0).add(commands, common)
     run = commands.add_parser('run', parents=[common], help='run one chunk or file')
     run.add_argument('-e', dest='chunk', help='a chunk to run (after the file, if one is given too)')
     run.add_argument('--file', action='append', default=[], help='another file to run first (repeatable)')
@@ -106,21 +107,14 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument('--max-bytes', type=int, default=0)
     run.add_argument('--write', action='store_true', help='set the mutating bit (writes and engine calls run)')
     run.add_argument('rest', nargs='*', help='<file.lua> unless -e is given, then args')
+    engine_commands(10)
     describe = commands.add_parser('describe', parents=[common], help='list the ops')
     describe.add_argument('filter', nargs='?', default=None)
     describe.add_argument('--examples', action='store_true')
     describe.add_argument('--max-chars', type=int, default=0)
-    gt = commands.add_parser('game-thread', parents=[common],
-                             help='inspect, check, arm or disarm the Unreal game-thread Draw hook')
-    gt.add_argument('action', nargs='?', choices=('state', 'find', 'arm', 'off'), default='state')
-    gt.add_argument('--force', action='store_true', help='override a failed entry check on arm')
-    gt.add_argument('--wait-ms', type=int, default=2000, help='ms to wait for find/arm (default 2000)')
-    gt.add_argument('--timeout', type=float, default=None)
+    engine_commands(30)
     commands.add_parser('status', parents=[common], help="the agent's state")
-    capture = commands.add_parser('capture', parents=[common],
-                                  help="save the ue tests' captured image (needs ue ready, on an engine tick)")
-    capture.add_argument('--out', default=None, help='the root folder (default REAGENTLIVE_HOME, else %%USERPROFILE%%\\.reagentlive)')
-    capture.add_argument('--sample', type=int, default=2000, help='objects sampled across the table (default 2000)')
+    engine_commands(50)
     for verb in CODE_VERBS:
         code = commands.add_parser(verb, parents=[common], help=f'{verb} in the code helper')
         code.add_argument('pairs', nargs='*', metavar='key=value', help="the verb's args")
@@ -128,34 +122,7 @@ def parser() -> argparse.ArgumentParser:
                           help='read A..A+N from the target, not the snapshot (repeatable)')
         code.add_argument('--timeout', type=float, default=None, help="seconds for the helper's answer")
         code.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
-    exp_labels = commands.add_parser('export-labels', parents=[common],
-                                     help='export reflected exec/vtable labels into a labels JSONL file')
-    exp_labels.add_argument('--file', required=True, help='destination labels JSONL file (merged in place)')
-    exp_labels.add_argument('--module', default=None, help='module name or base (default: main module)')
-    exp_labels.add_argument('--kinds', default='exec,vtable', help='comma-separated kinds: exec,vtable')
-    exp_labels.add_argument('--timeout', type=float, default=None, help='seconds per export call (default 300)')
-    exp_labels.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
-    exp_layout = commands.add_parser('export-layout', parents=[common],
-                                     help='export reflected classes, structs, fields and enums into a layout JSONL file')
-    exp_layout.add_argument('--file', required=True, help='destination layout JSONL file')
-    exp_layout.add_argument('--closure', type=int, default=None, help='follow super chains and field references N steps')
-    exp_layout.add_argument('--timeout', type=float, default=None, help='seconds per export batch (default 180)')
-    exp_layout.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
-    exp_layout.add_argument('types', nargs='+', help='class, struct or enum names to export')
-    sdk = commands.add_parser('sdk-dump', parents=[common],
-                              help="walk every loaded class, struct and enum into this build's SDK file (merged)")
-    sdk.add_argument('--timeout', type=float, default=None, help='seconds per page of the walk (default 120)')
-    sdk.add_argument('--no-functions', dest='functions', action='store_false',
-                     help="leave out each class's functions (kept from an earlier dump)")
-    sdk.add_argument('--file', default=None, help="write a fresh, unmerged file here instead of the build's SDK file")
-    sdk.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
-    assets = commands.add_parser('assets-export', parents=[common],
-                                 help="each live object of the classes to its own JSON file (this build's folder)")
-    assets.add_argument('--match', default=None, help='only objects whose name holds this text (any case)')
-    assets.add_argument('--max', type=int, default=None, help='objects written at most (default and cap 2000)')
-    assets.add_argument('--timeout', type=float, default=None, help='seconds per call (default 120)')
-    assets.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
-    assets.add_argument('classes', nargs='+', help='class names (subclasses count)')
+    engine_commands(70)
     ida = commands.add_parser('ida-workspace', parents=[common],
                               help="the IDA database to open for this build (shared, or --fresh)")
     ida.add_argument('--fresh', action='store_true', help='a private, cold database that contributes nothing back')
@@ -164,12 +131,14 @@ def parser() -> argparse.ArgumentParser:
     ida.add_argument('--save', default=None, help='a save file of the build (for no target)')
     ida.add_argument('--module', default=None, help='module name (default: main module)')
     ida.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
+    engine_commands(80)
     verb = commands.add_parser('verb', parents=[common], help="a --project host verb")
     verb.add_argument('name')
     verb.add_argument('pairs', nargs='*', metavar='key=value', help="the verb's args (as run's: hex, numbers, JSON or text)")
     verb.add_argument('--timeout', type=float, default=None)
     verb.add_argument('--deadline-us', type=int, default=None, help="the most one tick holds (default: the verb's)")
     verb.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
+    engine_commands(85)
     mod = commands.add_parser('mod', help='tick mods from a terminal')
     mod_commands = mod.add_subparsers(dest='mod_command', required=True)
     run_mod = mod_commands.add_parser('run', parents=[common],
@@ -177,6 +146,7 @@ def parser() -> argparse.ArgumentParser:
     run_mod.add_argument('files', nargs='+', metavar='file.lua', help='one mod per file')
     run_mod.add_argument('--name', action='append', default=[],
                          help="a mod's name, once per file in order (default: each file's stem)")
+    engine_commands(90)
     mcp = commands.add_parser('mcp', parents=[common], help='serve the MCP tools on stdio')
     mcp.add_argument('--read-only', action='store_true', help='serve no lua_write')
     mcp.add_argument('--name', default='reagentlive', help='the server name clients show')
@@ -184,6 +154,7 @@ def parser() -> argparse.ArgumentParser:
                      help='serve in one process: a change to the Python needs a server restart (default: a front '
                           'process restarts the tools when their Python changes, or on the reload tool)')
     mcp.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)   # started by the front
+    engine_commands(1 << 31)
     return top
 
 
@@ -217,7 +188,12 @@ async def command(args) -> int:
 
 
 async def _command(args, tools, client) -> int:
-    if args.command == 'verb':
+    engine = engines.command(args.command)
+    if engine is not None:
+        answer = await engine.run(args, tools, client)
+        if isinstance(answer, int):
+            return answer
+    elif args.command == 'verb':
         project = args.loaded_project
         verb = project.verbs.get(args.name) if project else None
         if verb is None:
@@ -239,24 +215,12 @@ async def _command(args, tools, client) -> int:
             return 2
         answer = await tools.code_verb(args.command, verb_args, live=args.live, timeout=args.timeout,
                                        max_chars=args.max_chars)
-    elif args.command == 'export-labels':
-        answer = await tools.export_labels(args.file, module=args.module, kinds=args.kinds,
-                                           timeout=args.timeout, max_chars=args.max_chars)
-    elif args.command == 'export-layout':
-        answer = await tools.export_layout(args.file, args.types, closure=args.closure,
-                                           timeout=args.timeout, max_chars=args.max_chars)
     elif args.command == 'mod':
         return await mod_run.run(tools, args.mods)
-    elif args.command == 'sdk-dump':
-        answer = await tools.sdk_dump(timeout=args.timeout, functions=args.functions, file=args.file,
-                                     max_chars=args.max_chars)
     elif args.command == 'ida-workspace':
         answer = await tools.ida_workspace(mode='fresh' if args.fresh else 'shared',
                                            seed=args.seed if args.fresh else None, addr=args.addr, save=args.save,
                                            module=args.module, max_chars=args.max_chars)
-    elif args.command == 'assets-export':
-        answer = await tools.assets_export(args.classes, match=args.match, max=args.max, timeout=args.timeout,
-                                           max_chars=args.max_chars)
     elif args.command == 'run':
         rest = list(args.rest)
         files = list(args.file)
@@ -271,17 +235,6 @@ async def _command(args, tools, client) -> int:
                                  max_rows=args.max_rows, max_bytes=args.max_bytes)
     elif args.command == 'describe':
         answer = await tools.describe(args.filter, examples=args.examples, max_chars=args.max_chars)
-    elif args.command == 'game-thread':
-        answer = await tools.game_thread(args.action, force=args.force, wait_ms=args.wait_ms, timeout=args.timeout)
-    elif args.command == 'capture':
-        from ..ue.capture import CopyFailed, capture_fixture
-        try:
-            summary = await capture_fixture(client, args.out, sample=args.sample)
-        except CopyFailed as error:
-            print(refusal('fault', f'capture failed: {error}'))
-            return 1
-        print(json.dumps(summary))
-        return 0
     else:
         answer = await tools.status()
     print(answer.text)
