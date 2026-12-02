@@ -23,6 +23,7 @@ from dataclasses import dataclass, replace
 
 from .. import assets as assets_module
 from .. import export as export_module
+from .. import ida_workspace as ida_workspace_module
 from .. import identity, kismet, scripts
 from ..budget import DEFAULT_MAX_CHARS, DEFAULT_OPTIONS, Options, render
 from ..client.client import Client, Outcome, convert_args, failed
@@ -526,6 +527,28 @@ class Tools:
         plain = replace(self.options, address_keys=frozenset(), address_suffixes=(),
                         address_list_keys=frozenset())
         return self._answer('assets_export', outcome, session=None, kept=False, max_chars=max_chars, options=plain)
+
+    async def ida_workspace(self, *, mode: str = 'shared', seed: bool | None = None, addr=None,
+                            save: str | None = None, module: str | None = None,
+                            max_chars: int | None = None) -> Answer:
+        """The IDA database to open for the target's build (ida_workspace.py): the build's shared one, made and
+        pre-seeded on first use, or a fresh private one."""
+        started = time.monotonic()
+        notices: list[str] = []
+        try:
+            value = await ida_workspace_module.prepare(self, mode=mode, seed=seed, addr=addr, save=save,
+                                                       module=module)
+            notices = value.pop('notices', [])
+            envelope = {'ok': True, 'value': value}
+        except ValueError as error:
+            envelope = failed(0, 'runtime', f'ida_workspace: {error}')
+        except OSError as error:
+            envelope = failed(0, 'file', f'ida_workspace: {error}')
+        outcome = Outcome(envelope, 0, self.client.connection.generation if self.client.connection else None,
+                          duration_ms=round((time.monotonic() - started) * 1000, 1), notices=notices)
+        plain = replace(self.options, address_keys=frozenset(), address_suffixes=(),
+                        address_list_keys=frozenset())
+        return self._answer('ida_workspace', outcome, session=None, kept=False, max_chars=max_chars, options=plain)
 
     async def close(self):
         """Ends the mods' loops (no on_stop) and the code helper, if one started."""

@@ -10,6 +10,7 @@
     python -m reagentlive export-layout --file PATH [--closure N] TYPE...
     python -m reagentlive sdk-dump [--timeout S] [--no-functions] [--file F]   every loaded type into <home>/sdk/<build key>.jsonl (merged), or F (fresh)
     python -m reagentlive assets-export [--match T] [--max N] CLASS...   live objects to <home>/assets/<build key>/
+    python -m reagentlive ida-workspace [--fresh] [--seed] [--addr A] [--save F] [--module M]   the IDA database to open
     python -m reagentlive verb <name> [key=value...]       a --project host verb (verbs/project.py)
     python -m reagentlive mod run <file.lua>... [--name N]...   tick mods in the foreground until Ctrl+C (mod_run.py)
     python -m reagentlive mcp [--read-only]
@@ -155,6 +156,14 @@ def parser() -> argparse.ArgumentParser:
     assets.add_argument('--timeout', type=float, default=None, help='seconds per call (default 120)')
     assets.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
     assets.add_argument('classes', nargs='+', help='class names (subclasses count)')
+    ida = commands.add_parser('ida-workspace', parents=[common],
+                              help="the IDA database to open for this build (shared, or --fresh)")
+    ida.add_argument('--fresh', action='store_true', help='a private, cold database that contributes nothing back')
+    ida.add_argument('--seed', action='store_true', help='with --fresh: fetch and name the labelled functions')
+    ida.add_argument('--addr', default=None, help='a function start to add first')
+    ida.add_argument('--save', default=None, help='a save file of the build (for no target)')
+    ida.add_argument('--module', default=None, help='module name (default: main module)')
+    ida.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
     verb = commands.add_parser('verb', parents=[common], help="a --project host verb")
     verb.add_argument('name')
     verb.add_argument('pairs', nargs='*', metavar='key=value', help="the verb's args (as run's: hex, numbers, JSON or text)")
@@ -241,6 +250,10 @@ async def _command(args, tools, client) -> int:
     elif args.command == 'sdk-dump':
         answer = await tools.sdk_dump(timeout=args.timeout, functions=args.functions, file=args.file,
                                      max_chars=args.max_chars)
+    elif args.command == 'ida-workspace':
+        answer = await tools.ida_workspace(mode='fresh' if args.fresh else 'shared',
+                                           seed=args.seed if args.fresh else None, addr=args.addr, save=args.save,
+                                           module=args.module, max_chars=args.max_chars)
     elif args.command == 'assets-export':
         answer = await tools.assets_export(args.classes, match=args.match, max=args.max, timeout=args.timeout,
                                            max_chars=args.max_chars)

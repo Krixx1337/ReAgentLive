@@ -1,7 +1,8 @@
 """The v2 MCP server: `lua_read`, `lua_write`, `describe`, `status`, the typed reads (`find`, `get`,
 `each`, `read`, `peek` over the shipped library, and `script`, a function's bytecode decoded) and the code verbs
 (`disasm`, `xrefs`, `touches`, `disp_scan`, `vcalls`, `sig_check`, `sig_bytes`, `labels_sign`, `labels_port`,
-`labels_check`, in the code helper on image snapshots) and the tick mods (`mod_start`, `mod_stop`, `mod_list`,
+`labels_check`, in the code helper on image snapshots), `ida_workspace` (the IDA database to open for this build)
+and the tick mods (`mod_start`, `mod_stop`, `mod_list`,
 which loop in this process) on one client.
 
     python -m reagentlive mcp [--read-only] [--pid N] [--prefix P] [--project DIR] [--no-reload]
@@ -155,6 +156,15 @@ EXPORT_TEXT = {
                       'match: names holding it; at most max (2000) objects a call. Returns dir, counts per class, '
                       'skipped classes and failed objects with why (a class with no objects: why, as its why), never '
                       'the data. Writes only local files.'),
+    'ida_workspace': ("The IDA database to open for the target build: mode shared (default) is the build's "
+                      "own, under <home>/ida/<build key>/, shared by every agent (made on first use: the host's "
+                      'labels ported to a new build, every labelled function plus one level of callees saved and '
+                      'named, capped); fresh is a private, cold one (no names; seed: named like shared) that '
+                      'contributes nothing back. addr: a function to add first (a fresh cold one needs it); save: '
+                      'a save file of the build (no target: the workspace is that save alone). Returns open (the '
+                      'path for the IDA open_database tool; pass its instance_id to every IDA call after), store, '
+                      'agent (pass agent= to rl.fetch, rl.name, rl.finish), created, seeded and ported counts. '
+                      'Writes only local files.'),
 }
 
 MOD_START_TEXT = ('Starts a tick mod: Lua (chunk and/or file) defining on_tick(), and optionally on_start() and '
@@ -311,6 +321,18 @@ def export_schemas() -> dict:
                         'description': 'Objects this call writes at most (2000).'},
                 **common,
             },
+        }),
+        'ida_workspace': (EXPORT_TEXT['ida_workspace'], {
+            'type': 'object', 'additionalProperties': False,
+            'properties': {'mode': {'type': 'string', 'enum': ['shared', 'fresh'],
+                                    'description': "shared (default): the build's database; fresh: a private one."},
+                           'seed': {'type': 'boolean',
+                                    'description': 'fresh only: fetch and name the labelled functions (default '
+                                                   'false: cold).'},
+                           'addr': {'type': 'string', 'description': 'A function start to add first ("0x...").'},
+                           'save': {'type': 'string', 'description': 'A save file of the build, for no target.'},
+                           'module': {'type': 'string', 'description': 'Module name (default: main module).'},
+                           'max_chars': {'type': 'integer', 'minimum': 0}},
         }),
         'sdk_dump': (EXPORT_TEXT['sdk_dump'], {
             'type': 'object', 'additionalProperties': False,
@@ -538,6 +560,11 @@ def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', p
         if name_ == 'assets_export':
             return result(await tools.assets_export(arguments['classes'], match=arguments.get('match'),
                                                     max=arguments.get('max'), timeout=arguments.get('timeout'),
+                                                    max_chars=arguments.get('max_chars')))
+        if name_ == 'ida_workspace':
+            return result(await tools.ida_workspace(mode=arguments.get('mode', 'shared'), seed=arguments.get('seed'),
+                                                    addr=arguments.get('addr'), save=arguments.get('save'),
+                                                    module=arguments.get('module'),
                                                     max_chars=arguments.get('max_chars')))
         if name_ == 'sdk_dump':
             return result(await tools.sdk_dump(timeout=arguments.get('timeout'), functions=arguments.get('functions'),
