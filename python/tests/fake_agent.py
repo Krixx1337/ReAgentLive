@@ -18,7 +18,10 @@ mirrored here. It keeps the real agent's rules where they are cheap
   past either the connection is dropped), the 8 MiB request cap (`limit`),
   an id still in flight (`agent`), and the 2 MiB unsent cap that paces sending;
 - takeover writes the stop request, the old agent's acknowledgement, then
-  the next generation.
+  the next generation;
+- a board beside the section (`FakeBoard`, laid out as `board.h` says), whose
+  rows and events a test sets; a new generation rewrites its header and frees
+  its rows, as the agent does.
 
 Behaviour is scripted per chunk text: `fake.on(chunk, handler)` with `async
 def handler(request, conn)` returning the value, an `Error`, an envelope dict
@@ -55,6 +58,69 @@ NO_ANSWER = object()
 class Error:
     def __init__(self, kind, message, **fields):
         self.body = {'kind': kind, 'message': message, **fields}
+
+
+BOARD_MAGIC = 0x64624C52
+BOARD_BYTES = 64 + 16 * 216 + 256 * 256
+BOARD_STATES = {'queued': 1, 'running': 2, 'idle': 3, 'closing': 4}
+BOARD_KINDS = {'agent': 1, 'call_failed': 2, 'session_open': 3, 'session_close': 4, 'note': 5}
+
+
+class FakeBoard:
+    """`Local\\<prefix>-<pid>-board`, written with the agent's seqlocks (docs/protocol.md, "The board")."""
+
+    def __init__(self, prefix, pid):
+        self.name = f'Local\\{prefix}-{pid}-board'
+        self.section = mmap.mmap(-1, BOARD_BYTES, tagname=self.name)
+        self.next = 0
+
+    def _put(self, fmt, offset, *values):
+        struct.pack_into(fmt, self.section, offset, *values)
+
+    def _lock(self, offset):
+        return struct.unpack_from('<I', self.section, offset)[0]
+
+    def live(self, pid, generation, agent_id):
+        self._put('<I', 0, 0)
+        for slot in range(16):
+            self.free(slot)
+        self._put('<9I', 4, 1, BOARD_BYTES, pid, generation, agent_id, 0, 0, 16, 256)
+        self._put('<I', 0, BOARD_MAGIC)
+
+    def counts(self, connections, sessions):
+        self._put('<II', 24, connections, sessions)
+
+    def row(self, slot, name, state='idle', owner=1, calls=1, ticks=0, last_tick=0, cost=(0, 0, 0), note=''):
+        at = 64 + slot * 216
+        lock = self._lock(at)
+        self._put('<I', at, lock | 1)
+        self._put('<IQQQQIIII', at + 4, BOARD_STATES[state], owner, calls, ticks, last_tick, *cost, 0)
+        self.section[at + 56:at + 120] = name.encode()[:63].ljust(64, b'\0')
+        self.section[at + 120:at + 216] = note.encode()[:95].ljust(96, b'\0')
+        self._put('<I', at, (lock | 1) + 1)
+
+    def free(self, slot):
+        at = 64 + slot * 216
+        lock = self._lock(at)
+        self._put('<I', at, lock | 1)
+        self.section[at + 4:at + 216] = bytes(212)
+        self._put('<I', at, (lock | 1) + 1)
+
+    def push(self, kind, text, session='', tick=0):
+        seq = self.next
+        self.next += 1
+        self._put('<Q', 40, self.next)
+        at = 64 + 16 * 216 + (seq % 256) * 256
+        lock = self._lock(at)
+        self._put('<I', at, lock | 1)
+        self._put('<IQQQ', at + 4, BOARD_KINDS[kind], seq, tick, int(_tick_count()))
+        self.section[at + 32:at + 96] = session.encode()[:63].ljust(64, b'\0')
+        self.section[at + 96:at + 256] = text.encode()[:159].ljust(160, b'\0')
+        self._put('<I', at, (lock | 1) + 1)
+        return seq
+
+    def close(self):
+        self.section.close()
 
 
 class Request:
@@ -281,6 +347,7 @@ class FakeAgent:
         self.pid = os.getpid()
         self.section_name = f'Local\\{self.prefix}-{self.pid}'
         self.section = mmap.mmap(-1, 360, tagname=self.section_name)
+        self.board = FakeBoard(self.prefix, self.pid)
         self.tick_ms = tick_ms
         self.tick = 0
         self.frozen = False
@@ -323,6 +390,7 @@ class FakeAgent:
     async def _live(self, generation, listen=True):
         self.generation = generation
         self.write_header(self.endpoint)
+        self.board.live(self.pid, generation, self.agent_id)
         if listen:
             generation = self.generation
             self.servers = await self.loop.start_serving_pipe(lambda: FakeConn(self, generation),
@@ -400,3 +468,4 @@ class FakeAgent:
             self.thread.join(5)
             self.loop.close()
             self.section.close()
+            self.board.close()

@@ -15,8 +15,8 @@ from reagentlive.client import Client
 from reagentlive.log import CallLog
 from reagentlive.mcp import build
 from reagentlive.verbs import Tools
-from reagentlive.verbs.mods import (DRIVER, DRIVER_DEADLINE_US, MAX_MODS, MAX_STRIKES, MIN_BUDGET_US, START_CHUNK,
-                                   STOP_CHUNK, Mods)
+from reagentlive.verbs.mods import (DRIVER, DRIVER_DEADLINE_US, MAX_MODS, MAX_STRIKES, MIN_BUDGET_US, NOT_READY_HINT,
+                                   START_CHUNK, STOP_CHUNK, Mods)
 
 MOD = 'function on_tick() n = (n or 0) + 1 end'
 
@@ -153,7 +153,7 @@ def test_errors_and_overruns_are_strikes_and_three_turn_the_mod_off(fake):
     row = doc(listed)['mods'][0]
     assert MAX_STRIKES == 3
     assert row['state'] == 'off' and row['strikes'] == 3 and row['restarts'] == 2
-    assert row['last_error'] == {'kind': 'runtime', 'message': 'boom'}
+    assert row['last_error'] == {'kind': 'runtime', 'message': 'boom' + NOT_READY_HINT}   # says how to wait instead
     assert len(calls) == 4
     assert len(requests_for(fake, MOD)) == len(requests_for(fake, START_CHUNK)) == 3   # each restart reloads
     stop = requests_for(fake, STOP_CHUNK)
@@ -523,3 +523,73 @@ def test_on_stop_in_a_session_without_on_tick_does_not_blame_the_connection():
     # A first lap that failed before on_tick existed (a compile error) cleans up in a session without it.
     message = STOP_CHUNK.split("error('", 1)[1].split("', 0)", 1)[0]
     assert 'no on_tick' in message and 'connection' not in message
+
+
+def test_not_ready_from_on_start_waits_without_a_strike_and_backs_off(fake):
+    from reagentlive.verbs.mods import WAIT_BACKOFF
+    starts = []
+
+    async def on_start(request, conn):
+        starts.append((time.monotonic(), request.args))
+        return {'not_ready': 'no world'} if len(starts) <= 5 else None
+    fake.on(START_CHUNK, on_start)
+    calls = driver(fake)
+
+    async def body(mcp, tools):
+        started = doc(await mcp.call_tool('mod_start', {'name': 'm', 'chunk': MOD}))
+        await until(lambda: len(calls) >= 1)
+        return started, doc(await mcp.call_tool('mod_list', {}))['mods'][0]
+    started, row = run_mods(fake, body, wait_scale=0.02)
+    # The first lap answers with the waiting row: a mod can start in a menu.
+    assert started['state'] == 'waiting' and started['waiting'] == 'no world' and started['strikes'] == 0
+    assert row['state'] == 'running' and row['strikes'] == 0 and row['restarts'] == 0 and 'waiting' not in row
+    assert len(starts) == 6 and len(requests_for(fake, MOD)) == 1   # on_start alone is retried
+    assert [args for _, args in starts] == [[True]] + [[False]] * 5   # only the first try announces it
+    gaps = [later - earlier for (earlier, _), (later, _) in zip(starts, starts[1:])]
+    assert WAIT_BACKOFF == (0.5, 1.0, 2.0, 4.0, 5.0)
+    assert gaps[3] > gaps[0] and gaps[4] >= 0.02 * 4.5   # it backs off: 0.5, 1, 2, 4, then 5 s (scaled)
+
+
+def test_not_ready_from_on_tick_runs_on_stop_then_waits_for_on_start(fake):
+    calls = driver(fake, lambda n, request: {'ticks': 2, 'skipped': 0, 'not_ready': True} if n == 2 else None)
+
+    async def body(mcp, tools):
+        await mcp.call_tool('mod_start', {'name': 'm', 'chunk': MOD})
+        await until(lambda: len(calls) >= 3)
+        return doc(await mcp.call_tool('mod_list', {}))['mods'][0]
+    row = run_mods(fake, body, wait_scale=0.02)
+    assert row['state'] == 'running' and row['strikes'] == 0 and row['restarts'] == 0
+    order = [request.chunk for request in fake.requests if request.chunk in (STOP_CHUNK, START_CHUNK, DRIVER)]
+    assert order[:5] == [START_CHUNK, DRIVER, DRIVER, STOP_CHUNK, START_CHUNK]
+    (stop,) = requests_for(fake, STOP_CHUNK)
+    assert stop.args == ['waiting'] and not stop.body.get('close')   # its note on the board
+    assert row['ticks'] >= 3 + 2   # the not-ready lap's ticks count
+
+
+def test_a_strike_notes_the_restart_and_the_off_cleanup_on_the_board(fake):
+    driver(fake, lambda n, request: Error('runtime', 'boom') if n >= 2 else None)
+
+    async def body(mcp, tools):
+        await mcp.call_tool('mod_start', {'name': 'm', 'chunk': MOD})
+        await until(lambda: tools.mods.mods['m'].state == 'off')
+        await until(lambda: len(requests_for(fake, STOP_CHUNK)) == 3)
+    run_mods(fake, body)
+    notes = [request.args[0] for request in requests_for(fake, STOP_CHUNK)]
+    assert notes[0].startswith('restart strikes=1: boom') and notes[1].startswith('restart strikes=2: boom')
+    assert notes[2].startswith('off: boom')
+
+
+def test_mod_list_shows_live_ticks_cost_and_other_clients_mods_from_the_board(fake):
+    driver(fake)
+
+    async def body(mcp, tools):
+        await mcp.call_tool('mod_start', {'name': 'fly', 'chunk': MOD})
+        fake.board.row(0, 'mod:fly', state='running', ticks=90, cost=(20, 18, 44), note='ticks=40 skipped=2')
+        fake.board.row(1, 'mod:theirs', state='running', owner=77, cost=(5, 6, 7), note='ticks=11 skipped=0')
+        fake.board.row(2, 'scan', owner=77)
+        return doc(await mcp.call_tool('mod_list', {}))['mods']
+    mine, theirs = run_mods(fake, body, lap=10.0)
+    assert mine['name'] == 'fly' and mine['ticks'] == 3 + 40 and mine['skipped'] == 1 + 2   # finished laps + this one
+    assert mine['cost_avg_us'] == 18 and mine['cost_max_us'] == 44 and 'owner' not in mine
+    assert theirs == {'name': 'theirs', 'owner': 'other', 'state': 'running', 'cost_avg_us': 6, 'cost_max_us': 7,
+                      'note': 'ticks=11 skipped=0', 'lap_ticks': 11}

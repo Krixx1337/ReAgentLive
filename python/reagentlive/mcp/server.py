@@ -133,11 +133,13 @@ MOD_START_TEXT = ('Starts a tick mod: Lua (chunk and/or file) defining on_tick()
                   'its row, or the error that stopped it. Mods live in this server and end with it or its connection.')
 MOD_STOP_TEXT = ("Stops a tick mod: cancels its loop, runs on_stop() with a full deadline and closes its session "
                  '(it finishes even if this request is cancelled); an off mod is only forgotten.')
-MOD_LIST_TEXT = ('The tick mods: state (running, stopping or off), ticks run and skipped (counted per finished lap, about a '
-                 'minute), strikes, restarts, last error, uptime.')
+MOD_LIST_TEXT = ('The tick mods: state (running, waiting, stopping or off), ticks run and skipped (live), per-tick cost '
+                 '(cost_avg_us, cost_max_us), strikes, restarts, last error, uptime; mods another client runs show '
+                 'as owner: other.')
 
 STATUS_TEXT = ('The live agent: build, generation, tick counter and rate, the last tick\'s kind and age, the '
-               'last game-thread tick, modules and their state, and this server\'s open sessions.')
+               'last game-thread tick, modules and their state, connections, and every named session on its '
+               'board (any client\'s: owner, calls, ticks, per-tick cost, note; mine: this server\'s).')
 def chunk_schema() -> dict:
     return {
         'type': 'object', 'additionalProperties': False,

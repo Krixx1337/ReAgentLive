@@ -12,6 +12,13 @@ agent's own calls. The driver returns when its lap ends (the first after
 `FIRST_LAP`, then `LAP`, always under half the client's call cap) and the
 client runs it again, so no call reaches the cap.
 
+- **Not ready:** `on_start()` or `on_tick()` may return `'not_ready'` (and
+  an optional reason): the mod goes `waiting`, with no strike, and the client
+  runs `on_start()` again after 0.5, 1, 2 and 4 s, then every 5 s, while the
+  connection lives (in the first lap too: `start` answers with the waiting
+  row). From `on_tick()`, `on_stop()` runs first; `on_start()` saying it
+  undoes its own half-work. The wait ends with the first `on_start()` that
+  returns anything else.
 - **Strikes:** an error or an overrun (the VM kills a call past its deadline)
   is a strike: the mod restarts (`on_stop()`, its text, `on_start()`, a fresh
   driver call); that `on_stop()` is best effort (its failure is ignored).
@@ -41,6 +48,11 @@ client runs it again, so no call reaches the cap.
 - **The loop lives here,** in the client's process (the MCP server): mods end
   with its connection (a closed connection kills their calls and sessions;
   no `on_stop` runs) and with the process.
+- **The board:** the driver notes its lap's counts once a second
+  (`rl.note`), restarts, waits and the off cleanup note what happened; the
+  agent's board shows them with each session's per-tick cost to any reader
+  (`reagentlive.board`). `list` merges the board's rows: live ticks, cost,
+  and mods another client runs (`owner: other`).
 """
 from __future__ import annotations
 
@@ -54,6 +66,7 @@ from ..client.client import DEADLINE_HINT, MAX_TIMEOUT, Client, Outcome, Source,
 from ..client.connection import CallFailed, Connection
 from ..client.status import StatusError
 
+ACTIVE = ('running', 'waiting')   # a mod whose loop runs
 MAX_MODS = 2              # running at once (ADR: a count cap, not a sum of deadlines)
 MAX_STRIKES = 3           # errors and overruns before a mod turns off
 MIN_BUDGET_US = 500       # the least fair share of a tick on_tick runs with; less skips the tick
@@ -63,14 +76,26 @@ OVERRUN_HINT = ('; on_tick ran past its deadline: keep it to proxy reads (unreal
 FIRST_LAP = 1.0           # seconds: start answers after it
 LAP = 60.0                # seconds per later driver call
 RESTART_DELAY = 0.5       # seconds before a restart, so a mod failing at once never spins
+WAIT_BACKOFF = (0.5, 1.0, 2.0, 4.0, 5.0)   # seconds before each on_start retry of a waiting mod; the last repeats
+NOT_READY_HINT = ("; if the game is not ready for the mod yet (loading, a menu), return 'not_ready' from on_start "
+                  'or on_tick: it then waits and retries, with no strike')
+LAP_NOTE = re.compile(r'ticks=(\d+) skipped=(\d+)')   # the driver's note: its lap so far
 SESSION_PREFIX = 'mod:'
 NAME = re.compile(r'[A-Za-z0-9_.-]{1,32}')
 DRIVER_PATH = lua_root() / 'mod_driver.lua'
 DRIVER = DRIVER_PATH.read_text(encoding='utf-8')
-START_CHUNK = ("if type(on_tick) ~= 'function' then error('mod: the mod defines no on_tick()', 0) end "
-               'if on_start ~= nil then on_start() end')
+# args: announce (the first try of a wait: the waiting note also goes to the board's events).
+START_CHUNK = ("local announce = ... "
+               "if type(on_tick) ~= 'function' then error('mod: the mod defines no on_tick()', 0) end "
+               'if on_start == nil then return nil end '
+               'local said, why = on_start() '
+               "if said ~= 'not_ready' then return nil end "
+               "rl.note('waiting' .. (why ~= nil and (': ' .. tostring(why)) or ''), announce == true) "
+               'return {not_ready = why ~= nil and tostring(why) or true}')
+# args: a note for the board's events (what happened), or nil.
 # A session without on_tick: the mod's text never loaded there (it failed), or it is not the mod's session.
-STOP_CHUNK = ("if type(on_tick) ~= 'function' then error('mod: no on_tick() in this session: on_stop did not "
+STOP_CHUNK = ("local note = ... if note ~= nil then rl.note(tostring(note), true) end "
+              "if type(on_tick) ~= 'function' then error('mod: no on_tick() in this session: on_stop did not "
               "run', 0) end if on_stop ~= nil then on_stop() end")
 GONE = ("the mod's connection closed or was replaced (a takeover or a reconnect): its session is gone, "
         'on_stop did not run')
@@ -82,7 +107,9 @@ class Mod:
     chunk: str | None
     sources: list[Source]
     started_at: float = field(default_factory=time.monotonic)
-    state: str = 'running'          # running, stopping, stopped, off
+    state: str = 'running'          # running, waiting, stopping, stopped, off
+    waiting: str | None = None      # why it waits (on_start's or on_tick's reason)
+    waits: int = 0                  # on_start retries in this wait
     ticks: int = 0                  # counted per finished lap
     skipped: int = 0
     laps: int = 0
@@ -109,6 +136,8 @@ class Mod:
         out = {'name': self.name, 'state': self.state, 'ticks': self.ticks, 'skipped': self.skipped,
                'strikes': self.strikes, 'restarts': self.restarts,
                'uptime_s': round((self.off_at or time.monotonic()) - self.started_at, 1)}
+        if self.waiting is not None:
+            out['waiting'] = self.waiting
         if self.last_error:
             out['last_error'] = self.last_error
         if self.stop_error:
@@ -138,6 +167,29 @@ def _overrun_hint(outcome: Outcome):
         error['message'] = message.replace(DEADLINE_HINT, '') + OVERRUN_HINT
 
 
+def _not_ready_hint(outcome: Outcome):
+    """A failure of the mod's own code: say how to wait instead (an overrun has its own hint)."""
+    error = outcome.envelope.get('error')
+    message = str(error.get('message', '')) if isinstance(error, dict) else ''
+    if isinstance(error, dict) and error.get('kind') == 'runtime' and not message.startswith('mod: '):
+        error['message'] = message + NOT_READY_HINT
+
+
+def _brief(error: dict | None) -> str:
+    """An error for a board note: its message without the hints."""
+    message = str((error or {}).get('message', ''))
+    return message.replace(NOT_READY_HINT, '').replace(OVERRUN_HINT, '')
+
+
+def _not_ready(outcome: Outcome) -> str | None:
+    """on_start's or the driver's 'not_ready': its reason ('' for none), else None."""
+    value = outcome.envelope.get('value') if outcome.ok else None
+    said = value.get('not_ready') if isinstance(value, dict) else None
+    if said is None or said is False:
+        return None
+    return '' if said is True else str(said)
+
+
 def _strike(outcome: Outcome) -> bool:
     """A failure that is the mod's fault: not a map change, a stall, or the client's refusal to send."""
     kind = outcome.error_kind
@@ -150,15 +202,16 @@ class Mods:
     """The tick mods one client runs. `cap` is the client's call cap (tests shrink it); laps stay under half."""
 
     def __init__(self, client: Client, *, cap: float = MAX_TIMEOUT, first_lap: float = FIRST_LAP, lap: float = LAP,
-                 restart_delay: float = RESTART_DELAY):
+                 restart_delay: float = RESTART_DELAY, wait_scale: float = 1.0):
         self.client, self.cap = client, cap
         self.first_lap, self.lap = min(first_lap, cap / 2), min(lap, cap / 2)
         self.restart_delay = restart_delay
+        self.wait_scale = wait_scale   # tests shrink the not-ready backoff
         self.mods: dict[str, Mod] = {}
         self.closed = False
 
     def running(self) -> list[str]:
-        return sorted(name for name, mod in self.mods.items() if mod.state == 'running')
+        return sorted(name for name, mod in self.mods.items() if mod.state in ACTIVE)
 
     async def start(self, name, *, chunk: str | None = None, file=None) -> dict | Outcome:
         """Starts a mod and waits for its first lap: its row, or the failed outcome that turned it off.
@@ -167,7 +220,7 @@ class Mods:
             raise CallFailed('runtime', f'mod_start: a name is 1-32 of A-Z a-z 0-9 _ . -, not {name!r}')
         while True:
             old = self.mods.get(name)
-            if old is not None and old.state == 'running':
+            if old is not None and old.state in ACTIVE:
                 raise CallFailed('runtime', f'mod {name} is running: mod_stop it first')
             busy = old.busy() if old is not None else []
             if not busy:
@@ -209,8 +262,8 @@ class Mods:
         if mod is None:
             known = ', '.join(sorted(self.mods)) or 'none'
             raise CallFailed('runtime', f'no mod {name!r} (mods: {known})')
-        if mod.state == 'running':
-            mod.state, mod.off_at = 'stopping', time.monotonic()
+        if mod.state in ACTIVE:
+            mod.state, mod.off_at, mod.waiting = 'stopping', time.monotonic(), None
             mod.stopper = asyncio.ensure_future(self._stopping(mod))
         if mod.stopper is not None:
             await asyncio.shield(mod.stopper)
@@ -226,8 +279,32 @@ class Mods:
         if names:
             await asyncio.gather(*(self.stop(name) for name in names), return_exceptions=True)
 
-    def list(self) -> list[dict]:
-        return [self.mods[name].row() for name in sorted(self.mods)]
+    def list(self, board_rows=None) -> list[dict]:
+        """Each mod's row; with the board's rows (reagentlive.board.Row), its live ticks and per-tick cost,
+        and a row for each mod another client runs (`owner: other`)."""
+        shown = {row.name: row for row in board_rows or ()}
+        out = []
+        for name in sorted(self.mods):
+            mod = self.mods[name]
+            row = mod.row()
+            live = shown.pop(mod.session, None)
+            if live is not None:
+                lap = LAP_NOTE.fullmatch(live.note) if mod.state == 'running' else None
+                if lap:
+                    row['ticks'] = mod.ticks + int(lap.group(1))
+                    row['skipped'] = mod.skipped + int(lap.group(2))
+                row.update(cost_avg_us=live.cost_avg_us, cost_max_us=live.cost_max_us)
+            out.append(row)
+        for session, live in sorted(shown.items()):
+            if not session.startswith(SESSION_PREFIX):
+                continue
+            row = {'name': session[len(SESSION_PREFIX):], 'owner': 'other', 'state': live.state,
+                   'cost_avg_us': live.cost_avg_us, 'cost_max_us': live.cost_max_us, 'note': live.note}
+            lap = LAP_NOTE.fullmatch(live.note)
+            if lap:
+                row['lap_ticks'] = int(lap.group(1))
+            out.append(row)
+        return out
 
     async def close(self):
         """Ends every mod's loop and stop without on_stop (the connection is closing); later starts are refused."""
@@ -254,29 +331,45 @@ class Mods:
 
     # The loop
     async def _run(self, mod: Mod):
-        load, lap = True, self.first_lap
+        load, start, lap = True, True, self.first_lap
         try:
             while True:
                 outcome = None
-                if load:   # its text, then on_start
+                if load:   # its text
                     outcome = await self._call(mod, chunk=mod.chunk, sources=mod.sources)
                     if outcome.ok:
-                        outcome = await self._call(mod, chunk=START_CHUNK)
+                        load, outcome = False, None
+                if outcome is None and start:   # on_start, which may say it is not ready
+                    outcome = await self._call(mod, chunk=START_CHUNK, args=[mod.waits == 0])
+                    reason = _not_ready(outcome)
+                    if reason is not None:
+                        await self._wait(mod, reason)
+                        continue
                     if outcome.ok:
-                        outcome = None
+                        start, outcome = False, None
+                        if mod.state == 'waiting':
+                            mod.state = 'running'
+                        mod.waiting, mod.waits = None, 0
                 if outcome is None:
                     outcome = await self._call(mod, chunk=DRIVER, args=[MIN_BUDGET_US, int(lap * 1e6)],
                                                deadline_us=DRIVER_DEADLINE_US, timeout=self.cap)
                     _overrun_hint(outcome)
-                if outcome.ok:
-                    value = outcome.envelope.get('value')
-                    value = value if isinstance(value, dict) else {}
-                    mod.ticks += int(value.get('ticks') or 0)
-                    mod.skipped += int(value.get('skipped') or 0)
-                    mod.laps += 1
-                    load, lap = False, self.lap
-                    mod.started.set()
-                    continue
+                    if outcome.ok:
+                        value = outcome.envelope.get('value')
+                        value = value if isinstance(value, dict) else {}
+                        mod.ticks += int(value.get('ticks') or 0)
+                        mod.skipped += int(value.get('skipped') or 0)
+                        mod.laps += 1
+                        reason = _not_ready(outcome)
+                        if reason is not None:   # on_tick said so: undo, then wait for on_start
+                            await self._call(mod, chunk=STOP_CHUNK, args=['waiting' + (f': {reason}' if reason else '')])
+                            start = True
+                            await self._wait(mod, reason)
+                            continue
+                        lap = self.lap
+                        mod.started.set()
+                        continue
+                _not_ready_hint(outcome)
                 mod.last_error, mod.failure = _error(outcome), outcome
                 if not mod.started.is_set():
                     return await self._off(mod, cleanup=True)
@@ -287,14 +380,25 @@ class Mods:
                 mod.restarts += 1
                 # The session survived: undo before on_start saves its originals again (best effort: its
                 # outcome is not checked; a _Gone still ends the mod).
-                await self._call(mod, chunk=STOP_CHUNK)
+                await self._call(mod, chunk=STOP_CHUNK,
+                                 args=[f"restart strikes={mod.strikes}: {_brief(mod.last_error)}"])
                 await asyncio.sleep(self.restart_delay)
-                load = True
+                load = start = True
         except _Gone as gone:
             mod.last_error, mod.failure = _error(gone.outcome), gone.outcome
             await self._off(mod, cleanup=False)
         finally:
             mod.started.set()
+
+    async def _wait(self, mod: Mod, reason: str):
+        """Not ready: waiting (no strike), start answers, then the backoff before on_start runs again."""
+        if mod.state == 'running':
+            mod.state = 'waiting'
+        mod.waiting = reason
+        mod.started.set()
+        delay = WAIT_BACKOFF[min(mod.waits, len(WAIT_BACKOFF) - 1)]
+        mod.waits += 1
+        await asyncio.sleep(delay * self.wait_scale)
 
     def _alive(self, connection: Connection) -> bool:
         """Still the client's connection, open, and the status header's generation (a takeover shows there
@@ -325,8 +429,8 @@ class Mods:
         return outcome
 
     async def _off(self, mod: Mod, *, cleanup: bool):
-        if mod.state == 'running':
-            mod.state, mod.off_at = 'off', time.monotonic()
+        if mod.state in ACTIVE:
+            mod.state, mod.off_at, mod.waiting = 'off', time.monotonic(), None
         mod.started.set()
         if cleanup:
             await self._stop_call(mod)
@@ -334,7 +438,9 @@ class Mods:
     async def _stop_call(self, mod: Mod):
         """on_stop() in the mod's session (queued behind a cancelled driver call), closing the session."""
         try:
-            outcome = await self._call(mod, chunk=STOP_CHUNK, close=True)
+            note = 'stopped' if mod.state in ('stopping', 'stopped') else \
+                f'off: {_brief(mod.last_error)}'
+            outcome = await self._call(mod, chunk=STOP_CHUNK, args=[note], close=True)
         except _Gone as gone:
             outcome = gone.outcome
         mod.stop_error = None if outcome.ok else _error(outcome)

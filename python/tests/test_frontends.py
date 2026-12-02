@@ -269,9 +269,13 @@ def test_describe_and_status(fake):
     fake.on(MODULES_CHUNK, modules)
 
     async def body(mcp):
-        return (await mcp.call_tool('describe', {'filter': 'mem'}),
-                await mcp.call_tool('describe', {'session': 's'}),
-                await mcp.call_tool('status', {}))
+        plain = await mcp.call_tool('describe', {'filter': 'mem'})
+        globals_ = await mcp.call_tool('describe', {'session': 's'})
+        # The board, as the agent writes it: this server's session and another client's mod.
+        fake.board.row(0, 's', owner=1, calls=2, ticks=2)
+        fake.board.row(1, 'mod:other', state='running', owner=9, ticks=500, cost=(30, 25, 90), note='ticks=480 skipped=0')
+        fake.board.counts(2, 2)
+        return plain, globals_, await mcp.call_tool('status', {})
     plain, globals_, status = mcp_session(fake, body)
     assert 'mem.read(a, n)' in text(plain) and 'globals' not in text(plain)
     assert fake.requests[0].args == ['mem', {'examples': False, 'globals': False}]
@@ -279,7 +283,10 @@ def test_describe_and_status(fake):
     report = json.loads(text(status))
     assert report['generation'] == 1 and report['build'] == 'fake-build' and report['last_tick'] == 'engine'
     assert report['ticks_per_second'] > 10 and report['modules'] == [{'name': 'ue', 'state': 'ready'}]
-    assert report['connected'] is True and report['sessions'] == ['s']
+    assert report['connected'] is True and report['connections'] == 2
+    assert [(row['name'], row['mine'], row['owner']) for row in report['sessions']] == [
+        ('mod:other', False, 9), ('s', True, 1)]   # every client's, mod: first
+    assert report['sessions'][0]['cost_max_us'] == 90 and report['sessions'][0]['note'] == 'ticks=480 skipped=0'
 
 
 def test_status_without_an_agent_says_so():

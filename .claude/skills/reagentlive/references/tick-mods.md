@@ -10,9 +10,10 @@ It writes, so the approval rule for `lua_write` applies (SKILL.md, Rules).
   (ticks run, or the error; `state: stopped` when a `mod_stop` came first).
   `mod_stop` cancels the loop, runs `on_stop()` with a full deadline, and
   closes the session; it finishes even when its own request is cancelled.
-  `mod_list`: state (`running`, `stopping`, `off`), ticks run and skipped
-  (counted per lap, about a minute), strikes, last error, uptime. At most 2
-  run at once.
+  `mod_list`: state (`running`, `waiting`, `stopping`, `off`), ticks run
+  and skipped (live), per-tick cost (`cost_avg_us`, `cost_max_us`, from the
+  agent's board), strikes, last error, uptime, and mods another client runs
+  (`owner: other`). At most 2 run at once.
 - **Budget:** `on_tick()` runs only when the tick's share
   (`rl.budget_us()`) is at least 500 us and at least what the last
   `on_tick()` took, else the tick is skipped: a costly mod gives way while
@@ -32,11 +33,16 @@ It writes, so the approval rule for `lua_write` applies (SKILL.md, Rules).
   its text and `on_start()` again. A `stale_ref` (a map
   change) or a stall (no tick for 30 s) restarts it the same way, free; 3
   strikes turn it off with `on_stop()`. A failure in the first lap (about
-  1 s) turns the mod off at once, no strikes: start it in a match. A map
-  change gives `stale_ref` on the old refs, and the free restart runs
-  `on_start()` to find them again; one that finds no pawn yet (still
-  loading) is a strike, so a long load can turn the mod off: start it
-  again.
+  1 s) turns the mod off at once, no strikes. A map change gives
+  `stale_ref` on the old refs, and the free restart runs `on_start()` to
+  find them again.
+- **Not ready is no strike:** when what the mod needs is not there yet (no
+  pawn: loading, a menu), return `'not_ready'` (and a reason) from
+  `on_start()` or `on_tick()`, never raise. The mod goes `waiting` and
+  `on_start()` runs again after 0.5, 1, 2, 4 s, then every 5 s; from
+  `on_tick()`, `on_stop()` runs first. This works in the first lap too, so
+  a mod can start in a menu. A half-done `on_start()` undoes its own work
+  before it says so.
 - **Idempotent start and stop:** a restart reruns the text and `on_start()`
   in the same session, so save originals once (`orig = orig or read()`) and
   let `on_stop()` work when its objects are gone (after a map change).
@@ -45,6 +51,12 @@ It writes, so the approval rule for `lua_write` applies (SKILL.md, Rules).
   replaced (a takeover): no `on_stop` then, and the mod turns `off` with an
   `agent` error. Never call into a `mod:` session: the call waits behind
   the lap.
+- **Watching:** `rl.note(text [, event])` sets the session's note on the
+  agent's board (the driver already notes `ticks=N skipped=M` once a
+  second). `python -m reagentlive console` shows every agent's sessions,
+  their per-tick cost and a live tail of errors, restarts and notes, from
+  any terminal, read-only (`--json`: one object per line); `status` lists
+  every client's named sessions.
 - **Without an AI:** `python -m reagentlive mod run <file.lua>... [--name N]`
   runs each file as a mod (named by its stem) until Ctrl+C, then stops
   them with `on_stop()`; it prints JSON lines (`start`, `change`, `stop`,
@@ -55,8 +67,10 @@ It writes, so the approval rule for `lua_write` applies (SKILL.md, Rules).
 local function mode(move) return string.match(move.MovementMode.name, '[^:]*$') end
 local F = {Key = {KeyName = 'F'}}
 function on_start()                              -- full deadline: walks and lookups go here
-  pc = unreal.obj(unreal.player_controller())    -- no pawn or controller raises: a strike
-  move = unreal.obj(unreal.pawn()).CharacterMovement
+  local pawn = unreal.pawn()
+  if not pawn then return 'not_ready', 'no pawn' end   -- loading or a menu: wait, no strike
+  pc = unreal.obj(unreal.player_controller())
+  move = unreal.obj(pawn).CharacterMovement
   pc:IsInputKeyDown(F); mode(move)               -- first meets look names up: warm them here
   local _ = move.SetMovementMode                 -- indexing a function warms it, no call
   held, flying = false, false

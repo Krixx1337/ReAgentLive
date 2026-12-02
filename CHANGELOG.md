@@ -21,6 +21,34 @@ line each.
 - **A release opens with a short paragraph** (one to four lines) on what
   it gives the user.
 
+## Unreleased
+
+### New
+
+- **Watch everything live:** `python -m reagentlive console` shows every
+  running agent, its sessions and tick mods with their per-tick cost, and
+  a live tail of errors, restarts and notes. Read-only: it never connects
+  or slows the game; `--json` streams it for other tools.
+- **The agent's board:** any program can read the same live view from a
+  shared section, no connection needed ([protocol](docs/protocol.md#the-board)).
+- **`rl.note(text [, event])`:** a session's own status line on the board.
+- **Mods can wait:** return `'not_ready'` from `on_start()` or `on_tick()`
+  and the mod waits and retries instead of striking out, so it can start
+  in a menu ([tick mods](.claude/skills/reagentlive/references/tick-mods.md)).
+
+### Improved
+
+- **`mod_list` is live:** ticks update every second, with per-tick cost,
+  and mods another client runs show as `owner: other`.
+- **`status` lists every session** on the agent, from any client, with its
+  owner, cost and note.
+
+### Breaking
+
+- **Re-inject the agent** built from this release: the console, live
+  `mod_list` and `status` sessions read its board, which older agents
+  lack.
+
 ## 0.8.0
 
 **A full rewrite, and the biggest release yet.** Ask your AI how any game

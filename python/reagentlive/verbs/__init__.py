@@ -193,9 +193,24 @@ class Tools:
             return self.refused('mod_stop', error)
         return self._json(row, clean)
 
+    def board_rows(self) -> list | None:
+        """The agent's board rows (reagentlive.board), or None with no agent or board to read. Read-only: no call."""
+        view = self.client.view
+        if view is None:
+            try:
+                view = self.client._status()
+            except (CallFailed, StatusError):
+                return None
+        try:
+            board = view.board()
+            return board.rows() if board is not None and board.header() is not None else None
+        except StatusError:
+            return None
+
     def mod_list(self) -> Answer:
-        """Every mod this process runs or turned off: state, ticks run and skipped, strikes, last error, uptime."""
-        return self._json({'mods': self.mods.list()})
+        """Every mod this process runs or turned off (state, ticks run and skipped, per-tick cost, strikes, last
+        error, uptime), and the mods other clients run, from the agent's board."""
+        return self._json({'mods': self.mods.list(self.board_rows())})
 
     async def describe(self, filter: str | None = None, *, examples: bool = False, session: str | None = None,
                        timeout: float | None = None, max_chars: int | None = None) -> Answer:
@@ -215,8 +230,31 @@ class Tools:
                 value['scripts'] = found
         return self.answer('describe', outcome, session=session or None, kept=False, max_chars=max_chars)
 
+    def _board_report(self, view) -> dict:
+        """Every named session on the agent's board (any client's), with `mine` for this client's, and the
+        connection count; or why there is no board."""
+        try:
+            board = view.board()
+            header = board.header() if board is not None else None
+        except StatusError as error:
+            return {'board': str(error)}
+        if header is None:
+            return {'board': 'none written yet'}
+        sessions = []
+        for row in board.rows():
+            entry = row.to_dict()
+            entry['mine'] = row.name in self.client.sessions
+            if not entry['note']:
+                del entry['note']
+            sessions.append(entry)
+        out = {'connections': header.connections, 'sessions': sessions}
+        if header.sessions > len(sessions):
+            out['sessions_not_shown'] = header.sessions - len(sessions)
+        return out
+
     async def status(self) -> Answer:
-        """The agent's state from its status section, the modules from a short call, and this client's sessions."""
+        """The agent's state from its status section, the modules from a short call, and every named session from
+        its board."""
         try:
             view = self.client._status()
             header = view.header()
@@ -260,7 +298,7 @@ class Tools:
             report['modules'] = modules
         connection = self.client.connection
         report['connected'] = bool(connection and connection.alive)
-        report['sessions'] = sorted(self.client.sessions)
+        report.update(self._board_report(view))
         report['code'] = self.code_report()
         if self.names is not None:
             report['names'] = self.names.status()

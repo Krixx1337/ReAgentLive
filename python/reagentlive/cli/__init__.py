@@ -3,6 +3,7 @@
     python -m reagentlive run <file.lua | -e chunk> [args...]   one call; args are hex, numbers, JSON or text
     python -m reagentlive describe [filter] [--examples]
     python -m reagentlive status
+    python -m reagentlive console [--prefix P] [--pid N] [--json]   watch every agent read-only (console.py)
     python -m reagentlive <code verb> [key=value...] [--live A:N]   disasm, xrefs, touches, disp-scan, vcalls,
                                                      sig-check, sig-bytes, labels-sign, labels-port, labels-check
     python -m reagentlive ida-workspace [--fresh] [--seed] [--addr A] [--save F] [--module M]   the IDA database to open
@@ -34,7 +35,7 @@ from .. import engines, identity, runtime
 from ..log import CallLog
 from ..runtime import ParentWatch
 from ..verbs import Tools
-from . import mod_run
+from . import console, mod_run
 
 
 def parse_arg(text: str):
@@ -114,6 +115,10 @@ def parser() -> argparse.ArgumentParser:
     describe.add_argument('--max-chars', type=int, default=0)
     engine_commands(30)
     commands.add_parser('status', parents=[common], help="the agent's state")
+    watch = commands.add_parser('console', help='watch every running agent, read-only, until Ctrl+C')
+    watch.add_argument('--prefix', default=None, help='only agents under this prefix (default: every prefix)')
+    watch.add_argument('--pid', type=int, default=None, help='only the agent in this process')
+    watch.add_argument('--json', action='store_true', help='one JSON object per line instead of the screen')
     engine_commands(50)
     for verb in CODE_VERBS:
         code = commands.add_parser(verb, parents=[common], help=f'{verb} in the code helper')
@@ -285,6 +290,8 @@ def main(argv=None) -> int:
                   backend_options={'loop_factory': runtime.Loop})
         return 0
     utf8_output()
+    if args.command == 'console':
+        return console.run(args.prefix, args.pid, as_json=args.json)
     if args.command == 'mod':
         try:
             args.mods = mod_run.plan(args.files, args.name)

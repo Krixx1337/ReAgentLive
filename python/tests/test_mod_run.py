@@ -11,7 +11,7 @@ from reagentlive.cli import mod_run
 from reagentlive.client import Client
 from reagentlive.log import CallLog
 from reagentlive.verbs import Tools
-from reagentlive.verbs.mods import DRIVER, STOP_CHUNK, Mods
+from reagentlive.verbs.mods import DRIVER, NOT_READY_HINT, STOP_CHUNK, Mods
 from test_mods import MOD, driver, requests_for, until
 
 
@@ -110,7 +110,7 @@ def test_strikes_are_reported_and_the_run_exits_1_once_every_mod_is_off(fake, tm
     assert lines[0]['event'] == 'start' and lines[0]['mod']['state'] == 'running'
     changes = [line['mod'] for line in lines if line['event'] == 'change']
     assert changes and changes[-1]['state'] == 'off' and changes[-1]['strikes'] == 3
-    assert changes[-1]['last_error'] == {'kind': 'runtime', 'message': 'boom'}
+    assert changes[-1]['last_error'] == {'kind': 'runtime', 'message': 'boom' + NOT_READY_HINT}
     assert lines[-1] == {'event': 'exit', 'reason': 'all_off', 'code': 1}
     stop = requests_for(fake, STOP_CHUNK)   # the off cleanup's on_stop ran whole before the exit closed the mods
     assert stop[-1].body['close'] is True and not any(request.id in fake.cancels for request in stop)
