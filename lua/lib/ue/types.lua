@@ -20,7 +20,11 @@
 --   struct among owner's fields (or any owner); returns prop, how, candidates
 --   (nil, why, candidates when zero or ambiguous);
 --   unreal.functions(x): the functions of its class chain and its native
---   interfaces, each {name, owner, fn, flags}; unreal.enum(x): every {name, value} of an enum (by exact
+--   interfaces, each {name, owner, fn, flags, exec_addr?}; unreal.interfaces(x):
+--   the interfaces x's class chain implements, each {interface, class (its
+--   ref), owner (the class declaring it), offset (PointerOffset), and on an
+--   object vtable (the table pointer at that offset), its module and rva};
+--   unreal.addr(x): the address of the object x names; unreal.enum(x): every {name, value} of an enum (by exact
 --   name, the first object of that name that is an enum, or any ref), in
 --   order;
 --   unreal.overrides(x [, {n, offset, first, max}]): the virtual-table slots
@@ -319,7 +323,8 @@ function U.field(x, opts)
   return nil, sformat('no %s field%s%s', what, owner and (' on ' .. owner) or '', hint), found
 end
 
--- The functions of x's class chain: {fn, name, owner, flags}, then those of
+-- The functions of x's class chain: {fn, name, owner, flags, exec_addr (the native entry; absent when 0)},
+-- then those of
 -- each native interface a class of the chain implements, once each:
 -- {fn, name, owner (the interface), flags, interface = true, offset (the
 -- interface part's in an instance)}. ue.call refuses those: through
@@ -333,6 +338,8 @@ function U.functions(x)
     local owner = ue.info(t).name
     for _, f in ipairs(ue.funcs(t)) do
       f.owner = owner
+      local ok, p = pcall(ue.params, f.fn)
+      if ok and p.exec_addr ~= 0 then f.exec_addr = p.exec_addr end
       out[#out + 1] = f
     end
     t = ue.super(t)
@@ -350,6 +357,8 @@ function U.functions(x)
         local owner = ue.info(entry.class).name
         for _, f in ipairs(ue.funcs(entry.class)) do
           f.owner, f.interface, f.offset = owner, true, entry.offset
+          local fine, p = pcall(ue.params, f.fn)
+          if fine and p.exec_addr ~= 0 then f.exec_addr = p.exec_addr end
           out[#out + 1] = f
         end
         P.breathe()
@@ -357,6 +366,59 @@ function U.functions(x)
     end
   end
   return out
+end
+
+-- The interfaces x's class chain implements (UClass::Interfaces, most
+-- derived class first, each interface once): {interface (name), class (its
+-- ref), owner (the class whose list holds it), offset (PointerOffset: where
+-- the interface part sits in an instance)}; on an object (not a class) also
+-- vtable, the qword at that offset (the interface part's virtual table), with
+-- module and rva when an image holds it. A class whose list does not read
+-- gives {owner, error} and the walk goes on up the chain.
+function U.interfaces(x)
+  P.enter()
+  local r = U.ref(x)
+  local object = not P.is_struct(r)
+  local address = object and ue.info(r).address
+  local mods = object and mem.modules() or {}
+  local t, out, seen, depth = U.type(r), {}, {}, 0
+  while t and depth < 64 do
+    local owner = ue.info(t).name
+    local ok, list = pcall(ue.interfaces, t)
+    if not ok then
+      out[#out + 1] = {owner = owner, error = tostring(list)}
+    else
+      for _, entry in ipairs(list) do
+        local key = ue.info(entry.class).index
+        if not seen[key] then
+          seen[key] = true
+          local row = {interface = ue.info(entry.class).name, class = entry.class, owner = owner, offset = entry.offset}
+          if object then
+            local fine, table_addr = pcall(mem.ptr, address + entry.offset)
+            if fine and table_addr then
+              row.vtable = table_addr
+              for k, m in ipairs(mods) do
+                if table_addr >= m.base and table_addr - m.base < m.size then
+                  row.rva, row.module = table_addr - m.base, m.name
+                  break
+                end
+              end
+            end
+          end
+          out[#out + 1] = row
+        end
+      end
+    end
+    t, depth = ue.super(t), depth + 1
+    P.breathe()
+  end
+  return out
+end
+
+-- unreal.addr(x): the address of the object x names (anything unreal.ref takes: a ref, its text, a row, a
+-- proxy), as an integer: what a ref's text carries after '@', without parsing it.
+function U.addr(x)
+  return ue.info(U.ref(x)).address
 end
 
 -- unreal.enum(x): ue.enum of x; an exact name takes the first object so

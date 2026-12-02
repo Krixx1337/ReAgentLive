@@ -4,7 +4,9 @@
 
 - `unreal.ref(x)` takes a ref, its printed text, an address, an exact
   name, or a row holding one as `ref` (a `find` or `each` row, an object
-  field's `get` value); every `unreal.*` function takes the same. A `ue.*`
+  field's `get` value); every `unreal.*` function takes the same.
+  `unreal.addr(x)` gives the object's address as an integer: never parse
+  it out of a ref's text. A `ue.*`
   primitive takes a ref, its text or a result's ref value, not a row: pass
   the row's `.ref` (`ue.info(row.ref)`).
 - An exact name resolves to the first object of that name that is no
@@ -68,9 +70,9 @@
   vtable slot) as RVAs, or why one is `ambiguous` or `not_found`, and
   EngineVersion (`unreal.engine_version()`: `5.3.2-29314046+++UE5+Release-5.3`).
 - **Assets to files:** `assets_export` (CLI `assets-export`) writes each
-  live object of some classes (`CurveFloat`, `DataTable`, `Texture2D`...)
-  to `<home>/assets/<build key>/<Class>/<path>.json` (non-zero values, a
-  DataTable's rows) with an `index.json`, at most 2000 a call (`match`
+  live object of some classes (`CurveFloat`, `DataTable`, `CurveTable`,
+  `Texture2D`...) to `<home>/assets/<build key>/<Class>/<path>.json`
+  (non-zero values, a table's rows) with an `index.json`, at most 2000 a call (`match`
   narrows). Use it instead of a chunk looping `unreal.get` over many
   objects; grep the files, or diff two builds' folders. A class asked
   again replaces its folder; the result is counts and failures, never the
@@ -82,11 +84,21 @@
   cost milliseconds each). A refusal naming `RowMap` means the table's
   native map is not where the stock layout has it: don't read it by hand
   at a guessed offset.
+- **A CurveTable's curves:** `unreal.rows(table, {n, first, match})` too:
+  each row `{curve, keys = {{time, value, interp?}}, interp?, default?,
+  pre_extrap, post_extrap}` (`SimpleCurve`: one `interp` for the curve;
+  `RichCurve`: each key's, tangents on cubic keys). `get` shows its first
+  16 rows under `RowMap`.
 - **List an enum:** `unreal.enum('EName')` gives every `{name, value}`;
   a field's enum value already reads `{value, name}`.
-- `unreal.functions` lists a class chain's functions, then its native
-  interfaces' (`interface = true`); those cannot be called on the object:
-  call the class's own implementation. `get` on a function object (no
+- `unreal.functions` lists a class chain's functions (`exec_addr`: the
+  native entry), then its native interfaces' (`interface = true`); those
+  cannot be called on the object: call the class's own implementation.
+- **An object's interfaces:** `unreal.interfaces(x)` gives each interface
+  its class chain implements: `interface`, `class`, `owner`, `offset`
+  (`PointerOffset`) and, on an object, `vtable` (with `module`, `rva`), the
+  interface part's virtual table: `disasm` its entries instead of scanning
+  for interface tables. `get` on a function object (no
   path) gives its flags, exec RVA and params, out and return marked.
 - **Which virtuals a class overrides:** `unreal.overrides(class)` compares
   its default object's virtual table with its super class's and gives the

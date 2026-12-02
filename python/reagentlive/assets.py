@@ -8,7 +8,7 @@ greps and diffs between builds offline instead of live again.
 `<Class>` is the class asked for (a subclass's object lands there too; its own class is in the file), `<path>`
 the object's path name with each character a file name cannot hold as `_`. `values` is `unreal.get` with
 nonzero (arrays up to 256 elements), nested object refs left out (their name and class stay) so two builds'
-files compare; a DataTable adds `table`, its rows. A read that failed is `{path, error}` in the index and no
+files compare; a DataTable or CurveTable adds `table`, its rows (a curve table's: each curve's keys). A read that failed is `{path, error}` in the index and no
 file. With the host's names on, a file's `names` maps each raw name it holds to its readable one; the values
 stay raw, so files from a blind run and a named one compare.
 
@@ -37,7 +37,7 @@ from .printers import ref_text
 
 MAX_OBJECTS = 2000         # objects one call writes, at most
 PAGE_OBJECTS = 16          # objects one page call reads
-ROW_PAGE = 256             # DataTable rows one call reads (unreal.rows' most)
+ROW_PAGE = 256             # table rows one call reads (unreal.rows' most)
 MAX_ROWS = 10000           # rows a table's file holds, at most
 ELEMENTS = 256             # elements an array, set or map shows (unreal.get's most)
 DEFAULT_TIMEOUT = 120.0    # seconds per call
@@ -80,7 +80,10 @@ local out = {}
 for i, r in ipairs(refs) do
   local ok, v = pcall(unreal.get, r, nil, {nonzero = true, elements = elements})
   if ok then
-    local is_table = pcall(unreal.derives, r, 'DataTable') and unreal.derives(r, 'DataTable')
+    local is_table = false
+    for _, kind in ipairs{'DataTable', 'CurveTable'} do
+      is_table = is_table or (pcall(unreal.derives, r, kind) and unreal.derives(r, kind))
+    end
     if is_table then v.RowMap = nil end   -- get's note on the rows, which the file holds itself
     out[i] = {values = v, table = is_table or nil}
   else
@@ -157,14 +160,15 @@ async def _read_page(client, refs: list, timeout: float) -> list[dict]:
 
 
 async def _read_rows(client, ref, timeout: float) -> dict:
-    """A DataTable's rows, page by page: {row_struct, count, rows, truncated?} or {error}."""
+    """A DataTable's or CurveTable's rows, page by page: {row_struct or curve, count, rows, truncated?} or
+    {error}."""
     rows, first, head = [], 0, {}
     while first is not None and len(rows) < MAX_ROWS:
         outcome = await _call(client, ROWS_CHUNK, [ref, first, ROW_PAGE, ELEMENTS], timeout)
         if not outcome.ok:
             return {'error': _error_text(outcome), 'rows': rows} if rows else {'error': _error_text(outcome)}
         page = outcome.envelope.get('value') or {}
-        head = {'row_struct': page.get('row_struct'), 'count': page.get('count')}
+        head = {key: page[key] for key in ('row_struct', 'curve', 'count') if key in page}
         rows += page.get('rows') or []
         nxt = page.get('next')
         first = nxt if isinstance(nxt, int) and not isinstance(nxt, bool) and nxt > first else None
