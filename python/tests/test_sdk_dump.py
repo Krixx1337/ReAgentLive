@@ -13,12 +13,12 @@ from mcp import Client as McpClient
 
 from conftest import error_of, result_of
 from fake_agent import Error
-from reagentlive import export
 from reagentlive.cli import main as cli_main
 from reagentlive.client import Client
 from reagentlive.client.connection import CallFailed
 from reagentlive.log import CallLog
 from reagentlive.mcp import build
+from reagentlive.ue import export
 from reagentlive.verbs import Tools
 
 IDA_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'ida'))

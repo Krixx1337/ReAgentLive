@@ -25,9 +25,9 @@ import tempfile
 import time
 from collections import deque
 
-from .client.connection import CallFailed
-from .client.snapshot import build_key
-from .paths import under
+from ..client.connection import CallFailed
+from ..client.snapshot import build_key
+from ..paths import under
 
 LABEL_KINDS = frozenset({'exec', 'vtable'})
 LABEL_RANK = {'user': 0, 'global': 1, 'exec': 2, 'interface': 3}

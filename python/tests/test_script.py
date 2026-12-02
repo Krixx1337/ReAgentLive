@@ -7,8 +7,8 @@ from conftest import error_of, result_of
 from fake_agent import Error
 from test_kismet import (Alive, Bytes, GetSpeed, Graph, Greater, Limit, Print, Result, Speed, Vehicle, Wide)
 from reagentlive.client import Client
-from reagentlive.kismet import cast, ex
 from reagentlive.log import CallLog
+from reagentlive.ue.kismet import cast, ex
 from reagentlive.verbs import SCRIPT_CHUNK, SYMBOLS_CHUNK, Tools
 
 FN = {'ref': [12, 0, 0x7ff600001000], 'kind': 'ue', 'class': 'Function'}

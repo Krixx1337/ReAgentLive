@@ -17,7 +17,7 @@ import os
 
 from .._resources import lua_root
 from ..paths import home
-from .snapshot import CopyFailed, _value, copy_image, copy_ranges
+from ..client.snapshot import CopyFailed, _value, copy_image, copy_ranges
 
 SCRIPT = str(lua_root() / 'ue' / 'capture.lua')
 MAIN_MODULE = 'local m = mem.modules()[1]\nreturn {name = m.name, base = m.base, size = m.size}'

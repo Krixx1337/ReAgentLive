@@ -25,6 +25,7 @@ packages = [
     "reagentlive.lua",
     "reagentlive.mcp",
     "reagentlive.printers",
+    "reagentlive.ue",
     "reagentlive.verbs",
 ]
 

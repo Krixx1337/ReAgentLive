@@ -45,9 +45,9 @@ async def check_installed():
 
     import reagentlive
     from reagentlive._resources import source_checkout
-    from reagentlive.client.capture import SCRIPT
     from reagentlive.client.client import library_sources, read_sources
     from reagentlive.scripts import SHIPPED, index, library
+    from reagentlive.ue.capture import SCRIPT
 
     assert sys.prefix != sys.base_prefix, 'Expected a fresh virtual environment'
     package = Path(reagentlive.__file__).resolve().parent

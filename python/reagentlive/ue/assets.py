@@ -27,13 +27,13 @@ import re
 import shutil
 import time
 
-from .budget import DEFAULT_OPTIONS, display
-from .client.connection import CallFailed
-from .client.snapshot import build_key
+from ..budget import DEFAULT_OPTIONS, display
+from ..client.connection import CallFailed
+from ..client.snapshot import build_key
 from .export import (EXPORT_MAX_BYTES, MODULE_KEY_CHUNK, SDK_PAGE_RETRIES, SDK_TICK_CHUNK, SDK_TICK_WAIT,
                      _check_outcome, _deadline_killed, _no_tick, _write_atomic)
-from .paths import under
-from .printers import ref_text
+from ..paths import under
+from ..printers import ref_text
 
 MAX_OBJECTS = 2000         # objects one call writes, at most
 PAGE_OBJECTS = 16          # objects one page call reads

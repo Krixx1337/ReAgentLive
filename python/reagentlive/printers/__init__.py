@@ -5,7 +5,7 @@ and `parse_ref` turns that text into the ref value the module's `ue.ref`-style o
 """
 from __future__ import annotations
 
-from . import ue
+from ..ue import printer as ue
 
 PRINTERS = {'ue': ue.ref_text}
 PARSERS = (ue.parse_ref,)

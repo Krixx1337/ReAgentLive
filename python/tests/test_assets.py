@@ -1,4 +1,4 @@
-"""Tests for assets_export (assets.py, the tool and the CLI verb) and peek (the tool over the fake agent): one
+"""Tests for assets_export (ue/assets.py, the tool and the CLI verb) and peek (the tool over the fake agent): one
 file per object under this build's folder, the index, nested refs left out, DataTable rows paged, failures and
 unknown classes reported, a class asked again replacing its folder, the cap, the names map; peek's rows
 renamed and labelled only when the host's labels hold a signed row."""
@@ -11,10 +11,11 @@ from mcp import Client as McpClient
 
 from conftest import error_of, result_of
 from fake_agent import Error
-from reagentlive import assets, export, names
+from reagentlive import names
 from reagentlive.client import Client
 from reagentlive.log import CallLog
 from reagentlive.mcp import build
+from reagentlive.ue import assets, export
 from reagentlive.verbs import PEEK_CHUNK, Tools
 
 KEY = {'module': 'Game.exe', 'base': 0x140000000, 'size': 0x10000, 'timestamp': 42}

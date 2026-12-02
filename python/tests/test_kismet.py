@@ -1,9 +1,9 @@
-"""The Kismet decoder (reagentlive.kismet) on synthetic bytecode shaped like a compiled
+"""The Kismet decoder (reagentlive.ue.kismet) on synthetic bytecode shaped like a compiled
 Blueprint's: the native decoder's test vectors, so both decoders agree statement for
 statement, plus edge cases. Pointers and names are made up, except in the captured UE4 event."""
 import struct
 
-from reagentlive.kismet import (INLINE_EVENT, NAMES, Object, Operands, Property, Symbols, cast, collect, decode,
+from reagentlive.ue.kismet import (INLINE_EVENT, NAMES, Object, Operands, Property, Symbols, cast, collect, decode,
                                 entries, ex, op_name, real, render)
 
 

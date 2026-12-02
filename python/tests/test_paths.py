@@ -4,9 +4,9 @@ import os
 import pytest
 
 from reagentlive import log, paths
-from reagentlive.client import capture
 from reagentlive.client.connection import CallFailed
 from reagentlive.code import helper
+from reagentlive.ue import capture
 
 
 def test_the_data_folder_and_what_lives_under_it(monkeypatch, tmp_path):

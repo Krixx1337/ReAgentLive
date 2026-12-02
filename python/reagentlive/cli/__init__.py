@@ -274,7 +274,7 @@ async def _command(args, tools, client) -> int:
     elif args.command == 'game-thread':
         answer = await tools.game_thread(args.action, force=args.force, wait_ms=args.wait_ms, timeout=args.timeout)
     elif args.command == 'capture':
-        from ..client.capture import CopyFailed, capture_fixture
+        from ..ue.capture import CopyFailed, capture_fixture
         try:
             summary = await capture_fixture(client, args.out, sample=args.sample)
         except CopyFailed as error:

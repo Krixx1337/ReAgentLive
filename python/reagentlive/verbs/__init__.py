@@ -7,7 +7,7 @@
 
 The typed reads (`find`, `get`, `each`, `read`, `peek`) are thin wrappers over the shipped
 library's `unreal.*` functions (lua/lib/ue/), which every call carries; `script`
-reads a Blueprint function's bytecode in one chunk, decodes it here (kismet.py) and
+reads a Blueprint function's bytecode in one chunk, decodes it here (ue/kismet.py) and
 names its operands in a second. The code verbs (`code`: disasm, xrefs and the rest)
 run in the code helper on image snapshots (reagentlive.code). A host's own verbs come from its `--project`
 folder (verbs/project.py), each a project Lua file run like lua_read. Tick mods (`mod_start`, `mod_stop`,
@@ -21,16 +21,17 @@ import os
 import time
 from dataclasses import dataclass, replace
 
-from .. import assets as assets_module
-from .. import export as export_module
 from .. import ida_workspace as ida_workspace_module
-from .. import identity, kismet, scripts
+from .. import identity, scripts
 from ..budget import DEFAULT_MAX_CHARS, DEFAULT_OPTIONS, Options, render
 from ..client.client import Client, Outcome, convert_args, failed
 from ..client.connection import CallFailed
 from ..client.status import StatusError, tick_count_ms
 from ..code import CodeTools
 from ..log import CallLog
+from ..ue import assets as assets_module
+from ..ue import export as export_module
+from ..ue import kismet
 from .mods import Mods
 
 DESCRIBE_CHUNK = 'local filter, options = ...\nreturn rl.describe(filter, options)'
@@ -520,7 +521,7 @@ class Tools:
 
     async def assets_export(self, classes, *, match: str | None = None, max: int | None = None,
                             timeout: float | None = None, max_chars: int | None = None) -> Answer:
-        """Each live object of the classes to its own JSON file under <home>/assets/<build key>/ (assets.py): a
+        """Each live object of the classes to its own JSON file under <home>/assets/<build key>/ (ue/assets.py): a
         summary back, never the data."""
         started = time.monotonic()
         try:
