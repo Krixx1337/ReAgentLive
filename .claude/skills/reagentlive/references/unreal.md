@@ -137,8 +137,9 @@ return {hp = pawn.Health, x = loc.X, team = pawn.PlayerState.TeamId}
 - Object fields read as proxies (`false` for none); structs as frozen
   copies (`loc.X = 1` raises: `unreal.set` the whole struct, lua_write);
   arrays, sets and maps as `unreal.get` shapes them (`{count, rows, next?}`),
-  frozen: not a list, so `#a` and `a[1]` raise (use `a.count`, `#a.rows`,
-  `a.rows[i]`); 16 elements (`unreal.entries(pawn, 'Field', first, n)` for more;
+  frozen: not a list, so `#a` and `a[1]` raise (use `a.count`,
+  `a.rows[i]`); 16 elements (every one: `unreal.array_bytes(pawn,
+  'Field')`, raw bytes in one read; decoded: `unreal.entries(pawn, 'Field', first, n)`;
   `n` pages that container only: containers nested in its rows keep 16
   unless its fifth argument gives `{elements}`; or read a nested one by
   its path, `'Field[3].Inner'`).

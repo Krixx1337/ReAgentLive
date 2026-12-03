@@ -1,6 +1,7 @@
 """The MCP server and the CLI over the fake agent, and the per-call JSONL log."""
 import asyncio
 import json
+import re
 import time
 
 import pytest
@@ -15,6 +16,7 @@ from reagentlive.cli import parse_arg
 from reagentlive.client import Client
 from reagentlive.log import CallLog
 from reagentlive.mcp import CHEAT_SHEET, build
+from reagentlive.mcp.server import tool_list
 from reagentlive.ue.verbs import (EACH_CHUNK, FIND_CHUNK, GAME_THREAD_CHUNK, GET_CHUNK, READ_CHUNK, SCRIPT_CHUNK,
                                   SYMBOLS_CHUNK)
 from reagentlive.verbs import Tools
@@ -38,6 +40,20 @@ def mcp_session(fake, body, log_path=None, read_only=False, **client_options):
 def text(result):
     """A tool's answer without the `target` key the server names first (test_targets checks it)."""
     return untargeted((True, result.content[0].text))[1]
+
+
+# Concepts the agent dropped (hard deadlines, held mods, skipped ticks, fair shares): no tool text names them.
+REMOVED = ('deadline_us', 'deadline overrun', 'fair share', 'half-tick', 'half tick')
+REMOVED_MOD = REMOVED + ('held', 'skipped')
+
+
+def test_tool_texts_name_no_removed_concepts():
+    for native in (False, True):
+        for tool in tool_list(False, native=native):
+            text = tool.description + ' ' + json.dumps(tool.input_schema)
+            words = REMOVED_MOD if tool.name.startswith('mod_') else REMOVED
+            for word in words:
+                assert not re.search(r'\b' + re.escape(word) + r'\b', text), (tool.name, word)
 
 
 def test_the_tool_list_and_the_read_only_server(fake):

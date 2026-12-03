@@ -49,7 +49,10 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   function once (a first meet looks names up and may yield). `on_tick()`
   then only does proxy reads and calls (`unreal.obj(x).Field`: one tick,
   never yields). `unreal.pawn()` yields even when warm and takes several
-  ticks cold: in `on_tick()` the mod skips those ticks.
+  ticks cold: in `on_tick()` the mod skips those ticks. `unreal.set` and
+  `add` may yield in their lookups (names, objects) before the write, which
+  itself runs on one tick: never read an address before one and write it
+  after. A whole array each tick: `unreal.array_bytes` (one read).
 - **Strikes:** an error or a hang or wall guard kill is a strike and restarts the mod:
   `on_stop()` (best effort: a failing one doesn't stop the restart), then
   its text and `on_start()` again, after 0.5 s. A `stale_ref` (a map
@@ -57,7 +60,9 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   (below); 3 strikes turn it off with `on_stop()`. A failure in the first
   second turns the mod off at once, no strikes. A map change gives
   `stale_ref` on the old refs, and the free restart runs `on_start()` to
-  find them again. Its text, `on_start()` and `on_stop()` each get 10 s at
+  find them again. A failure at the session's memory cap (`session
+  memory`) restarts in a fresh session, without `on_stop()` (it cannot
+  run there): the mod's globals start over. Its text, `on_start()` and `on_stop()` each get 10 s at
   most (then killed, a strike), counted only while they could run: a
   loading screen or a stalled frame pauses that clock.
 - **No game tick is a pause:** a mod runs on game-thread ticks only. Before

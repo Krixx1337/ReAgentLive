@@ -53,12 +53,16 @@ v)` drops every element equal to `v` and `unreal.remove(x, 'Items[3]')`
 one by index, `unreal.unique(x, path)` drops repeats (each gives
 `removed, count`). Past its capacity, `set` and `add` grow an object's own
 array field: the engine copies the whole new content in (op
-`ue.array_set`), sized to exactly the count, so many single `add`s past
-capacity copy as many times: `set` a long list once. An array inside a
+`ue.array_set`), sized by the engine's allocator, so many single `add`s
+past capacity may copy as many times: `set` a long list once. An array inside a
 struct or another container does not grow (the error says how much room
 there is), nor where the game lacks `KismetArrayLibrary`'s
-`SetArrayPropertyByName`. Arrays of strings or other memory-owning elements, and of structs
-the engine does not mark no-destructor and zero-constructed, are refused;
+`SetArrayPropertyByName`. Structs owning memory only through arrays and
+strings go through that copy too (an object's own field), each such
+member given empty (left out, `{}`, `''`); other memory-owning elements
+(strings themselves, `FText`, maps, a struct with unreflected bytes) are
+refused. The lookups before a write (names, objects by name) may yield;
+the write itself runs on one tick;
 a rewritten struct element keeps its unreflected bytes. Only reflected
 members are checked: unreflected bytes (kept ones, or any given to
 `ue.array_set` raw) are copied unchecked, as `mem.write` writes.

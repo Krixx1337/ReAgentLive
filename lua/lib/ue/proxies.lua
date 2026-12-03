@@ -86,9 +86,11 @@ end
 -- read 0 and nil, so they raise and name the members.
 local function container_error(info, data)
   local rows = data.rows and #data.rows or 0
-  return sformat('unreal.obj: %s is %s %s copy {count, rows}, not a list: count is %s and rows holds %d of them '
-                 .. "(unreal.entries(x, '%s', first, n) pages it); use .count, #a.rows or a.rows[i]",
-                 info.path, info.container == 'array' and 'an' or 'a', info.container, tostring(data.count), rows, info.path)
+  return sformat('unreal.obj: %s is %s %s copy {count, rows}, not a list: count is %s and rows holds the first %d '
+                 .. "of them; use .count, and for every element unreal.array_bytes(x, '%s') (an array's raw bytes "
+                 .. "at once) or unreal.entries(x, '%s', first, n) (decoded, 256 a page)",
+                 info.path, info.container == 'array' and 'an' or 'a', info.container, tostring(data.count), rows,
+                 info.path, info.path)
 end
 
 local function frozen_index(self, key)
@@ -158,39 +160,67 @@ local function freeze(data, info)
                            __len = frozen_len, __encode = data, __frozen = info})
 end
 
--- Per class or struct: its fields by name and any case, and (on first
--- use) its functions, kept per session in two generations of TypeCacheMax
--- types: a full one becomes the old one, and a type used from the old one
--- moves back, so the types in use stay. Built outside P.atomic (the type
--- chain breathes), so a cold type may yield, but never inside a read.
+-- Per class or struct: its own fields by name and any case, its parent's
+-- entry (super: one chain shared by every type deriving from it, so a
+-- class costs its own fields only, its engine bases once for all), and (on
+-- first use) its functions; kept per session in two generations of
+-- TypeCacheMax types: a full one becomes the old one, and a type used from
+-- the old one moves back, so the types in use stay. Built outside P.atomic
+-- (the type chain breathes), so a cold type may yield, but never inside a
+-- read.
 local types, old_types, typed = {}, {}, 0
-local function type_of(t)
+local function type_of(t, depth)
   local key = tostring(t)
   local hit = types[key]
   if hit then return hit end
   hit = old_types[key]
   if not hit then
-    local fields, lower, list = {}, {}, {}
-    local s, depth = t, 0
-    while s and depth < 64 do
-      local owner = ue.info(s).name
-      for _, p in ipairs(ue.props(s)) do
-        p.owner = owner
-        if fields[p.name] == nil then
-          fields[p.name] = p
-          list[#list + 1] = p
-          local l = slower(p.name)
-          if lower[l] == nil then lower[l] = p end
-        end
+    local s = (depth or 0) < 64 and ue.super(t) or nil
+    local super = s and type_of(s, (depth or 0) + 1) or nil
+    local owner = ue.info(t).name
+    local fields, lower, own = {}, {}, {}
+    for _, p in ipairs(ue.props(t)) do
+      p.owner = owner
+      if fields[p.name] == nil then
+        fields[p.name] = p
+        own[#own + 1] = p
+        local l = slower(p.name)
+        if lower[l] == nil then lower[l] = p end
       end
-      s, depth = ue.super(s), depth + 1
-      P.breathe()
     end
-    hit = {ref = t, name = ue.info(t).name, fields = fields, lower = lower, list = list}
+    P.breathe()
+    hit = {ref = t, name = owner, fields = fields, lower = lower, own = own, super = super}
   end
   if typed >= TypeCacheMax then types, old_types, typed = {}, types, 0 end
   types[key], typed = hit, typed + 1
   return hit
+end
+
+-- A field of the type's chain by its exact name, or (lower) by its lower-case
+-- name; the most derived first.
+local function chain_field(entry, key, lower)
+  local which = lower and 'lower' or 'fields'
+  while entry do
+    local p = entry[which][key]
+    if p then return p end
+    entry = entry.super
+  end
+end
+
+-- Every field of the type's chain, the most derived first, a name once (made
+-- on demand: a miss's hints, pairs, a struct's warm-up).
+local function list_of(entry)
+  local out, seen = {}, {}
+  while entry do
+    for _, p in ipairs(entry.own) do
+      if not seen[p.name] then
+        seen[p.name] = true
+        out[#out + 1] = p
+      end
+    end
+    entry = entry.super
+  end
+  return out
 end
 
 -- A failed list (a fault, say) raises and is not kept: the next use reads again.
@@ -210,7 +240,7 @@ local function functions_of(entry)
 end
 
 local function field_of(entry, key)
-  return entry.fields[key] or entry.lower[slower(key)] or P.find_field(entry.list, key)
+  return chain_field(entry, key) or chain_field(entry, slower(key), true) or P.find_field(list_of(entry), key)
 end
 
 -- Builds the types a value of p decodes into (structs, in containers too)
@@ -223,7 +253,7 @@ local function warm(p, depth)
     local entry = type_of(p.struct)
     if not entry.warm then
       entry.warm = true
-      for _, m in ipairs(entry.list) do warm(m, depth + 1) end
+      for _, m in ipairs(list_of(entry)) do warm(m, depth + 1) end
     end
   end
   warm(p.inner, depth + 1)
@@ -262,11 +292,11 @@ convert = function(p, v, path)
     if ok then
       local members = true
       for k in next, v do
-        if type(k) ~= 'string' or entry.fields[smatch(k, '^[^@]*')] == nil then members = false break end
+        if type(k) ~= 'string' or chain_field(entry, smatch(k, '^[^@]*')) == nil then members = false break end
       end
       if members then
         local out = {}
-        for k, item in next, v do out[k] = convert(entry.fields[smatch(k, '^[^@]*')], item, path .. '.' .. k) end
+        for k, item in next, v do out[k] = convert(chain_field(entry, smatch(k, '^[^@]*')), item, path .. '.' .. k) end
         return freeze(out, {path = path, struct = entry.name})
       end
     end
@@ -425,7 +455,7 @@ local function lookup(self, meta, key)
     error(sformat('unreal.obj: class %s has no function %s%s', info.name, key, hint), 0)
   end
   local names = {}
-  for i, field in ipairs(entry.list) do names[i] = field.name end
+  for i, field in ipairs(list_of(entry)) do names[i] = field.name end
   for _, name in ipairs(fns.names) do names[#names + 1] = name end
   local hint = check.hint(key, names)
   if hint == '' then hint = '; unreal.fields(x) and unreal.functions(x) list them' end
@@ -470,7 +500,7 @@ local function proxy_pairs(self)
   local meta = getmetatable(self)
   local class, entry = shape(meta, ue.info(meta.__encode))
   if class then return next, {}, nil end  -- a class's or struct's proxy holds no values
-  local list, i = entry.list, 0
+  local list, i = list_of(entry), 0
   return function()
     i = i + 1
     local p = list[i]

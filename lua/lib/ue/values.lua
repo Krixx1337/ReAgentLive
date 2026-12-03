@@ -9,6 +9,9 @@
 -- unreal.entries(x, path [, first [, n [, opts]]]): one page of an array, set
 --   or map, n (256) rows from first; arrays, sets and maps nested in a row
 --   show opts.elements (16) each, as get's do;
+-- unreal.array_bytes(x, path): a whole array's elements as one string of
+--   bytes, then count and element size (one read; unpack at unreal.field's
+--   offsets): the cheap way to scan every element;
 -- unreal.decode(prop, bytes [, opts]): a value from its bytes, as ue.props
 --   describes it.
 -- opts: elements (elements shown per array, set or map: default 16, at most
@@ -785,4 +788,34 @@ function U.entries(x, path, first, n, opts)
   if prop.type == 'ArrayProperty' then return array(prop, bytes, ctx, 0, first or 0, limit, at) end
   if prop.type == 'SetProperty' or prop.type == 'MapProperty' then return container(prop, bytes, ctx, 0, first or 0, limit, at) end
   error(sformat('unreal.entries: %s is %s, no array, set or map', path, prop.type), 2)
+end
+
+-- unreal.array_bytes(x, path): every element of an array as one string of
+-- bytes (count elements of size bytes each, in order), then count and size:
+-- one read for a whole array (16 MiB at most), to unpack with string.unpack
+-- at the offsets unreal.field gives. The path resolves first (may yield);
+-- the header and the elements are then read on one tick.
+function U.array_bytes(x, path)
+  P.enter()
+  local ctx = context()
+  local ok, prop = pcall(P.resolve, x, path, ctx.memo, ctx)
+  if not ok then error(prop, 2) end
+  if prop.type ~= 'ArrayProperty' or not prop.inner or prop.inner.elem_size <= 0 then
+    error(sformat('unreal.array_bytes: %s is %s, no array', tostring(path), tostring(prop.type)), 2)
+  end
+  local done, bytes, count, size = pcall(P.atomic, function()
+    local now, at, holder, base = P.resolve(x, path, ctx.memo, ctx)
+    local header = holder and ue.read(holder, at - base, 16) or mem.read(at, 16)
+    local data, num, max = sunpack('<i8i4i4', header)
+    local each = now.inner.elem_size
+    if num < 0 or max < num or (num > 0 and data == 0) then
+      error(sformat('unreal.array_bytes: %s does not hold a valid array header', path), 0)
+    end
+    if num * each > MaxReadBytes then
+      rl.limit(sformat('unreal.array_bytes: %s holds %d elements of %d bytes, past 16 MiB', path, num, each), 0)
+    end
+    return num > 0 and mem.read(data, num * each) or '', num, each
+  end)
+  if not done then error(bytes, 2) end
+  return bytes, count, size
 end

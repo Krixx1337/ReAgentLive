@@ -3,7 +3,7 @@ past `max_chars`, with `status`, `notices` and `error` first when they matter, a
 a record for the log.
 
 The envelope is `{request_id, ok, value | error, first_tick, last_tick, held_us,
-thread, truncated}`; an error body is `{kind, message, traceback, chunk_line, op,
+held_lua_us, thread, truncated}` (held_lua_us: the Lua part of the longest tick held); an error body is `{kind, message, traceback, chunk_line, op,
 partial}`. A failed call whose rows were emitted before the error carries them
 as `value` beside `error`.
 
@@ -54,7 +54,11 @@ def status(envelope: dict, cut: str | None, session: str | None, options: Option
         parts.append(f'spanned {last - first + 1} ticks')
     held = envelope.get('held_us')
     if isinstance(held, (int, float)) and held > options.tick_budget_us:
-        parts.append(f'held one tick {held} us, over the {options.tick_budget_us} us tick budget')
+        lua = envelope.get('held_lua_us')
+        part = (f' (Lua {lua} us, the rest in engine calls)' if isinstance(lua, (int, float)) and lua < held
+                else '')
+        parts.append(f'held one tick {held} us{part}, over the {options.tick_budget_us} us tick budget '
+                     '(soft: no error; rl.yield() between slow steps spreads it)')
     return '; '.join(parts) if parts else None
 
 

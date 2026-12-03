@@ -73,9 +73,13 @@ line each.
   unless `--write`.
 - **Edit arrays:** `unreal.set` takes a whole array as a Lua list, and
   `unreal.add`, `unreal.remove` and `unreal.unique` change one, for
-  elements that own no memory (structs the engine marks plain). `set` and
-  `add` grow an object's own array past its capacity through the game's
-  own copy, no game function needed ([writes](.claude/skills/reagentlive/references/engine-calls-and-writes.md#writes)).
+  elements that own no memory (structs the engine marks plain), and for
+  structs whose arrays and strings are given empty. `set` and `add` grow
+  an object's own array past its capacity through the game's own copy, no
+  game function needed ([writes](.claude/skills/reagentlive/references/engine-calls-and-writes.md#writes)).
+- **Read a whole array at once:** `unreal.array_bytes(x, path)` gives
+  every element's raw bytes in one read (316 elements in a quarter of a
+  millisecond), with the count and element size.
 
 ### Improved
 
@@ -87,6 +91,8 @@ line each.
   owner, cost and note.
 - **Cheaper mods:** proxy field reads cost 2 to 5 times less, and
   `unreal.alive` about 90 times less, so a tick mod can do far more per tick.
+  A proxy of a new class keeps about 1 KB instead of 50 KB, so a mod can
+  touch hundreds of classes in one session.
 - **`unreal.refs{fn = {...}}`** takes a list of functions in one walk; rows
   say which entries they call (`matched`).
 - **Faster name lookups:** after the first, finding an object by exact name
@@ -106,9 +112,12 @@ line each.
   of Lua on one tick without a yield is killed (the hang guard), or 5 s on
   one tick counting engine calls (the wall guard: a loop of slow engine
   calls). A mod's `on_tick` past its 2 ms is counted as an overrun (a
-  yellow note in the console), never a strike.
+  yellow note in the console), never a strike. A call's status line says
+  how much of a long tick was Lua and how much engine calls.
 - **A session stuck over its memory cap closes:** a call with `close`
-  always runs, and the session collects its garbage after a cap kill.
+  always runs, and the session collects its garbage after a cap kill. A
+  mod failing at the cap restarts in a fresh session instead of failing
+  three times in a second.
 - **Every mod runs when the tick is busy:** calls take turns starting
   first once the tick budget is spent, instead of the newest mods
   waiting.
@@ -121,8 +130,8 @@ line each.
 ### Breaking
 
 - **`#a` and `a[1]` on a proxy array, set or map copy raise** (they read 0
-  and nil before): use `a.count`, `#a.rows` and `a.rows[i]`; page with
-  `unreal.entries`.
+  and nil before): use `a.count` and `a.rows[i]` (the first 16); read every
+  element with `unreal.array_bytes` or page with `unreal.entries`.
 - **The MCP entry takes no `--prefix`:** remove the old `reagentlive` entry
   and run setup again (or delete `--prefix <name>` from its args). With
   several agents live, a call without `target` fails and lists them.

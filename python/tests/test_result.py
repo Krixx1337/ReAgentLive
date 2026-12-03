@@ -19,8 +19,11 @@ def test_envelope_fields_go_to_the_log_not_the_text():
 
 def test_status_spanned_ticks_and_held_over_budget():
     out = render(envelope(1, first_tick=10, last_tick=12, held_us=6200))
-    assert out.text == ('{"status":"spanned 3 ticks; held one tick 6200 us, over the 4000 us tick budget",'
-                        '"result":1}')
+    assert out.text == ('{"status":"spanned 3 ticks; held one tick 6200 us, over the 4000 us tick budget (soft: '
+                        'no error; rl.yield() between slow steps spreads it)","result":1}')
+    engine = render(envelope(1, held_us=26000, held_lua_us=1200))
+    assert engine.text == ('{"status":"held one tick 26000 us (Lua 1200 us, the rest in engine calls), over the 4000 us '
+                           'tick budget (soft: no error; rl.yield() between slow steps spreads it)","result":1}')
     held = render(envelope(1, held_us=6200), options=Options(tick_budget_us=8000))
     assert held.text == '1'
 

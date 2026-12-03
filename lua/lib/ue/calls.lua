@@ -14,14 +14,19 @@
 --   equal to value, or with no value the element path indexes
 --   ('Items[3]'), returns removed, count; unreal.unique(x, path): keeps the
 --   first of each equal element, returns removed, count. Arrays of plain
---   elements only (numbers, bools, enums, names, objects, classes and
---   structs of those the engine marks no-destructor and zero-constructed;
---   a rewritten struct keeps its unreflected bytes). Within the array's
---   capacity the elements are written in place; past it (set, add) the
---   engine copies the whole new content in (op ue.array_set), on its own
---   allocator, sized to exactly the count: many single adds past capacity
---   copy as many times, so set a long list once. Only an object's own array
---   field grows, not one inside a struct or another container;
+--   elements (numbers, bools, enums, names, objects, classes and structs of
+--   those the engine marks no-destructor and zero-constructed; a rewritten
+--   struct keeps its unreflected bytes), or of structs owning memory only
+--   through arrays and strings, which each element gives empty (left out,
+--   {} or '': all zero bytes, nothing to free). Plain elements within the
+--   array's capacity are written in place; past it (set, add), and owning
+--   ones always, the engine copies the whole new content in (op
+--   ue.array_set) on its own allocator, sized as it likes (at least the
+--   count): many single adds past capacity may copy as many times, so set a
+--   long list once. Only an object's own array field grows (or takes owning
+--   elements), not one inside a struct or another container. The lookups
+--   before the write (names, objects by name) may yield; the write itself
+--   runs on one tick;
 -- unreal.name_index(text): a name's {index, number} in the pool, or nil.
 -- x: the object (a ref, its text, an address or an exact name); a class
 -- only for a static function, which runs on its default object. fn: a function ref, or its name ('Name' or
@@ -189,9 +194,32 @@ local function pack_struct(prop, value, name, depth, strings, base_offset)
   return bytes
 end
 
+-- strings when packing an array's elements (element below): an FString or
+-- array inside one packs only empty, as zero bytes (an empty one owns
+-- nothing; the engine's copy makes it its own).
+local Element = {}
+
+-- A Lua value that stands for an empty array or string: nil, false, '', {},
+-- or a read array ({count = 0}).
+local function empty_value(v)
+  if v == nil or v == false or v == '' then return true end
+  if type(v) ~= 'table' then return false end
+  local meta = getmetatable(v)
+  if meta and meta.__frozen then v = meta.__encode end
+  if v.count ~= nil then return v.count == 0 end
+  return next(v) == nil
+end
+
 -- One value's bytes for a property (elem_size bytes; a bool: its byte with the mask set or clear).
 function pack_value(prop, value, name, depth, strings, abs_offset)
   local t = prop.type
+  if strings == Element and (t == 'StrProperty' or t == 'ArrayProperty') then
+    if not empty_value(value) then
+      error(sformat('unreal.call: %s (%s) owns memory: an array element takes it only empty (leave it out, or give '
+                    .. "{} or '')", name, t), 0)
+    end
+    return srep('\0', prop.elem_size)
+  end
   if t == 'BoolProperty' then
     if type(value) ~= 'boolean' then error(sformat('unreal.call: %s takes true or false', name), 0) end
     local mask = prop.mask and prop.mask ~= 0 and prop.mask or 0xFF
@@ -450,11 +478,13 @@ end
 
 -- Arrays (unreal.set of a whole array, add, remove, unique): element bytes
 -- packed from Lua values, then written in the array's own buffer within
--- its capacity, or copied in by the engine past it (ue.array_set). Only plain elements: nothing in them owns memory, so
--- overwriting or dropping one frees nothing and leaks nothing. A struct is
--- plain only when the engine says so (its property's no-destructor flag,
--- and zero-constructed or plain old data): its reflected members alone
--- cannot show unreflected fields that own memory.
+-- its capacity, or copied in by the engine past it (ue.array_set). Plain
+-- elements: nothing in them owns memory, so overwriting or dropping one
+-- frees nothing and leaks nothing. A struct is plain only when the engine
+-- says so (its property's no-destructor flag, and zero-constructed or plain
+-- old data): its reflected members alone cannot show unreflected fields
+-- that own memory. Owning elements (empty_owning) always go through the
+-- engine's copy, which frees the old ones itself.
 local MaxArrayBytes = 1 << 20
 local ZeroConstructor, PlainOldData, NoDestructor = 0x200, 0x40000000, 0x1000000000
 local PlainTypes = {BoolProperty = true, ByteProperty = true, EnumProperty = true, NameProperty = true,
@@ -468,6 +498,27 @@ local function plain_element(prop, depth)
   if (flags & NoDestructor) == 0 or (flags & (ZeroConstructor | PlainOldData)) == 0 then return false end
   for _, m in ipairs(P.members(prop.struct)) do
     if not plain_element(m, depth + 1) then return false end
+  end
+  return true
+end
+
+-- A struct owning memory only through arrays and strings (zero bytes: an
+-- empty one), plain members beside them, or such structs; every 8-aligned
+-- qword holds a reflected member (no unreflected pointer can sit there). The
+-- engine copies it (ue.array_set, the same rule): it destroys the old
+-- elements, and the new ones' containers are given empty.
+local function empty_owning(prop, depth)
+  if prop.type ~= 'StructProperty' or not prop.struct or depth >= MaxStructDepth then return false end
+  local covered = {}
+  for _, m in ipairs(P.members(prop.struct)) do
+    local container = (m.type == 'ArrayProperty' or m.type == 'StrProperty') and m.elem_size == 16
+    if not (container or plain_element(m, depth + 1) or ((m.dim or 1) == 1 and empty_owning(m, depth + 1))) then
+      return false
+    end
+    for at = m.offset, m.offset + m.size - 1 do covered[at // 8] = true end
+  end
+  for q = 0, prop.elem_size // 8 - 1 do
+    if not covered[q] then return false end
   end
   return true
 end
@@ -493,10 +544,10 @@ local function overlay(prop, piece, base, depth)
 end
 
 -- The array at path on x: its property, the address of its TArray, the
--- element size, and how it grows: {ref, name, offset} when it is the own
--- field of the object holding it (x, or the object a pointer on the path
--- leads to; its address that object's plus the field's offset), or nil;
--- raises naming where for anything else.
+-- element size, and how it grows: {ref, name, offset, owning} when it is
+-- the own field of the object holding it (x, or the object a pointer on the
+-- path leads to; its address that object's plus the field's offset), or
+-- nil; raises naming where for anything else.
 local function array_at(x, path, where)
   if type(path) ~= 'string' or path == '' then error(where .. ': give a field path', 3) end
   local ctx = P.context()
@@ -505,12 +556,19 @@ local function array_at(x, path, where)
     error(sformat('%s: %s is no array (%s)', where, path, tostring(prop.type)), 3)
   end
   local inner = prop.inner
-  if not plain_element(inner, 0) then
+  local owning = not plain_element(inner, 0)
+  if owning and not empty_owning(inner, 0) then
     error(sformat('%s: %s holds %s elements, which own memory (or hold what does): only arrays of numbers, bools, '
-                  .. 'enums, names, objects, classes and structs the engine marks plain (no destructor, '
-                  .. 'zero-constructed) are written', where, path, inner.type), 3)
+                  .. 'enums, names, objects, classes, structs the engine marks plain (no destructor, '
+                  .. 'zero-constructed), and structs owning memory only through arrays and strings given empty '
+                  .. '(every qword a reflected member) are written', where, path, inner.type), 3)
   end
-  local grow = holder and prop.offset and at == base + prop.offset and {holder, prop.name, prop.offset} or nil
+  local grow = holder and prop.offset and at == base + prop.offset and {holder, prop.name, prop.offset, owning} or nil
+  if owning and not grow then
+    error(sformat("%s: %s holds %s elements, which own memory: only an object's own array field takes them "
+                  .. "(through the engine's copy), not one inside a struct or another container", where, path,
+                  inner.type), 3)
+  end
   return prop, at, inner.elem_size, grow
 end
 
@@ -524,7 +582,7 @@ end
 
 -- One element's bytes from a Lua value.
 local function element(inner, value, path, where)
-  local ok, piece = pcall(pack_value, inner, value, path, 0, nil, 0)
+  local ok, piece = pcall(pack_value, inner, value, path, 0, Element, 0)
   if not ok then error(as_write(piece, where), 0) end
   if #piece < inner.elem_size then piece = piece .. srep('\0', inner.elem_size - #piece) end
   return piece
@@ -543,9 +601,11 @@ end
 
 -- Writes the elements (bytes) into the array's buffer, then its count;
 -- each write checks the bytes it replaces are still what was read. Past its
--- capacity the engine copies them in instead (grow: array_at's).
+-- capacity, or for owning elements, the engine copies them in instead
+-- (grow: array_at's).
 local function array_write(at, size, header, data, num, max, bytes, path, where, grow)
   local count = #bytes // size
+  if grow and grow[4] then return ue.array_set(grow[1], grow[2], grow[3], bytes) end
   if count > max then
     if not grow then
       error(sformat('%s: %s has room for %d elements (its capacity) and holds %d; %d do not fit, and only an '
@@ -672,7 +732,7 @@ function U.remove(x, path, value)
     local prop = array_at(x, path, 'unreal.remove')
     local v = value ~= nil and looked(prop.inner, value, path, 'unreal.remove')
     return P.atomic(function()
-      local now, at, size = array_at(x, path, 'unreal.remove')
+      local now, at, size, grow = array_at(x, path, 'unreal.remove')
       local inner = now.inner
       local piece = value ~= nil and element(inner, v, path, 'unreal.remove')
       local header, data, num, max, raw = array_now(at, size, path, 'unreal.remove')
@@ -681,7 +741,7 @@ function U.remove(x, path, value)
         if index then return i ~= index end
         return overlay(inner, piece, p, 0) ~= p
       end)
-      return dropped, array_write(at, size, header, data, num, max, kept, path, 'unreal.remove')
+      return dropped, array_write(at, size, header, data, num, max, kept, path, 'unreal.remove', grow)
     end)
   end)
   if not ok then error(removed, 2) end
@@ -694,7 +754,7 @@ function U.unique(x, path)
   local ok, removed, count = pcall(function()
     array_at(x, path, 'unreal.unique')
     return P.atomic(function()
-      local _, at, size = array_at(x, path, 'unreal.unique')
+      local _, at, size, grow = array_at(x, path, 'unreal.unique')
       local header, data, num, max, raw = array_now(at, size, path, 'unreal.unique')
       local seen = {}
       local kept, dropped = filtered(raw, size, function(p)
@@ -702,7 +762,7 @@ function U.unique(x, path)
         seen[p] = true
         return true
       end)
-      return dropped, array_write(at, size, header, data, num, max, kept, path, 'unreal.unique')
+      return dropped, array_write(at, size, header, data, num, max, kept, path, 'unreal.unique', grow)
     end)
   end)
   if not ok then error(removed, 2) end
