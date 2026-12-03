@@ -72,14 +72,6 @@ Register the MCP server, keeping every other entry in the file:
   under **Additional Options (...) > MCP Servers**.
 - **manual:** give the user the JSON; invent no other keys.
 
-Write `console.json`, which makes the Unreal DLL open a status window on
-every inject ([mods](../mods.md#the-status-window)); it keeps an existing
-on/off switch. Ask nothing; tell the user how to turn it off:
-
-```powershell
-C:\reversing\my-target\.reagentlive\venv\Scripts\python.exe -I -m reagentlive.setup console
-```
-
 One entry serves every agent on the machine, whatever game or profile: a
 new game needs no config change. For `read-only` add `"--read-only"`. Add `.reagentlive/` to `.gitignore`. In the workspace's
 `AGENTS.md`, without replacing what the user wrote, point at
@@ -101,9 +93,8 @@ Optional: `-Approval read-only|auto|bypass` (default `auto`),
 `cursor`, `copilot` or `manual`; for Codex or Antigravity pass `manual`
 and register the printed `mcp.server` as in 2a. The script verifies the
 bundle, installs into `.reagentlive/venvs/`, checks it, and writes
-`reagentlive.json`, the MCP config, the workspace's `AGENTS.md` block and
-the user's `console.json` (the status window, on unless the user turned
-it off), keeping unrelated entries. Follow any `manual_cleanup` it prints. Running
+`reagentlive.json`, the MCP config and the workspace's `AGENTS.md` block,
+keeping unrelated entries. Follow any `manual_cleanup` it prints. Running
 it again is safe.
 
 ## 3. Check the installation
@@ -210,13 +201,12 @@ Tell installed checks apart from a live check:
 │              <game exe>\: drop .lua files here;       │
 │              they start on inject (the folder         │
 │              appears after the first inject)          │
-│  ✓ Window    a status window opens on inject          │
-│              (on/off: "console" in console.json)      │
+│  ✓ Log       log.txt in that folder, every inject     │
 │                                                       │
 │  ⚡ Reload MCP in <project>, load the DLL into your   │
 │     offline target, and ask what to inspect.          │
 └───────────────────────────────────────────────────────┘
 ```
 
-For the Mods and Window lines, point a player at the gamer guide,
-[mods](../mods.md): the folder, what the window shows and its common errors.
+For the Mods and Log lines, point a player at the gamer guide,
+[mods](../mods.md): the folder, the log and its common errors.

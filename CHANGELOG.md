@@ -38,26 +38,6 @@ line each.
   once; a loading screen or a stalled frame pauses them (their 10 s
   start and stop caps too) instead of striking them out
   ([tick mods](.claude/skills/reagentlive/references/tick-mods.md)).
-- **Watch everything live:** `python -m reagentlive console` shows every
-  running agent (exe, uptime, tick armed, the mods' share of the tick, Lua
-  memory), its sessions and tick mods (state, why one waits or went off,
-  strikes, restarts, cost, uptime), and a live tail of errors, restarts and
-  notes, a mod's repeated notes on one line, in colour (mod states, errors
-  red; Rich is now installed with ReAgentLive). Read-only: it never connects
-  or slows the game. It opens in a **player view**: each game's state in
-  a word, its mods in plain words (broken first, with what to do: "line 3
-  has a typo. Fix the file, then re-inject."), the mods' share of a frame,
-  and what just happened, in the game's own titled window
-  ([mods](docs/mods.md#the-status-window)). `--details` shows the raw
-  developer view, `--verbose` adds owners, calls and the endpoint,
-  `--json` streams every field for other tools.
-- **A status window on every load:** the Unreal DLL opens the console
-  when it loads, so you see your mods start and fail without a terminal.
-  It closes a few seconds after the game exits, or stays open with the
-  reason after a crash or an error (its own failure included). Setup turns
-  it on; set `"console": false` in `console.json` to turn it off; its
-  `"command"` must start with the full path to Python
-  ([mods](docs/mods.md#the-status-window)).
 - **The agent's board:** any program can read the same live view from a
   shared section, no connection needed ([protocol](docs/protocol.md#the-board)).
 - **A log of your mods:** each inject of a prebuilt DLL writes `log.txt`
@@ -128,7 +108,7 @@ line each.
   of Lua on one tick without a yield is killed (the hang guard), or 5 s on
   one tick counting engine calls (the wall guard: a loop of slow engine
   calls). A mod's `on_tick` past its 2 ms is counted as an overrun (a
-  yellow note in the console), never a strike. A call's status line says
+  `slow:` line in the log), never a strike. A call's status line says
   how much of a long tick was Lua and how much engine calls.
 - **A session stuck over its memory cap closes:** a call with `close`
   always runs, and the session collects its garbage after a cap kill. A
@@ -168,6 +148,12 @@ line each.
 
 ### Breaking
 
+- **No status window and no `console` command:** the Unreal DLL no longer
+  opens a window on inject, and `python -m reagentlive console` is gone:
+  read `log.txt` in the game's mods folder instead
+  ([mods](docs/mods.md#the-log)), or `mod_list`. Delete `console.json`
+  from your `.reagentlive` folder; setup no longer writes it, and Rich is
+  no longer installed.
 - **Fewer tools; a chunk does the rest.** The MCP tools are now
   `lua_read`, `lua_write`, `describe`, `targets`, `bytecode`, the code
   tools, `export_labels`, `export_layout`, `ida_workspace`, `sdk_dump`,
@@ -189,7 +175,7 @@ line each.
   - Host verbs and `verbs.py` are gone: run a project script with
     `lua_read file=...` (`describe` lists them); a project's game list moves
     to `names.targets` in `reagentlive.json`.
-- **The CLI is `mcp`, `tool` and `console`:** `run`, `describe`, `status`,
+- **The CLI is `mcp` and `tool`:** `run`, `describe`, `status`,
   the code-verb commands, `ida-workspace`, `verb`, `mod start/stop/list`,
   `game-thread`, `export-labels`, `export-layout`, `sdk-dump` and
   `assets-export` are gone: use `tool <name> key=value` (`tool lua_read

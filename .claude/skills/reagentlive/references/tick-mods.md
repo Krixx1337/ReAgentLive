@@ -22,7 +22,7 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   per-tick cost (`cost_avg_us`, `cost_max_us`), note, `last_error`. At
   most 4 run at once.
 - **Budget:** `on_tick()` has 2 ms of Lua a tick, soft: past it the
-  row counts an `overrun` (the first one a `slow:` board event), never a
+  row counts an `overrun` (the first one a `slow:` log line), never a
   strike. Time inside engine calls never counts. The time kills (a
   strike each): the hang guard, 500 ms of Lua on one tick without a
   yield, and the wall guard, 5 s on one tick with engine calls counted (a
@@ -91,13 +91,9 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   refuses it.
 - **Watching:** `rl.note(text)` writes one line to the host's log (the
   prebuilt DLLs' `mods/<exe>/log.txt`, with every mod's start, error,
-  restart and stop; kit hosts: their own log). `python -m reagentlive console` shows every agent and
-  its mods (state, why one waits, strikes, restarts, cost, uptime) and a
-  live tail of starts, waits, restarts, errors and notes, from any
-  terminal, read-only (`--verbose`: owners and calls; `--json`: one object
-  per line); `targets` counts its mods. The console's
-  default player view rewrites states and events in plain words for
-  players; read raw texts with `--details` or `--json`.
+  restart and stop; kit hosts: their own log); `Get-Content -Wait` on it
+  follows it live. `mod_list` gives each mod's state, strikes, restarts
+  and per-tick cost; `targets` counts the mods.
 - **Without an AI:** `python -m reagentlive tool mod_start name=m file=m.lua
   --write` starts a mod from a file and exits once it runs; `tool mod_list`
   and `tool mod_stop name=m` work from any terminal, later.
@@ -138,7 +134,7 @@ end
 
 - **The folder:** `%USERPROFILE%\.reagentlive\mods\<exe name without
   .exe>\` (`REAGENTLIVE_HOME` replaces `%USERPROFILE%\.reagentlive`), made
-  on inject and named in a board event (`autoload: folder ...`). Every
+  on inject and named in its log (`mods folder: ...`). Every
   `.lua` directly in it is one mod named after its file (characters
   outside `A-Z a-z 0-9 _ . -` as `_`, 32 at most), started in name order
   on every inject. Disable one by renaming it (`fly.lua.off`) or moving it
@@ -156,14 +152,13 @@ end
   client stops them, at most 4 (a file past that is `off`).
 - **Failures:** a file that cannot be read or started is an `off` row with
   its `last_error`; the rest still load.
-- **Status window:** the Unreal DLL opens `reagentlive console` on inject
-  when `console.json` (beside `mods\`) has `"console": true`; it closes
-  with the game unless something failed. Toggle it when the user asks by
-  flipping `console` only; never write `command`
-  ([mods](../../../../docs/mods.md#the-status-window)).
+- **The log:** `log.txt` in the folder, fresh on every inject (the last
+  one kept as `log.prev.txt`; a second process of the game writes
+  `log-<pid>.txt`): read it first when a folder mod misbehaves
+  ([mods](../../../../docs/mods.md#the-log)).
 - **Crash guard:** a marker in the folder lives from the start until the
   mods ran about 5 s of game ticks. Found on the next inject (another
-  process), autoload is skipped once (`autoload: skipped once because the
+  process), autoload is skipped once (`mods skipped once because the
   last start crashed`): fix or disable the mod, inject again. A crash after
   those 5 s (a mod that waits `not_ready` through a long menu, then
   crashes in the world) is not caught.

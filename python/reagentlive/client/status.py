@@ -26,7 +26,7 @@ PROTOCOL_MAJOR = 2
 SECTION_BYTES = 360
 FORCED = 1
 TICK_KINDS = {0: 'none', 1: 'engine', 2: 'other'}
-ARMED_MS = 2000             # an engine tick this recent: the game tick is armed (targets, the console)
+ARMED_MS = 2000             # an engine tick this recent: the game tick is armed (targets)
 
 # Offsets in StatusSection (status.h); the static_assert there pins the size.
 _MAGIC, _MAJOR, _SIZE, _PID, _GENERATION, _AGENT, _STOP, _ACK, _KIND = 0, 4, 6, 8, 12, 16, 20, 24, 28

@@ -270,8 +270,9 @@ def cli(fake, *argv):
     return cli_main([argv[0], '--prefix', fake.prefix, '--pid', str(fake.pid), '--log', '', *argv[1:]])
 
 
-def test_cli_has_only_mcp_tool_and_console(capsys):
-    for gone in ('run', 'describe', 'status', 'disasm', 'verb', 'mod', 'ida-workspace', 'sdk-dump', 'capture'):
+def test_cli_has_only_mcp_and_tool(capsys):
+    for gone in ('console', 'run', 'describe', 'status', 'disasm', 'verb', 'mod', 'ida-workspace', 'sdk-dump',
+                 'capture'):
         with pytest.raises(SystemExit) as stopped:
             cli_main([gone])
         assert stopped.value.code == 2, gone
