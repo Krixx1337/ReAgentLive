@@ -61,9 +61,13 @@ class Error:
 
 
 BOARD_MAGIC = 0x64624C52
-BOARD_BYTES = 64 + 16 * 216 + 256 * 256
-BOARD_STATES = {'queued': 1, 'running': 2, 'idle': 3, 'closing': 4}
-BOARD_KINDS = {'agent': 1, 'call_failed': 2, 'session_open': 3, 'session_close': 4, 'note': 5}
+BOARD_HEADER, BOARD_ROW, BOARD_EVENT = 96, 328, 256
+BOARD_EVENTS_AT = BOARD_HEADER + 16 * BOARD_ROW
+BOARD_BYTES = BOARD_EVENTS_AT + 256 * BOARD_EVENT
+# mod_*: a tick mod's session showing its mod's state.
+BOARD_STATES = {'queued': 1, 'running': 2, 'idle': 3, 'closing': 4, 'mod_starting': 5, 'mod_running': 6,
+                'mod_waiting': 7, 'mod_paused': 8, 'mod_stopping': 9, 'mod_off': 10}
+BOARD_KINDS = {'agent': 1, 'call_failed': 2, 'session_open': 3, 'session_close': 4, 'note': 5, 'mod': 6}
 
 
 class FakeBoard:
@@ -72,7 +76,7 @@ class FakeBoard:
     def __init__(self, prefix, pid):
         self.name = f'Local\\{prefix}-{pid}-board'
         self.section = mmap.mmap(-1, BOARD_BYTES, tagname=self.name)
-        self.next = 0
+        self.next = 1
 
     def _put(self, fmt, offset, *values):
         struct.pack_into(fmt, self.section, offset, *values)
@@ -80,37 +84,46 @@ class FakeBoard:
     def _lock(self, offset):
         return struct.unpack_from('<I', self.section, offset)[0]
 
-    def live(self, pid, generation, agent_id):
+    def live(self, pid, generation, agent_id, tick_budget_us=8000, lua_cap_bytes=256 << 20):
         self._put('<I', 0, 0)
         for slot in range(16):
             self.free(slot)
-        self._put('<9I', 4, 1, BOARD_BYTES, pid, generation, agent_id, 0, 0, 16, 256)
+        self._put('<9I', 4, 2, BOARD_BYTES, pid, generation, agent_id, 0, 0, 16, 256)
+        self._put('<QQQQIII', 40, self.next, int(_tick_count()), 0, lua_cap_bytes, tick_budget_us, 0, 0)
         self._put('<I', 0, BOARD_MAGIC)
 
     def counts(self, connections, sessions):
         self._put('<II', 24, connections, sessions)
 
-    def row(self, slot, name, state='idle', owner=1, calls=1, ticks=0, last_tick=0, cost=(0, 0, 0), note=''):
-        at = 64 + slot * 216
+    def agent(self, lua_bytes, mods, mod_cost_us):
+        self._put('<Q', 56, lua_bytes)
+        self._put('<II', 76, mods, mod_cost_us)
+
+    def row(self, slot, name, state='idle', owner=1, calls=1, ticks=0, last_tick=0, cost=(0, 0, 0), note='',
+            strikes=0, restarts=0, skipped=0, started_ms=0, reason=''):
+        at = BOARD_HEADER + slot * BOARD_ROW
         lock = self._lock(at)
         self._put('<I', at, lock | 1)
-        self._put('<IQQQQIIII', at + 4, BOARD_STATES[state], owner, calls, ticks, last_tick, *cost, 0)
+        self._put('<IQQQQIIIHH', at + 4, BOARD_STATES[state], owner, calls, ticks, last_tick, *cost, strikes,
+                  restarts)
         self.section[at + 56:at + 120] = name.encode()[:63].ljust(64, b'\0')
         self.section[at + 120:at + 216] = note.encode()[:95].ljust(96, b'\0')
+        self._put('<QQ', at + 216, skipped, started_ms)
+        self.section[at + 232:at + 328] = reason.encode()[:95].ljust(96, b'\0')
         self._put('<I', at, (lock | 1) + 1)
 
     def free(self, slot):
-        at = 64 + slot * 216
+        at = BOARD_HEADER + slot * BOARD_ROW
         lock = self._lock(at)
         self._put('<I', at, lock | 1)
-        self.section[at + 4:at + 216] = bytes(212)
+        self.section[at + 4:at + BOARD_ROW] = bytes(BOARD_ROW - 4)
         self._put('<I', at, (lock | 1) + 1)
 
     def push(self, kind, text, session='', tick=0):
         seq = self.next
         self.next += 1
         self._put('<Q', 40, self.next)
-        at = 64 + 16 * 216 + (seq % 256) * 256
+        at = BOARD_EVENTS_AT + (seq % 256) * BOARD_EVENT
         lock = self._lock(at)
         self._put('<I', at, lock | 1)
         self._put('<IQQQ', at + 4, BOARD_KINDS[kind], seq, tick, int(_tick_count()))

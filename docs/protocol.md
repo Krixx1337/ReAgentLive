@@ -28,14 +28,14 @@ The Python reader is `python/reagentlive/board.py`.
 Everything is little-endian and naturally aligned. Text fields are UTF-8,
 NUL-ended, already cut to their room; they are target-chosen text, so
 escape or strip control characters before showing them. The section is
-69,056 bytes: the header, 16 rows, then 256 events.
+70,880 bytes: the header, 16 rows, then 256 events.
 
-**Header** (offset 0, 64 bytes):
+**Header** (offset 0, 96 bytes):
 
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u32 | magic `0x64624C52` ("RLbd"); 0 while a new generation rewrites the header |
-| 4 | u32 | layout: 1 |
+| 4 | u32 | layout: 2 |
 | 8 | u32 | size of the whole section in bytes |
 | 12 | u32 | pid |
 | 16 | u32 | generation (the status section's, of the agent writing the rows) |
@@ -44,32 +44,44 @@ escape or strip control characters before showing them. The section is
 | 28 | u32 | named sessions, shown in rows or not |
 | 32 | u32 | rows: 16 |
 | 36 | u32 | events: 256 |
-| 40 | u64 | `next`: the seq the next event gets |
-| 48 | 16 bytes | reserved |
+| 40 | u64 | `next`: the seq the next event gets (the first event's seq is 1) |
+| 48 | u64 | when this generation went live, as `GetTickCount64` |
+| 56 | u64 | Lua memory used, every session's together, bytes |
+| 64 | u64 | the cap on that memory, bytes |
+| 72 | u32 | the tick's budget for calls, microseconds |
+| 76 | u32 | tick mods listed, in any state |
+| 80 | u32 | the tick mods' average per-tick costs, summed, microseconds |
+| 84 | 12 bytes | reserved |
 
-**Row** `i` (offset 64 + 216 i, 216 bytes), one named session:
+**Row** `i` (offset 96 + 328 i, 328 bytes), one named session. A tick
+mod's session is named `mod:<name>`, owned by connection 0 (the agent),
+and shows its mod's state:
 
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u32 | lock (the row's seqlock word) |
-| 4 | u32 | state: 0 free, 1 queued, 2 running, 3 idle, 4 closing |
+| 4 | u32 | state: 0 free, 1 queued, 2 running, 3 idle, 4 closing; a tick mod: 5 starting, 6 running, 7 waiting, 8 paused, 9 stopping, 10 off |
 | 8 | u64 | owner: the owning connection's id |
 | 16 | u64 | calls started in the session |
-| 24 | u64 | ticks a call of it ran on |
+| 24 | u64 | ticks a call of it ran on (a tick mod: ticks `on_tick` ran) |
 | 32 | u64 | the agent tick it last ran on |
 | 40 | u32 | cost of its last tick, microseconds |
 | 44 | u32 | average cost per tick over its last 2 to 4 seconds of running |
 | 48 | u32 | the most one tick cost over the same time |
-| 52 | u32 | reserved |
+| 52 | u16 | a tick mod's strikes (3 turn it off) |
+| 54 | u16 | a tick mod's restarts |
 | 56 | 64 bytes | session name |
 | 120 | 96 bytes | note (what the session last set with `rl.note`) |
+| 216 | u64 | a tick mod's ticks skipped (too little of the tick left) |
+| 224 | u64 | a tick mod's start, as `GetTickCount64`; 0 for other sessions |
+| 232 | 96 bytes | a tick mod's reason: why it waits or pauses, or its last error when off |
 
-**Event** at seq `s` (offset 3,520 + 256 (s mod 256), 256 bytes):
+**Event** at seq `s` (offset 5,344 + 256 (s mod 256), 256 bytes):
 
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u32 | lock (the event's seqlock word) |
-| 4 | u32 | kind: 1 agent, 2 call failed, 3 session open, 4 session close, 5 note |
+| 4 | u32 | kind: 1 agent, 2 call failed, 3 session open, 4 session close, 5 note, 6 tick mod (started, running, waiting, ready, paused, resumed, restart, off, stopping, stopped) |
 | 8 | u64 | seq: which event the slot holds |
 | 16 | u64 | the agent tick it happened on |
 | 24 | u64 | when, as `GetTickCount64` |
@@ -78,8 +90,8 @@ escape or strip control characters before showing them. The section is
 
 **Reading a header:** read magic and generation; not the magic: no agent
 yet, retry later. Copy the fields, read magic and generation again: both
-unchanged, the copy is whole, else retry. A layout other than 1 or a size
-below 69,056: refuse to read it.
+unchanged, the copy is whole, else retry. A layout other than 2 or a size
+below 70,880: refuse to read it.
 
 **Reading a row or an event (seqlock):** read its lock word; odd means a
 write is under way. Copy the whole entry, then read the lock again. Equal
@@ -93,7 +105,8 @@ the event, go on. Its seq above `n`: overwritten, count it lost, go on.
 Its seq below `n`, or the lock odd: not written yet; stop and try again on
 the next poll, but after one second count it lost and go on (a writer
 lapped mid-write leaves it so). Show lost counts; never drop them silently.
-To see only new events, start with `n` = the header's `next`.
+To see only new events, start with `n` = the header's `next`; never start
+below 1 (an unwritten slot reads as seq 0).
 
 **Lifetime:** the board lives as long as the agent or any reader holds it.
 A takeover in the same process keeps the board and its ring (the seq goes

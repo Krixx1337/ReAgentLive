@@ -26,9 +26,12 @@ line each.
 ### New
 
 - **Watch everything live:** `python -m reagentlive console` shows every
-  running agent, its sessions and tick mods with their per-tick cost, and
-  a live tail of errors, restarts and notes. Read-only: it never connects
-  or slows the game; `--json` streams it for other tools.
+  running agent (exe, uptime, tick armed, the mods' share of the tick, Lua
+  memory), its sessions and tick mods (state, why one waits or went off,
+  strikes, restarts, cost, uptime), and a live tail of errors, restarts and
+  notes, a mod's repeated notes on one line. Read-only: it never connects
+  or slows the game; `--verbose` adds owners, calls and the endpoint,
+  `--json` streams every field for other tools.
 - **The agent's board:** any program can read the same live view from a
   shared section, no connection needed ([protocol](docs/protocol.md#the-board)).
 - **`rl.note(text [, event])`:** a session's own status line on the board.

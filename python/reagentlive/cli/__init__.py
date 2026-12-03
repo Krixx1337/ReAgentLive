@@ -5,7 +5,7 @@
     python -m reagentlive tool <name> [key=value...] [--json OBJ]   any MCP tool by name (tool --list: all)
     python -m reagentlive describe [filter] [--examples]
     python -m reagentlive status
-    python -m reagentlive console [--prefix P] [--pid N] [--json]   watch every agent read-only (console.py)
+    python -m reagentlive console [--prefix P] [--pid N] [--json] [--verbose]   watch every agent read-only (console.py)
     python -m reagentlive <code verb> [key=value...] [--live A:N]   disasm, xrefs, touches, disp-scan, vcalls,
                                                      sig-check, sig-bytes, labels-sign, labels-port, labels-check
     python -m reagentlive ida-workspace [--fresh] [--seed] [--addr A] [--save F] [--module M]   the IDA database to open
@@ -383,7 +383,7 @@ def main(argv=None) -> int:
         return 0
     utf8_output()
     if args.command == 'console':
-        return console.run(args.prefix, args.pid, as_json=args.json)
+        return console.run(args.prefix, args.pid, as_json=args.json, verbose=args.verbose)
     if args.command == 'mod' and args.mod_command == 'run':
         try:
             args.mods = mod_run.plan(args.files, args.name)

@@ -15,6 +15,7 @@ render them.
 from __future__ import annotations
 
 import ctypes
+import ntpath
 import struct
 import sys
 import time
@@ -25,17 +26,20 @@ from .client import status as status_module
 from .client.status import FILE_MAP_READ, StatusError, StatusView
 
 MAGIC = 0x64624C52          # "RLbd"
-LAYOUT = 1
+LAYOUT = 2
 ROWS, EVENTS = 16, 256
-HEADER_BYTES, ROW_BYTES, EVENT_BYTES = 64, 216, 256
+HEADER_BYTES, ROW_BYTES, EVENT_BYTES = 96, 328, 256
 ROWS_AT = HEADER_BYTES
 EVENTS_AT = HEADER_BYTES + ROWS * ROW_BYTES
 SECTION_BYTES = EVENTS_AT + EVENTS * EVENT_BYTES
-_HEADER = struct.Struct('<10IQ')                 # magic .. events, next
-_ROW = struct.Struct('<IIQQQQIIII64s96s')        # lock, state, owner, calls, ticks, last_tick, costs, name, note
+_HEADER = struct.Struct('<10IQQQQIIIIQ')       # magic .. events, next, live_ms, lua bytes and cap, budget, mods, cost
+_ROW = struct.Struct('<IIQQQQIIIHH64s96sQQ96s')  # lock, state, owner, calls, ticks, last_tick, costs, strikes,
+                                                 # restarts, name, note, skipped, started_ms, reason
 _EVENT = struct.Struct('<IIQQQ64s160s')          # lock, kind, seq, tick, ms, session, text
-STATES = {1: 'queued', 2: 'running', 3: 'idle', 4: 'closing'}
-KINDS = {1: 'agent', 2: 'call_failed', 3: 'session_open', 4: 'session_close', 5: 'note'}
+# 5 and up: a tick mod's session (its name starts with `mod:`) shows its mod's state.
+STATES = {1: 'queued', 2: 'running', 3: 'idle', 4: 'closing',
+          5: 'starting', 6: 'running', 7: 'waiting', 8: 'paused', 9: 'stopping', 10: 'off'}
+KINDS = {1: 'agent', 2: 'call_failed', 3: 'session_open', 4: 'session_close', 5: 'note', 6: 'mod'}
 STUCK = 1.0   # seconds a claimed event may stay unwritten before it counts as lost
 BOARD_SUFFIX = '-board'
 
@@ -62,11 +66,19 @@ class BoardHeader:
     rows: int
     events: int
     next: int
+    live_ms: int         # GetTickCount64 when this generation went live
+    lua_bytes: int       # every session's Lua memory
+    lua_cap_bytes: int
+    tick_budget_us: int  # the tick's budget for calls
+    mods: int            # tick mods listed, any state
+    mod_cost_us: int     # their average per-tick costs, summed
 
 
 @dataclass(frozen=True)
 class Row:
-    """A named session: its owner connection, calls, ticks its calls ran, per-tick cost and note."""
+    """A named session: its owner connection, calls, ticks its calls ran, per-tick cost and note. A tick
+    mod's (`mod:<name>`) also has strikes, restarts, ticks skipped, its start and a reason (why it waits or
+    pauses, or its last error when off)."""
     slot: int
     name: str
     state: str
@@ -78,6 +90,15 @@ class Row:
     cost_avg_us: int
     cost_max_us: int
     note: str
+    strikes: int = 0
+    restarts: int = 0
+    skipped: int = 0
+    started_ms: int = 0
+    reason: str = ''
+
+    @property
+    def mod(self) -> bool:
+        return self.name.startswith('mod:')
 
     def to_dict(self) -> dict:
         out = asdict(self)
@@ -151,7 +172,7 @@ class BoardView:
             fields = _HEADER.unpack(ctypes.string_at(self._at(0), _HEADER.size))
             if self._u32(0) != MAGIC or self._u32(16) != generation:
                 continue
-            header = BoardHeader(*fields[1:])
+            header = BoardHeader(*fields[1:17])   # the reserved words dropped
             if header.layout != LAYOUT or header.size < SECTION_BYTES:
                 raise BoardError(f'{self.name} has layout {header.layout} ({header.size} bytes); this reader '
                                  f'reads layout {LAYOUT}: update the client or the agent')
@@ -172,12 +193,12 @@ class BoardView:
             raw = ctypes.string_at(self._at(at), ROW_BYTES)
             if self._u32(at) != before:
                 continue
-            (_, state, owner, calls, ticks, last_tick, last_us, avg_us, max_us, _, name,
-             note) = _ROW.unpack(raw)
+            (_, state, owner, calls, ticks, last_tick, last_us, avg_us, max_us, strikes, restarts, name, note,
+             skipped, started_ms, reason) = _ROW.unpack(raw)
             if not state:
                 return None
             return Row(slot, _text(name), STATES.get(state, str(state)), owner, calls, ticks, last_tick, last_us,
-                       avg_us, max_us, _text(note))
+                       avg_us, max_us, _text(note), strikes, restarts, skipped, started_ms, _text(reason))
         return None
 
     def rows(self) -> list[Row]:
@@ -201,11 +222,12 @@ class BoardView:
 
 
 class EventTail:
-    """Follows one board's ring from `next` (None: from the newest, so only events from now on).
+    """Follows one board's ring from `next` (None: from the newest, so only events from now on; seq 0 is
+    never an event, so a tail from 0 starts at 1).
     `poll` gives the new events and how many were lost: lapped, or claimed and never written for STUCK s."""
 
     def __init__(self, next: int | None = None, clock=time.monotonic):
-        self.next, self.clock = next, clock
+        self.next, self.clock = None if next is None else max(1, next), clock
         self._waiting: tuple[int, float] | None = None
 
     def poll(self, board) -> tuple[list[Event], int]:
@@ -261,6 +283,13 @@ if sys.platform == 'win32':
     _k32.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
     _k32.ProcessIdToSessionId.restype = wintypes.BOOL
     _k32.GetCurrentProcessId.restype = wintypes.DWORD
+    _k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _k32.OpenProcess.restype = wintypes.HANDLE
+    _k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                ctypes.POINTER(wintypes.DWORD)]
+    _k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    _k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _k32.CloseHandle.restype = wintypes.BOOL
 else:  # pragma: no cover - the agent is Windows-only
     _nt = _k32 = None
 
@@ -305,6 +334,22 @@ def _named_sections() -> list[str]:
     finally:
         status_module._k32.CloseHandle(directory)
     return names
+
+
+def process_name(pid: int) -> str | None:
+    """The process's executable file name, or None when it cannot be read."""
+    if _k32 is None:
+        return None
+    handle = _k32.OpenProcess(status_module.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None
+    try:
+        out, length = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+        if not _k32.QueryFullProcessImageNameW(handle, 0, out, ctypes.byref(length)):
+            return None
+        return ntpath.basename(out.value) or None
+    finally:
+        _k32.CloseHandle(handle)
 
 
 def parse_board_name(name: str) -> tuple[str, int] | None:
@@ -363,6 +408,7 @@ class _Followed:
     rate: tuple[int, float] | None = None   # (tick, when) the last rate sample
     ticks_per_second: float | None = None
     seen: dict = field(default_factory=dict)
+    exe: str | None = None
 
 
 class Watch:
@@ -425,8 +471,8 @@ class Watch:
             self._refused.discard(key)
             # A new agent: its last events, so the console has context; a later one from its start.
             board = target.board
-            tail = EventTail(max(0, board.next() - 20), clock=self.clock)
-            followed = _Followed(target, tail)
+            tail = EventTail(board.next() - 20, clock=self.clock)
+            followed = _Followed(target, tail, exe=getattr(target, 'exe', None) or process_name(key[1]))
             self.followed[key] = followed
             out.append({'type': 'agent', 'event': 'found', 'prefix': key[0], 'pid': key[1]})
             out.extend(self._read(key, followed, now))
@@ -470,12 +516,13 @@ class Watch:
         return out
 
     def snapshot(self) -> dict:
-        """Every followed agent now: its status header and tick fields, its board's counts and rows."""
+        """Every followed agent now: its process's exe, its status header and tick fields, its board's
+        header (counts, uptime, Lua memory, tick budget, the mods' cost) and rows."""
         agents_now = []
         now_ms = status_module.tick_count_ms() if status_module._k32 is not None else 0
         for (prefix, pid), followed in sorted(self.followed.items()):
             target = followed.target
-            entry = {'prefix': prefix, 'pid': pid, 'state': followed.state}
+            entry = {'prefix': prefix, 'pid': pid, 'exe': followed.exe, 'state': followed.state}
             try:
                 header, board, ticks = target.status.header(), target.board.header(), target.status.ticks()
                 rows = target.board.rows()
@@ -490,7 +537,11 @@ class Watch:
                          last_engine_tick_age_ms=(now_ms - ticks.last_engine_tick_ms
                                                   if ticks.last_engine_tick_ms else None))
             if board is not None:
-                entry.update(connections=board.connections, sessions=board.sessions)
-            entry['rows'] = [row.to_dict() for row in rows]
+                entry.update(connections=board.connections, sessions=board.sessions,
+                             uptime_ms=now_ms - board.live_ms if board.live_ms else None,
+                             lua_bytes=board.lua_bytes, lua_cap_bytes=board.lua_cap_bytes,
+                             tick_budget_us=board.tick_budget_us, mods=board.mods, mod_cost_us=board.mod_cost_us)
+            entry['rows'] = [{**row.to_dict(), 'uptime_ms': now_ms - row.started_ms if row.started_ms else None}
+                             for row in rows]
             agents_now.append(entry)
         return {'type': 'snapshot', 'agents': agents_now}

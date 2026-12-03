@@ -24,14 +24,25 @@ def test_rows_header_and_events(fake):
         header = board.header()
         assert header.generation == 1 and header.pid == fake.pid and header.rows == 16 and header.events == EVENTS
         fake.board.row(3, 'scan', owner=4, calls=2, ticks=7, cost=(5, 6, 9), note='step\x01two')
-        fake.board.row(5, 'mod:fly', state='running', owner=4, ticks=100)
+        fake.board.row(5, 'mod:fly', state='mod_waiting', owner=0, ticks=100, strikes=1, restarts=2, skipped=3,
+                       started_ms=77, reason='not ready: no world')
         fake.board.counts(1, 2)
+        fake.board.agent(5 << 20, 1, 120)
         rows = board.rows()
         assert [row.name for row in rows] == ['mod:fly', 'scan']   # mods first
         scan = rows[1].to_dict()
         assert scan == {'name': 'scan', 'state': 'idle', 'owner': 4, 'calls': 2, 'ticks': 7, 'last_tick': 0,
-                        'cost_last_us': 5, 'cost_avg_us': 6, 'cost_max_us': 9, 'note': 'step two'}
-        assert board.header().connections == 1 and board.header().sessions == 2
+                        'cost_last_us': 5, 'cost_avg_us': 6, 'cost_max_us': 9, 'note': 'step two', 'strikes': 0,
+                        'restarts': 0, 'skipped': 0, 'started_ms': 0, 'reason': ''}
+        fly = rows[0]
+        assert fly.mod and not rows[1].mod
+        assert (fly.state, fly.strikes, fly.restarts, fly.skipped, fly.started_ms, fly.reason) == (
+            'waiting', 1, 2, 3, 77, 'not ready: no world')
+        header = board.header()
+        assert header.layout == 2 and header.connections == 1 and header.sessions == 2
+        assert (header.lua_bytes, header.lua_cap_bytes, header.tick_budget_us, header.mods, header.mod_cost_us) == (
+            5 << 20, 256 << 20, 8000, 1, 120)
+        assert header.live_ms > 0 and header.next == 1   # the first event's seq is 1
         tail = EventTail(0)
         fake.board.push('session_open', 'owner 4', session='scan', tick=9)
         fake.board.push('note', 'hello', session='scan')
@@ -132,13 +143,15 @@ def test_watch_follows_an_agent_across_a_takeover_and_its_exit(fake):
         found = watch.poll()
         assert found[0] == {'type': 'agent', 'event': 'found', 'prefix': fake.prefix, 'pid': fake.pid}
         assert [m['text'] for m in found if m['type'] == 'event'] == ['before']   # recent context
-        fake.board.row(0, 'mod:fly', state='running', note='ticks=5 skipped=0')
+        fake.board.row(0, 'mod:fly', state='mod_running', owner=0, started_ms=1)
         fake.board.push('note', 'on the board', session='mod:fly')
         messages = watch.poll()
         assert [(m['session'], m['text']) for m in messages if m['type'] == 'event'] == [('mod:fly', 'on the board')]
         snapshot = watch.snapshot()
         (agent,) = snapshot['agents']
         assert agent['generation'] == 1 and agent['state'] == 'live' and agent['rows'][0]['name'] == 'mod:fly'
+        assert agent['exe'] and agent['exe'].lower().endswith('.exe')   # this test process: the fake's pid
+        assert agent['tick_budget_us'] == 8000 and agent['uptime_ms'] >= 0 and agent['rows'][0]['uptime_ms'] > 0
         # A takeover: the same section, the next generation; the ring goes on.
         fake.takeover()
         fake.board.push('agent', 'after')
@@ -210,17 +223,62 @@ def test_console_waits_for_an_agent():
         {'type': 'waiting', 'prefix': 'rltest-nobody', 'pid': None}]
 
 
-def test_console_screen(fake):
+def _screen(fake, verbose=False):
     screens = []
-    fake.board.row(0, 'mod:fly', state='running', owner=3, ticks=40, cost=(12, 10, 30), note='ticks=40 skipped=0')
-    fake.board.push('note', 'hello\x1b[31m', session='mod:fly')
     watch = Watch(fake.prefix)
-    watch.poll()   # found; the next poll reads the new event below
-    fake.board.push('note', 'world', session='mod:fly')
-    console.run(fake.prefix, None, as_json=False, watch=watch, emit=screens.append, sleep=lambda seconds: None,
-                polls=1)
-    screen = screens[-1]
+    watch.poll()   # found; the next poll reads the new events
+    for text in ('hello\x1b[31m', 'tick 1', 'tick 2', 'tick 3'):
+        fake.board.push('note', text, session='mod:fly')
+    fake.board.push('mod', 'running', session='mod:fly')
+    console.run(fake.prefix, None, as_json=False, verbose=verbose, watch=watch, emit=screens.append,
+                sleep=lambda seconds: None, polls=1)
+    return screens[-1]
+
+
+def test_console_screen(fake):
+    fake.board.row(0, 'mod:fly', state='mod_paused', owner=0, ticks=40, cost=(12, 10, 30), note='speed 2',
+                   strikes=1, restarts=1, skipped=4, started_ms=1, reason='paused: no game tick')
+    fake.board.row(1, 'scan', owner=3, calls=9)
+    fake.board.counts(2, 2)
+    fake.board.agent(3 << 20, 1, 800)
+    screen = _screen(fake)
     assert screen.startswith(console.CLEAR)
-    assert f'{fake.prefix} pid {fake.pid}' in screen and 'gen 1' in screen
-    assert 'mod:fly' in screen and 'ticks=40 skipped=0' in screen and 'world' in screen
+    head = screen.splitlines()[2]
+    assert f'pid {fake.pid}' in head and 'connected' in head and 'up ' in head and 'tick armed' in head   # the fake's engine tick is fresh
+    assert 'mods 1, 800 us (10% of tick)' in head and 'Lua 3.0/256.0 MiB' in head
+    assert 'gen 1' not in screen and 'endpoint' not in screen and 'OWNER' not in screen   # --verbose only
+    fly = next(line for line in screen.splitlines() if 'mod:fly' in line)
+    assert 'paused' in fly and '1/3' in fly and 'paused: no game tick' in fly and 'speed 2' in fly
+    # A session's repeated notes take one line, the latest text, counted; other events stay.
+    notes = [line for line in screen.splitlines() if 'note:' in line]
+    assert len(notes) == 1 and 'tick 3 (x4)' in notes[0]
+    assert any('mod: running' in line for line in screen.splitlines())
     assert '\x1b[31m' not in screen.replace(console.CLEAR, '')   # target text is shown without its escapes
+
+
+def test_console_screen_verbose(fake):
+    fake.board.row(0, 'mod:fly', state='mod_running', owner=0, calls=3, ticks=40, skipped=4, started_ms=1)
+    fake.board.row(1, 'scan', owner=3, calls=9)
+    fake.board.counts(2, 2)
+    screen = _screen(fake, verbose=True)
+    head = screen.splitlines()[2]
+    assert 'gen 1' in head and 'endpoint' in head and 'engine tick' in head and 'connections 2  sessions 2' in head
+    assert 'OWNER' in screen and 'CALLS' in screen and 'SKIPPED' in screen
+    fly = next(line for line in screen.splitlines() if 'mod:fly' in line).split()
+    assert fly[fly.index('agent'):fly.index('agent') + 4] == ['agent', '3', '40', '4']   # owner, calls, ticks, skipped
+    scan = next(line for line in screen.splitlines() if line.strip().startswith('scan')).split()
+    assert '3' in scan and '9' in scan
+
+
+def test_console_events_collapse_a_sessions_notes():
+    events = console.Events(size=3)
+    def note(session, text):
+        return {'type': 'event', 'prefix': 'p', 'pid': 1, 'kind': 'note', 'session': session, 'text': text, 'ms': 0}
+    events.add(note('mod:a', 'x=1'), 0)
+    events.add(note('mod:b', 'y'), 0)
+    events.add(note('mod:a', 'x=2'), 0)
+    events.add({'type': 'event', 'prefix': 'p', 'pid': 1, 'kind': 'mod', 'session': 'mod:a', 'text': 'off',
+                'ms': 0}, 0)
+    lines = list(events)
+    assert len(lines) == 3 and lines[0].endswith('note: y') and lines[1].endswith('note: x=2 (x2)')
+    assert lines[2].endswith('mod: off')
