@@ -28,7 +28,7 @@
   no-access region (packed or protected code): it stays unreadable until
   the game itself runs code there, and `live` fails the same way until
   then. Read around it: callers and callees on readable pages, a script
-  function's bytecode (`script`), the data it uses. Such snapshot holes
+  function's bytecode (`bytecode`), the data it uses. Such snapshot holes
   fill in by themselves once the target can read them (a notice says
   `filled in`); every address form (a number, `"0x..."`, `{module, rva}`,
   `{base, offset}`) works in `addr` and `live` alike.
@@ -46,10 +46,10 @@
   once at the same limits; a warm success does not erase the cold failure.
   Inspect the tool's error before treating an acceptance summary's zero
   instructions as evidence that the code is unreadable.
-- **Exports for IDA:** `export_labels` (`python -m reagentlive export-labels --file PATH`)
+- **Exports for IDA:** `export_labels` (`python -m reagentlive tool export_labels file=PATH`)
   writes native `exec` thunks (`Class::execName`) and CDO vtables (`vtbl_Class`) into a
   labels JSONL file while preserving `user` names, globals, signatures and other builds.
-  `export_layout` (`python -m reagentlive export-layout --file PATH [--closure N] TYPE...`)
+  `export_layout` (`python -m reagentlive tool export_layout file=PATH types='["A","B"]'`, `closure=N`)
   writes reflected classes, structs, own fields and enums for `reagentlive_ida.import_layouts`;
   `sdk_dump` writes every loaded one into the build's SDK file, which it reads too (unreal reference).
   They write only the local file (never the target) and work in `--read-only` mode.
@@ -89,7 +89,7 @@
   `next_cursor`: the same call plus `view {cursor: next_cursor}` lists the
   rest, page by page; don't page by hand with `count`.
 - Sizes, counts and offsets (`count`, `range`, `offsets`, `len`, `slot`,
-  `view.cursor`, `peek` and `read` `offset`) take a number or `"0x..."` text.
+  `view.cursor`, `unreal.peek` and `mem.read` offsets) take a number or `"0x..."` text.
 - `touches` needs an address in a native function of the same class.
   Copies and constructors rank first when offsets are common: `access`
   `read` finds the code that consumes the block. `unlisted` rows are code

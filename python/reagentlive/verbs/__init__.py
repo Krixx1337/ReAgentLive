@@ -1,5 +1,5 @@
-"""The verbs every frontend serves (MCP tools, CLI commands): a chunk call,
-`describe` and `status`, over one client, the result budget and the Python log.
+"""The verbs every frontend serves (MCP tools, and the CLI's `tool` through them): a chunk call and
+`describe`, over one client, the result budget and the Python log.
 
     tools = Tools(Client(prefix, pid), CallLog(client='mcp'))
     answer = await tools.lua('lua_read', chunk='return mem.modules()[1]')
@@ -8,15 +8,13 @@
 A server or CLI run holds one Tools per live agent in a pool (verbs/targets.py), which resolves each call's
 `target`; a pooled Tools names its agent (`target`) in every answer's `target` key.
 
-An engine module's verbs are functions of a Tools in its own package (engines.py), answering
+The Unreal analysis tools (bytecode, the exports) are functions of a Tools in ue/verbs.py, answering
 through `answer` and `local_answer`. The code verbs (`code`: disasm, xrefs and the rest)
-run in the code helper on image snapshots (reagentlive.code). A host's own verbs come from its `--project`
-folder (verbs/project.py), each a project Lua file run like lua_read. Tick mods (`mod_start`, `mod_stop`,
+run in the code helper on image snapshots (reagentlive.code). Tick mods (`mod_start`, `mod_stop`,
 `mod_list`) run in the agent; each verb is one call (verbs/mods.py).
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import time
@@ -27,7 +25,6 @@ from .. import identity, scripts
 from ..budget import DEFAULT_MAX_CHARS, DEFAULT_OPTIONS, Options, render
 from ..client.client import Client, Outcome, convert_args, failed
 from ..client.connection import CallFailed
-from ..client.status import StatusError, tick_count_ms
 from ..code import CodeTools
 from ..log import CallLog
 from .mods import Mods
@@ -35,7 +32,6 @@ from .mods import Mods
 DESCRIBE_CHUNK = 'local filter, options = ...\nreturn rl.describe(filter, options)'
 MODULES_CHUNK = "return rl.describe('?').modules"   # no op name holds '?': the modules alone
 STATUS_TIMEOUT = 3.0
-RATE_SAMPLE = 0.25
 LOCAL_MORE = 'its value is built here, never kept as `last`'   # A cut local verb's digest: no session to refine in.
 
 
@@ -76,7 +72,7 @@ class Tools:
         self.target = None                           # the pool's targets.Agent
         self.named = False                           # name the target in every answer (the MCP server's pool)
         self.mods = Mods(client)
-        self.loaded: identity.Loaded | None = None   # the Python this process loaded (status's `code`)
+        self.loaded: identity.Loaded | None = None   # the Python this process loaded (targets' `code`)
         self.reload = 'off'                          # 'auto' under the reloading front (mcp/front.py)
         self.names = None                            # the host's names (names.HostNames), when on
 
@@ -135,19 +131,10 @@ class Tools:
         return self.answer(tool, outcome, session=session or None, kept=bool(session) and not close,
                             max_chars=max_chars, rename=True)
 
-    async def host_verb(self, verb, paths: list[str], arguments: dict, *, session: str | None = None,
-                        timeout: float | None = None, max_chars: int | None = None) -> Answer:
-        """A project's verb (verbs/project.py HostVerb): its files with its mapped args, logged under its name."""
-        args = verb.args(arguments) if verb.args else []
-        outcome = await self.client.run(file=list(paths), args=convert_args(list(args)), session=session,
-                                        mutating=verb.mutating, timeout=timeout)
-        return self.answer(verb.name, outcome, session=session or None, kept=bool(session), max_chars=max_chars,
-                            rename=True)
-
     async def code_verb(self, verb: str, args: dict | None = None, *, live=None, timeout: float | None = None,
                         max_chars: int | None = None):
         """One code verb (by its code-helper name: disasm, xrefs, touches, disp-scan, vcalls, sig-check, sig-bytes,
-        labels-sign, labels-port, labels-check) with its args, on the helper; `live` ranges are read from the target."""
+        labels-sign, labels-port) with its args, on the helper; `live` ranges are read from the target."""
         return await self.code.call(verb, args, live=live, timeout=timeout, max_chars=max_chars)
 
     async def ida_workspace(self, *, mode: str = 'shared', seed: bool | None = None, addr=None,
@@ -228,82 +215,12 @@ class Tools:
                 value['scripts'] = found
         return self.answer('describe', outcome, session=session or None, kept=False, max_chars=max_chars)
 
-    def _board_report(self, view) -> dict:
-        """Every named session on the agent's board (any client's), with `mine` for this client's, and the
-        connection count; or why there is no board."""
+    async def modules(self) -> list | dict | None:
+        """The agent's modules and their state from a short call (the targets rows' `modules`)."""
         try:
-            board = view.board()
-            header = board.header() if board is not None else None
-        except StatusError as error:
-            return {'board': str(error)}
-        if board is None:
-            return {'board': view.board_error or 'none'}   # another layout's says which to update
-        if header is None:
-            return {'board': 'none written yet'}
-        sessions = []
-        for row in board.rows():
-            entry = row.to_dict()
-            entry['mine'] = row.name in self.client.sessions
-            if not entry['note']:
-                del entry['note']
-            sessions.append(entry)
-        out = {'connections': header.connections, 'sessions': sessions}
-        if header.sessions > len(sessions):
-            out['sessions_not_shown'] = header.sessions - len(sessions)
-        return out
-
-    async def status(self) -> Answer:
-        """The agent's state from its status section, the modules from a short call, and every named session from
-        its board."""
-        try:
-            view = self.client._status()
-            header = view.header()
-        except (CallFailed, StatusError) as error:
-            text = error.message if isinstance(error, CallFailed) else str(error)
-            outcome = Outcome(failed(0, 'agent', text), 0, None)
-            answer = self.answer('status', outcome, session=None, kept=False, max_chars=0)
-            code = self.code_report()
-            if code is not None:
-                document = json.loads(answer.text)
-                document['code'] = code
-                answer.text = json.dumps(document, ensure_ascii=False, separators=(',', ':'))
-            return answer
-        first, started = view.tick(), time.monotonic()
-        report = {'pid': view.pid, 'section': view.name}
-        if header is None:
-            report['agent'] = 'none live (starting, or a takeover is writing the section)'
-        else:
-            report.update(build=header.build, generation=header.generation, agent_id=header.agent_id,
-                          protocol_major=header.protocol_major, registry_hash=f'0x{header.registry_hash:016x}',
-                          endpoint=header.endpoint)
-            if header.forced:
-                report['forced'] = 'started without the old agent stopping: a module may report a conflict'
-        modules = None
-        if header is not None:
             outcome = await self.client.run(chunk=MODULES_CHUNK, timeout=STATUS_TIMEOUT)
-            modules = outcome.envelope.get('value') if outcome.ok else {
-                'error': (outcome.envelope.get('error') or {}).get('message')}
-        wait = RATE_SAMPLE - (time.monotonic() - started)
-        if wait > 0:
-            await asyncio.sleep(wait)
-        ticks, now_ms = view.ticks(), tick_count_ms()
-        report.update(
-            tick=ticks.tick, last_tick=ticks.kind,
-            last_tick_age_ms=now_ms - ticks.last_tick_ms if ticks.last_tick_ms else None,
-            last_engine_tick_age_ms=now_ms - ticks.last_engine_tick_ms if ticks.last_engine_tick_ms else None,
-            ticks_per_second=round((ticks.tick - first) / max(time.monotonic() - started, 1e-3), 1))
-        if ticks.stop_request:
-            report['stop_request'] = ticks.stop_request
-        if modules is not None:
-            report['modules'] = modules
-        connection = self.client.connection
-        report['connected'] = bool(connection and connection.alive)
-        report.update(self._board_report(view))
-        report['code'] = self.code_report()
-        if self.names is not None:
-            report['names'] = self.names.status()
-        report = {key: value for key, value in report.items() if value is not None}
-        text = json.dumps(report, sort_keys=True, ensure_ascii=False, separators=(',', ':'), default=repr)
-        if self.label is not None:   # named first, as every answer's head
-            text = '{"target":' + json.dumps(self.label, ensure_ascii=False) + ',' + text[1:]
-        return Answer(text, True)
+        except CallFailed as error:
+            return {'error': error.message}
+        if outcome.ok:
+            return outcome.envelope.get('value')
+        return {'error': (outcome.envelope.get('error') or {}).get('message')}

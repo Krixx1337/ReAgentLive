@@ -25,7 +25,8 @@ mirrored here. It keeps the real agent's rules where they are cheap
 
 Behaviour is scripted per chunk text: `fake.on(chunk, handler)` with `async
 def handler(request, conn)` returning the value, an `Error`, an envelope dict
-or `NO_ANSWER`; the default echoes `args`.
+or `NO_ANSWER`; the default echoes `args`. A run of files with no chunk is
+scripted by its last file's text when a handler has it, else by None.
 """
 from __future__ import annotations
 
@@ -141,6 +142,8 @@ class Request:
     def __init__(self, request_id, body):
         self.id, self.body = request_id, body
         self.chunk = body.get('chunk')
+        files = body.get('files') or []
+        self.last_file = files[-1].get('text') if files and isinstance(files[-1], dict) else None
         self.args = body.get('args') or []
         self.session = body.get('session')
         self.cancelled = asyncio.Event()
@@ -304,7 +307,10 @@ class FakeConn(asyncio.Protocol):
             self.queue_answer(request, request.id, {'ok': False, 'error': {'kind': 'limit', 'message': 'cancelled'}})
 
     async def serve(self, request):
-        handler = self.fake.handlers.get(request.chunk, echo)
+        key = request.chunk
+        if key is None and request.last_file in self.fake.handlers:
+            key = request.last_file
+        handler = self.fake.handlers.get(key, echo)
         try:
             value = await handler(request, self)
         except asyncio.CancelledError:

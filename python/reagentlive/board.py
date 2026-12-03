@@ -3,7 +3,7 @@
 The agent publishes `Local\\<prefix>-<pid>-board<layout>` beside its status section (the layout:
 docs/protocol.md, "The board"); this reader reads layout 4 and names any other it finds. It maps the
 board with read access only: no pipe, no connection, no call, no tick share, so reading never disturbs the agent or its clients, and never writes. It returns
-plain dataclasses and dicts; frontends (`reagentlive console`, `status`, `mod_list`, a GUI later) only
+plain dataclasses and dicts; frontends (`reagentlive console`, `targets`, `mod_list`, a GUI later) only
 render them.
 
 - `BoardView(prefix, pid)`: one board: `header()`, `rows()`, `row(slot)`, `event(seq)`.

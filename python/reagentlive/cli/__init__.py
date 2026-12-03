@@ -1,35 +1,23 @@
 """python -m reagentlive: the CLI and the MCP server's entry point.
 
-    python -m reagentlive run <file.lua | -e chunk> [args...]   one call; args are hex, numbers, JSON or text;
-                                                     -e with --file F: the chunk runs first, then F (its result)
-    python -m reagentlive tool <name> [key=value...] [--json OBJ]   any MCP tool by name (tool --list: all)
-    python -m reagentlive describe [filter] [--examples]
-    python -m reagentlive status
+    python -m reagentlive mcp [--read-only]
+    python -m reagentlive tool <name> [key=value...] [--json OBJ] [--write]   any MCP tool by name (tool --list: all)
     python -m reagentlive console [--prefix P] [--pid N] [--details] [--json] [--verbose] [--close-with-game]
                                                      watch every agent read-only (console.py)
-    python -m reagentlive <code verb> [key=value...] [--live A:N]   disasm, xrefs, touches, disp-scan, vcalls,
-                                                     sig-check, sig-bytes, labels-sign, labels-port, labels-check
-    python -m reagentlive ida-workspace [--fresh] [--seed] [--addr A] [--save F] [--module M]   the IDA database to open
-    python -m reagentlive verb <name> [key=value...]       a --project host verb (verbs/project.py)
-    python -m reagentlive mod start <file.lua>... [--name N] [--replace]   a tick mod the agent runs until stopped
-    python -m reagentlive mod stop <name | --all>          any client's mod (on_stop runs)
-    python -m reagentlive mod list [name]                  every mod in the agent
-    python -m reagentlive mcp [--read-only]
-    python -m reagentlive <engine command> ...             each engine module's own (engines.py)
 
-Every command takes --target (the agent: its exe name without .exe, its pid or prefix:pid; may be left
-out with one agent live; verbs/targets.py), --prefix and --pid (filters: only agents under that prefix or in
-that process count), and --project (a host's verbs and scripts folder). A CLI run is its own connection,
-so it names no session: nothing outlives it. A code verb takes the verb's args as
-key=value (save.file=x.jsonl nests; values are hex, numbers, JSON or text, as
-run's args) and runs in the code helper on the cache's snapshots. Every command prints one JSON
-document, as the MCP tools answer (a usage error too: {"error": {"kind": "usage", ...}}). Exit codes: 0
-answered, 1 the call failed, 2 a usage error. A tick mod is the agent's: `mod start` answers once it runs
-(or waits, or went off) and the mod goes on after this process ends.
+Setup is its own entry point: `python -m reagentlive.setup`.
 
 `tool` reaches every tool the MCP server lists through the server's own dispatch (mcp/server.py Dispatch),
-so there is no CLI subcommand per tool. Its args are key=value (a dotted key nests; a value is JSON when it
-parses and the tool's schema takes more than text, else text) and/or --json (one object; pairs add to it).
+so there is no CLI subcommand per tool and a new tool needs no CLI code: `tool lua_read file=x.lua`,
+`tool mod_start name=m file=m.lua --write`. Its args are key=value (a dotted key nests; a value is JSON when
+it parses and the tool's schema takes more than text, else text) and/or --json (one object; pairs add to it).
+It is read-only unless --write: a writing tool (lua_write, mod_start) is refused without it.
+
+`mcp` and `tool` take --target (the agent: its exe name without .exe, its pid or prefix:pid; may be left out
+with one agent live; verbs/targets.py), --prefix and --pid (filters: only agents under that prefix or in that
+process count), and --project (a host's scripts folder and names). A CLI run is its own connection, so a
+session it names ends with it. Every command prints one JSON document, as the MCP tools answer (a usage error
+too: {"error": {"kind": "usage", ...}}). Exit codes: 0 answered, 1 the call failed, 2 a usage error.
 """
 from __future__ import annotations
 
@@ -37,56 +25,17 @@ import argparse
 import json
 import os
 import sys
-from pathlib import Path
 
-from ..budget import DEFAULT_MAX_CHARS
 from ..budget.result import refusal
-from ..client.client import DROPPED, DEFAULT_STALL, DEFAULT_TIMEOUT, Client, convert_args
+from ..client.client import DROPPED, DEFAULT_STALL, Client
 from ..client.snapshot import SnapshotCache
-from ..code import VERBS as CODE_VERBS
 from ..code.helper import Helper
-from .. import engines, identity, runtime
+from .. import identity, runtime
 from ..log import CallLog
 from ..runtime import ParentWatch
 from ..verbs import Tools
-from ..verbs.targets import Pool, TargetError
+from ..verbs.targets import Pool
 from . import console
-
-
-def parse_arg(text: str):
-    """A command-line arg: hex as MCP args take it ("0x10", "-0x10"; "'0x10" the literal text), then JSON
-    (numbers, true, null, lists, maps, a quoted string), else text."""
-    converted = convert_args(text)
-    if converted != text:
-        return converted
-    try:
-        return json.loads(text)
-    except ValueError:
-        return text
-
-
-def code_args(pairs: list[str]) -> dict:
-    """key=value pairs as a code verb's args; a dotted key nests (view.limit=5 is {"view": {"limit": 5}})."""
-    out: dict = {}
-    for pair in pairs:
-        key, sep, text = pair.partition('=')
-        if not sep or not key:
-            raise ValueError(f'{pair!r}: an arg is key=value')
-        holder = out
-        *outer, last = key.split('.')
-        for part in outer:
-            holder = holder.setdefault(part, {})
-            if not isinstance(holder, dict):
-                raise ValueError(f'{key}: {part} is not a map')
-        holder[last] = parse_arg(text)
-    return out
-
-
-def live_range(text: str) -> list:
-    address, sep, length = text.partition(':')
-    if not sep:
-        raise argparse.ArgumentTypeError(f'{text!r}: a range is ADDRESS:LENGTH')
-    return [int(address, 0), int(length, 0)]
 
 
 class Parser(argparse.ArgumentParser):
@@ -105,32 +54,17 @@ def parser() -> argparse.ArgumentParser:
     common.add_argument('--prefix', default=None, help='only agents under this status-section prefix count')
     common.add_argument('--stall', type=float, default=DEFAULT_STALL,
                         help=f'seconds without a tick before a waiting call fails (default {DEFAULT_STALL:g})')
-    common.add_argument('--project', default=None, help="a host's folder: its verbs.py and lua/ scripts")
+    common.add_argument('--project', default=None, help="a host's folder: its lua/ scripts and names")
     common.add_argument('--log', default=None, help='the JSONL call log (default REAGENTLIVE_LOG, else logs under REAGENTLIVE_HOME or ~/.reagentlive; "" none)')
     top = Parser(prog='python -m reagentlive', description=__doc__.split('\n\n')[0])
     commands = top.add_subparsers(dest='command', required=True)
-    pending = sorted(engines.commands(), key=lambda command: command.rank)
-
-    def engine_commands(before: int):
-        """The engines' commands ranked before a core command of rank `before` (engines.py)."""
-        while pending and pending[0].rank < before:
-            pending.pop(0).add(commands, common)
-    run = commands.add_parser('run', parents=[common], help='run one chunk or file')
-    run.add_argument('-e', dest='chunk', help='a chunk to run (before the --file files, when given: a preamble)')
-    run.add_argument('--file', action='append', default=[], help='a file to run, in order (repeatable)')
-    run.add_argument('--timeout', type=float, default=DEFAULT_TIMEOUT, help=f'seconds (default {DEFAULT_TIMEOUT:g})')
-    run.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
-    run.add_argument('--max-rows', type=int, default=0)
-    run.add_argument('--max-bytes', type=int, default=0)
-    run.add_argument('--write', action='store_true', help='set the mutating bit (writes and engine calls run)')
-    run.add_argument('rest', nargs='*', help='<file.lua> unless -e is given, then args')
-    engine_commands(10)
-    describe = commands.add_parser('describe', parents=[common], help='list the ops')
-    describe.add_argument('filter', nargs='?', default=None)
-    describe.add_argument('--examples', action='store_true')
-    describe.add_argument('--max-chars', type=int, default=0)
-    engine_commands(30)
-    commands.add_parser('status', parents=[common], help="the agent's state")
+    tool = commands.add_parser('tool', parents=[common], help='call any MCP tool by name')
+    tool.add_argument('name', nargs='?', help='the tool (tool --list names them)')
+    tool.add_argument('pairs', nargs='*', metavar='key=value', help="the tool's args")
+    tool.add_argument('--json', dest='arguments', default=None, help='the args as one JSON object')
+    tool.add_argument('--list', action='store_true', help='every tool: name, description and input schema')
+    tool.add_argument('--write', action='store_true',
+                      help='allow the writing tools (lua_write, mod_start); without it, read-only')
     watch = commands.add_parser('console', help='watch every running agent, read-only, until Ctrl+C')
     watch.add_argument('--prefix', default=None, help='only agents under this prefix (default: every prefix)')
     watch.add_argument('--pid', type=int, default=None, help='only the agent in this process')
@@ -141,50 +75,6 @@ def parser() -> argparse.ArgumentParser:
                        help='--details plus owner, calls, ticks, endpoint and generation')
     watch.add_argument('--close-with-game', action='store_true',
                        help='with --prefix and --pid: close when that process exits cleanly (a host opens it so)')
-    engine_commands(50)
-    for verb in CODE_VERBS:
-        code = commands.add_parser(verb, parents=[common], help=f'{verb} in the code helper')
-        code.add_argument('pairs', nargs='*', metavar='key=value', help="the verb's args")
-        code.add_argument('--live', action='append', type=live_range, default=[], metavar='A:N',
-                          help='read A..A+N from the target, not the snapshot (repeatable)')
-        code.add_argument('--timeout', type=float, default=None, help="seconds for the helper's answer")
-        code.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
-    tool = commands.add_parser('tool', parents=[common], help='call any MCP tool by name')
-    tool.add_argument('name', nargs='?', help='the tool (tool --list names them)')
-    tool.add_argument('pairs', nargs='*', metavar='key=value', help="the tool's args")
-    tool.add_argument('--json', dest='arguments', default=None, help='the args as one JSON object')
-    tool.add_argument('--list', action='store_true', help='every tool: name, description and input schema')
-    tool.add_argument('--write', action='store_true',
-                      help='allow the writing tools (lua_write, mod_start, writing verbs); without it, read-only as run')
-    engine_commands(70)
-    ida = commands.add_parser('ida-workspace', parents=[common],
-                              help="the IDA database to open for this build (shared, or --fresh)")
-    ida.add_argument('--fresh', action='store_true', help='a private, cold database that contributes nothing back')
-    ida.add_argument('--seed', action='store_true', help='with --fresh: fetch and name the labelled functions')
-    ida.add_argument('--addr', default=None, help='a function start to add first')
-    ida.add_argument('--save', default=None, help='a save file of the build (for no target)')
-    ida.add_argument('--module', default=None, help='module name (default: main module)')
-    ida.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
-    engine_commands(80)
-    verb = commands.add_parser('verb', parents=[common], help="a --project host verb")
-    verb.add_argument('name')
-    verb.add_argument('pairs', nargs='*', metavar='key=value', help="the verb's args (as run's: hex, numbers, JSON or text)")
-    verb.add_argument('--timeout', type=float, default=None)
-    verb.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
-    engine_commands(85)
-    mod = commands.add_parser('mod', help='tick mods from a terminal')
-    mod_commands = mod.add_subparsers(dest='mod_command', required=True)
-    start_mod = mod_commands.add_parser('start', parents=[common],
-                                        help='start a tick mod the agent runs until a mod stop (it writes)')
-    start_mod.add_argument('files', nargs='+', metavar='file.lua', help="the mod's files, loaded in order")
-    start_mod.add_argument('--name', default=None, help="the mod's name (default: the last file's stem)")
-    start_mod.add_argument('--replace', action='store_true', help='stop a mod running under the name first')
-    stop_mod = mod_commands.add_parser('stop', parents=[common], help="stop any client's tick mod (on_stop runs)")
-    stop_mod.add_argument('name', nargs='?', default=None)
-    stop_mod.add_argument('--all', action='store_true', help='every mod')
-    list_mod = mod_commands.add_parser('list', parents=[common], help='every tick mod in the agent')
-    list_mod.add_argument('name', nargs='?', default=None)
-    engine_commands(90)
     mcp = commands.add_parser('mcp', parents=[common], help='serve the MCP tools on stdio')
     mcp.add_argument('--read-only', action='store_true', help='serve no lua_write')
     mcp.add_argument('--name', default='reagentlive', help='the server name clients show')
@@ -192,7 +82,6 @@ def parser() -> argparse.ArgumentParser:
                      help='serve in one process: a change to the Python needs a server restart (default: a front '
                           'process restarts the tools when their Python changes, or on the reload tool)')
     mcp.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)   # started by the front
-    engine_commands(1 << 31)
     return top
 
 
@@ -269,13 +158,12 @@ def usage(message: str):
 
 
 def load_project(args):
-    """The --project folder, or None; exits 2 on a broken one (its verbs are checked at start)."""
+    """The --project folder, or None; exits 2 on a broken one (its names are checked at start)."""
     if not args.project:
         return None
-    from ..mcp.server import tool_list
     from ..verbs.project import ProjectError, load
     try:
-        return load(args.project, frozenset(tool.name for tool in tool_list(False, native=True)) | {'reload', '__state'})
+        return load(args.project)
     except ProjectError as error:
         usage(str(error))
         raise SystemExit(2)
@@ -299,90 +187,16 @@ def pool_of(args, log: CallLog, project, *, named: bool = False) -> Pool:
 
 
 async def command(args) -> int:
-    project = getattr(args, 'loaded_project', None)
-    pool = pool_of(args, CallLog(args.log, client='cli'), project)
+    """`tool`: one MCP tool through the server's dispatch."""
+    pool = pool_of(args, CallLog(args.log, client='cli'), args.loaded_project)
     try:
-        if args.command in ('tool', 'status'):
-            from ..mcp.server import Dispatch
-            answer = (await call_tool(args, pool) if args.command == 'tool' else
-                      await Dispatch(pool, project=project).call('status', {'target': args.target}))
-            if isinstance(answer, int):
-                return answer
-            print(answer.text)
-            return 0 if answer.ok else 1
-        try:
-            tools = await pool.resolve(args.target)
-        except TargetError as error:
-            if args.command == 'ida-workspace' and args.save and args.target is None and not await pool.agents():
-                tools = pool.detached_tools()   # a save alone needs no agent
-            else:
-                print(refusal('agent', str(error)))
-                return 1
-        return await _command(args, tools, tools.client)
-    finally:
-        await pool.close()
-
-
-async def _command(args, tools, client) -> int:
-    engine = engines.command(args.command)
-    if engine is not None:
-        answer = await engine.run(args, tools, client)
+        answer = await call_tool(args, pool)
         if isinstance(answer, int):
             return answer
-    elif args.command == 'verb':
-        project = args.loaded_project
-        verb = project.verbs.get(args.name) if project else None
-        if verb is None:
-            known = ', '.join(project.verbs) if project and project.verbs else 'none (give --project)'
-            usage(f'no host verb {args.name!r}; verbs: {known}')
-            return 2
-        if not project.serves(tools.target):
-            print(refusal('runtime', f'{args.name} is a host verb for {", ".join(project.targets)}, not '
-                                     f'{tools.target.label}: name one of those with --target'))
-            return 1
-        try:
-            verb_args = code_args(args.pairs)
-        except ValueError as error:
-            usage(str(error))
-            return 2
-        answer = await tools.host_verb(verb, project.path(verb), verb_args, timeout=args.timeout,
-                                       max_chars=args.max_chars)
-    elif args.command in CODE_VERBS:
-        try:
-            verb_args = code_args(args.pairs)
-        except ValueError as error:
-            usage(str(error))
-            return 2
-        answer = await tools.code_verb(args.command, verb_args, live=args.live, timeout=args.timeout,
-                                       max_chars=args.max_chars)
-    elif args.command == 'mod' and args.mod_command == 'start':
-        answer = await tools.mod_start(args.mod_name, file=args.files, replace=args.replace)
-    elif args.command == 'mod' and args.mod_command == 'stop':
-        answer = await tools.mod_stop('*' if args.all else args.name)
-    elif args.command == 'mod':
-        answer = await tools.mod_list(args.name)
-    elif args.command == 'ida-workspace':
-        answer = await tools.ida_workspace(mode='fresh' if args.fresh else 'shared',
-                                           seed=args.seed if args.fresh else None, addr=args.addr, save=args.save,
-                                           module=args.module, max_chars=args.max_chars)
-    elif args.command == 'run':
-        rest = list(args.rest)
-        files = list(args.file)
-        if args.chunk is None:
-            if not rest:
-                usage('run needs <file.lua> or -e <chunk>')
-                return 2
-            files.append(rest.pop(0))
-        # -e with files: a preamble, run first; the files' last gives the result. Alone it is the chunk.
-        preamble, chunk = (args.chunk, None) if files and args.chunk is not None else (None, args.chunk)
-        answer = await tools.lua('cli_run', chunk=chunk, preamble=preamble, file=files or None,
-                                 args=[parse_arg(text) for text in rest], mutating=args.write,
-                                 timeout=args.timeout, max_chars=args.max_chars,
-                                 max_rows=args.max_rows, max_bytes=args.max_bytes)
-    else:
-        answer = await tools.describe(args.filter, examples=args.examples, max_chars=args.max_chars)
-    print(answer.text)
-    return 0 if answer.ok else 1
+        print(answer.text)
+        return 0 if answer.ok else 1
+    finally:
+        await pool.close()
 
 
 def utf8_output():
@@ -436,14 +250,5 @@ def main(argv=None) -> int:
             return 2
         return console.run(args.prefix, args.pid, as_json=args.json, details=args.details, verbose=args.verbose,
                            close_with_game=args.close_with_game)
-    if args.command == 'mod' and args.mod_command == 'start':
-        args.mod_name = args.name or Path(args.files[-1]).stem
-        missing = [file for file in args.files if not Path(file).is_file()]
-        if missing:
-            usage(f'mod start: no file {missing[0]!r}')
-            return 2
-    if args.command == 'mod' and args.mod_command == 'stop' and args.all == (args.name is not None):
-        usage('mod stop: give a name or --all')
-        return 2
     args.loaded_project = load_project(args)  # its lua/ joins the scripts describe lists
     return runtime.run(command(args))

@@ -373,7 +373,7 @@ def test_no_game_thread_tick_is_a_clear_error(fake, home):
 def test_the_cli_verb_and_the_mcp_tool(fake, home, capsys):
     types, enums = _world()
     _serve(fake, types, enums)
-    argv = ['sdk-dump', '--prefix', fake.prefix, '--pid', str(fake.pid), '--log', '']
+    argv = ['tool', 'sdk_dump', '--prefix', fake.prefix, '--pid', str(fake.pid), '--log', '']
     assert cli_main(argv) == 0
     out = json.loads(capsys.readouterr().out)
     assert out['types'] == 4 and out['path'].endswith('game.exe-0000002a-10000.jsonl')

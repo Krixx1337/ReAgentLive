@@ -5,14 +5,14 @@
 1. **Question first.** Write the runtime question ("which field drops when
    the player fires?") and what would answer it. Read what the project
    already records.
-2. **Locate.** `find` with `class` (a parent class works); add name text
+2. **Locate.** `unreal.find` with `class` (a parent class works); add name text
    to narrow. Name text matches anywhere: short text floods the page, so
    use a distinctive suffix or a class. "What exists in this world?":
    `unreal.census{class = 'Actor'}` before guessing class names; zero live
    instances means a lead cannot be tested now.
-3. **Navigate.** `get` an owner and follow the refs it prints instead of
+3. **Navigate.** `unreal.get` an owner and follow the refs it prints instead of
    computing offsets. Where a class's instances live: walk one instance's
-   outer chain (`unreal.describe`), `get` each outer with `nonzero` for
+   outer chain (`unreal.describe`), `unreal.get` each outer with `nonzero` for
    container fields, then `unreal.route{target = ref, from =
    unreal.world()}` (or another root). `mem.search` for
    its address only when that fails, then `unreal.owner` on the hits.
@@ -35,7 +35,7 @@
   memory, not identity); a ref checks identity (`stale_ref`).
 - **A default object is a template, not the running value.** Tuning read
   on `Default__<Class>` can be overridden at run time (remote or config
-  settings applied to instances): compare it with live instances (`each`)
+  settings applied to instances): compare it with live instances (`unreal.each`)
   before calling a value the game's.
 - **UI names differ from internal names.** Map through item tags or
   definition assets, not by guessing.
@@ -53,12 +53,12 @@
 ## Efficiency
 
 - **Fewer tool calls beat faster ones:** one chunk returns everything the
-  next decision needs; one `each` with every column, not a call per
+  next decision needs; one `unreal.each` with every column, not a call per
   object.
-- Never `find`, `each` or `census` a whole class unfiltered: narrow by
+- Never `unreal.find`, `unreal.each` or `census` a whole class unfiltered: narrow by
   class, `outer` (one asset's subobjects), a `where` test or `max`. Name
   text without a class walks the whole table.
-- `unreal.route` with a big `budget` takes seconds: start low, and `get`
+- `unreal.route` with a big `budget` takes seconds: start low, and `unreal.get`
   the route before relying on it.
 - **Subagents:** each gets its own question, the literal refs it starts
   from and a distinct session; writes and arming stay with the lead. Run

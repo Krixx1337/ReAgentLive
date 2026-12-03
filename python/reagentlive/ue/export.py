@@ -569,8 +569,8 @@ return unreal._.sdk_page(after, max, functions)"""
 
 SDK_GLOBALS_CHUNK = """return unreal._.sdk_globals()"""
 
-NO_TICK = ('sdk_dump: no game-thread tick ({why}); reflection reads need one: arm it (game_thread, as the host '
-           'notes allow) or wait for the game to tick, then dump again')
+NO_TICK = ('sdk_dump: no game-thread tick ({why}); reflection reads need one: arm it (unreal.draw_arm() in lua_write, as '
+           'the host notes allow) or wait for the game to tick, then dump again')
 
 
 def sdk_path(module: str, timestamp: int, size: int) -> str:

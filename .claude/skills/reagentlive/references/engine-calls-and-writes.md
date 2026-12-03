@@ -27,14 +27,14 @@ the detail.
 - A refusal names the check: off the class chain, a native interface
   function, a delegate, a Blueprint function in `call_pure`, the block
   size, an object of another class, an input the engine would trip on.
-- `status` saying `engine calls off: <why>` (the reason alone is
+- `describe`'s or `targets`' `modules` saying `engine calls off: <why>` (the reason alone is
   `ue.layout().calls`): no `ue.call`, `call_pure` or `ue.text`, so no
   getter and no FText. Reads stay on, `ue.funcs`, `ue.params` and
   `unreal.functions` too, unless a layout group failed its own check
   (`ue.layout().groups`): that turns off only that group's ops. Read fields
   instead, and say which values need a call. Code that was no-access is
   checked again at most once a second, so calls can come on later: check
-  `status` again before you give up on them.
+  `targets` again before you give up on them.
 - A script that reads values both ways checks `ue.layout().calls` once,
   skips its getters when it is not `true`, and reports the reason once,
   not per row.

@@ -52,7 +52,7 @@ its warning says why.
 
 ## One database per build
 
-`ida_workspace` (CLI `ida-workspace`) answers which database to open:
+`ida_workspace` (CLI `tool ida_workspace`) answers which database to open:
 
 ```text
 <home>/ida/<build key>/workspace.rlsave      the seed save

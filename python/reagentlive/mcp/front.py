@@ -17,7 +17,7 @@ Design and rejected alternatives: the private ADR "the MCP server reloads its Py
 - the old worker gets end of file on stdin: it stops the code helper, then exits.
 
 The front runs only this file, `runtime` and `identity` (`identity.FRONT_FILES`; the CLI's start imports more,
-unused here), so it seldom needs a reload itself; `status` says when it does (`code.front_stale`).
+unused here), so it seldom needs a reload itself; `targets` says when it does (`code.front_stale`).
 """
 from __future__ import annotations
 
@@ -230,7 +230,7 @@ class Front:
 
     def _tools_changed(self, tool: str | None) -> dict | None:
         """What an envelope client cannot learn by notification: the worker's tools differ from the list the
-        client took (names, descriptions or schemas). Said on every `status`, and once per change on any
+        client took (names, descriptions or schemas). Said on every `targets`, and once per change on any
         other call."""
         if self.era != 'envelope' or self.client_tools is None or self.tools is None:
             return None
@@ -238,7 +238,7 @@ class Front:
         if now == then:
             return None
         change = (tuple(sorted(now.items())), tuple(sorted(then.items())))
-        if tool != 'status' and self.tools_told == change:
+        if tool != 'targets' and self.tools_told == change:
             return None
         self.tools_told = change
         return {'added': sorted(set(now) - set(then)),

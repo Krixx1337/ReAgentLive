@@ -2,12 +2,12 @@
 
 ## First checks
 
-- `status`, then `game_thread` `action="find"` and, once armed as the
+- `targets`, then `unreal.draw_find()` and, once armed as the
   host notes allow, `lua_read{file = 'lua/selftest.lua'}`: one read-only
   check per op group, and the known-answer call
   (`KismetMathLibrary.Add_IntInt` 2 + 3 = 5). Trust engine calls only
   after it passes in this game.
-- `prologue: "unchecked"` from `find` (no host-specific prologue):
+- `prologue: "unchecked"` from `draw_find` (no host-specific prologue):
   confirm entry 4 yourself before arming. `disasm` it with `whole`: a
   large function naming `CanvasObject` and `DebugCanvasObject` is
   `UGameViewportClient::Draw`; anything else: do not arm, report what it
@@ -18,7 +18,7 @@
 
 ## A layout group off
 
-`status` names it; `ue.layout().groups` says which check failed. The
+`targets` names it; `ue.layout().groups` says which check failed. The
 agent cannot load other offsets: the group's ops stay off. Say so, answer
 with what still works (`mem.*`, other groups), and when a value needs the
 group, read it by hand with `ue.read` / `mem.*` at offsets you proved:

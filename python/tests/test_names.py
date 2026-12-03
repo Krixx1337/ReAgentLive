@@ -16,7 +16,6 @@ from reagentlive.code.verbs import labelled
 from reagentlive.log import CallLog
 from reagentlive.mcp import build
 from reagentlive.ue.export import readable_row
-from reagentlive.ue.verbs import GET_CHUNK, NATIVE_MEMBER_CHUNK
 from reagentlive.verbs import Tools
 from reagentlive.verbs.project import ProjectError, load as load_project
 from reagentlive.verbs.targets import Pool
@@ -98,13 +97,13 @@ def test_results_show_display_names_with_the_raw_ones(host):
     assert document['names'] == renamed and document['Health'] == 75
 
 
-def test_the_native_members_file_reads_and_appends(tmp_path, host):
+def test_the_native_members_file_reads(tmp_path, host):
     native = host.native
     native.fresh()
     assert [(m.owner, m.offset, m.type, m.name) for m in native.members] == [('Pawn', 0x538, 'f64[3]', 'Start')]
     assert native.bad == ['line 3: expected <Owner> <offset> <type>[n] <Name> <timestamp>']
-    line = native.append('Pawn', 0x540, 'f32', 'Fade?', 0x5f3a0000)
-    assert line == 'Pawn 0x540 f32 Fade? 5f3a0000'
+    with open(native.path, 'a', encoding='utf-8') as handle:   # a line unreal.native_line gives, appended by hand
+        handle.write('Pawn 0x540 f32 Fade? 5f3a0000\n')
     native.fresh()
     assert [m.name for m in native.members] == ['Start', 'Fade?']
     assert host.status()['native'] == {'path': native.path, 'members': 2, 'bad_lines': native.bad}
@@ -141,45 +140,36 @@ def mcp_session(fake, host, body):
     return asyncio.run(go())
 
 
-def test_the_server_sends_the_prelude_renames_results_and_appends_members(fake, host):
+GET = 'return unreal.get(...)'
+
+
+def test_the_server_sends_the_prelude_and_renames_results(fake, host):
     seen = []
 
     async def get(request, conn):
         seen.append({f['name']: f['text'] for f in request.body.get('files', [])})
         return {'_aaa': 75, 'Plain': 1}
-
-    async def place(request, conn):
-        return {'owner': 'Pawn', 'offset': 0x548, 'type': 'u8', 'name': 'Phase', 'timestamp': 0x5f3a0000}
-    fake.on(GET_CHUNK, get)
-    fake.on(NATIVE_MEMBER_CHUNK, place)
+    fake.on(GET, get)
 
     async def body(mcp):
-        listed = {tool.name for tool in (await mcp.list_tools()).tools}
-        return (listed, await mcp.call_tool('get', {'object': '0x10', 'paths': 'Health'}),
-                await mcp.call_tool('native_member', {'object': '0x10', 'offset': '0x548', 'type': 'u8',
-                                                      'name': 'Phase'}))
-    listed, got, placed = mcp_session(fake, host, body)
-    assert 'native_member' in listed
+        return await mcp.call_tool('lua_read', {'chunk': GET, 'args': ['0x10', 'Health']})
+    got = mcp_session(fake, host, body)
     files = list(seen[0])
     assert files[-1] == 'names' and all(name.startswith('lib/') for name in files[:-1])
     assert 'P.names_use("names:' in seen[0]['names'] and '_aaa' not in seen[0]['names']   # the map stays out
     assert result_of(got.content[0].text) == {'names': {'Health': '_aaa'}, 'Health': 75, 'Plain': 1}
-    assert not placed.is_error and json.loads(placed.content[0].text)['line'] == 'Pawn 0x548 u8 Phase 5f3a0000'
-    host.native.fresh()
-    assert [m.name for m in host.native.members] == ['Start', 'Phase']
 
 
 def test_names_off_exposes_nothing(fake):
     async def get(request, conn):
         return {'_aaa': 75, 'files': [f['name'] for f in request.body.get('files', [])]}
-    fake.on(GET_CHUNK, get)
+    fake.on(GET, get)
 
     async def body(mcp):
-        listed = {tool.name for tool in (await mcp.list_tools()).tools}
-        return listed, await mcp.call_tool('get', {'object': '0x10'})
-    listed, got = mcp_session(fake, None, body)
+        return await mcp.call_tool('lua_read', {'chunk': GET, 'args': ['0x10']})
+    got = mcp_session(fake, None, body)
     value = json.loads(got.content[0].text)
-    assert 'native_member' not in listed and 'names' not in value and '_aaa' in value
+    assert 'names' not in value and '_aaa' in value
     assert 'names' not in value['files']
 
 
@@ -231,7 +221,7 @@ def test_a_call_loads_the_map_once_when_the_agent_lacks_it(fake, host):
         if ident not in held:
             return Error('runtime', f'names map not held: {ident}')
         return {'_aaa': 1}
-    fake.on(GET_CHUNK, get)
+    fake.on(GET, get)
 
     async def load(request, conn):
         seen.append(['loader'])
@@ -242,7 +232,7 @@ def test_a_call_loads_the_map_once_when_the_agent_lacks_it(fake, host):
     fake.on(names.LOADER_CHUNK, load)
 
     async def body(mcp):
-        return (await mcp.call_tool('get', {'object': '0x10'}), await mcp.call_tool('get', {'object': '0x10'}))
+        return (await mcp.call_tool('lua_read', {'chunk': GET}), await mcp.call_tool('lua_read', {'chunk': GET}))
     first, second = mcp_session(fake, host, body)
     assert not first.is_error and json.loads(first.content[0].text)['Health'] == 1
     assert not second.is_error
@@ -253,9 +243,9 @@ def test_a_call_loads_the_map_once_when_the_agent_lacks_it(fake, host):
 def test_an_error_message_shows_display_names(fake, host):
     async def get(request, conn):
         return Error('runtime', 'unreal.get: _kkk has no field _zzz; did you mean _aaa?')
-    fake.on(GET_CHUNK, get)
+    fake.on(GET, get)
 
     async def body(mcp):
-        return await mcp.call_tool('get', {'object': '0x10'})
+        return await mcp.call_tool('lua_read', {'chunk': GET})
     got = mcp_session(fake, host, body)
     assert got.is_error and 'Tank has no field _zzz; did you mean Health?' in got.content[0].text

@@ -175,7 +175,7 @@ def resolve_target(prefix=None, pid=None, recorded=None):
 
 
 def parse_result(text, verb='call'):
-    """Parses one JSON result document (from `CodeTools.call` or `python -m reagentlive <verb>`),
+    """Parses one JSON result document (from `CodeTools.call` or `python -m reagentlive tool <name>`),
     raising `FetchError` with `refusal` attached when the document carries an `error`."""
     doc = None
     stripped = (text or '').strip()
@@ -204,26 +204,6 @@ def parse_result(text, verb='call'):
     if 'result' in doc and isinstance(doc['result'], dict):
         return doc['result']
     return {key: value for key, value in doc.items() if key not in ('status', 'notices')}
-
-
-def _flatten_cli_args(args, prefix=''):
-    """Turns a nested code-verb args dict into `python -m reagentlive <verb>` `key=value` tokens."""
-    pairs = []
-    for key, value in (args or {}).items():
-        if value is None:
-            continue
-        dotted = f'{prefix}.{key}' if prefix else key
-        if isinstance(value, dict):
-            pairs.extend(_flatten_cli_args(value, dotted))
-        elif isinstance(value, bool):
-            pairs.append(f'{dotted}={"true" if value else "false"}')
-        elif isinstance(value, (int, float)):
-            pairs.append(f'{dotted}={value}')
-        elif isinstance(value, list):
-            pairs.append(f'{dotted}={json.dumps(value, separators=(",", ":"))}')
-        else:
-            pairs.append(f'{dotted}={value}')
-    return pairs
 
 
 def _recorded_or_none(found=None):
@@ -343,19 +323,21 @@ def _run_direct(calls, *, prefix, pid, timeout):
 
 def _run_subprocess(command, calls, *, prefix, pid, timeout, helper=None):
     """Runs `calls` ([{verb, args}]) through an isolated Python executable
-    or custom command list (`command`), one CLI invocation per call."""
+    or custom command list (`command`), one `tool <name> --json ARGS` CLI invocation per call."""
     base = list(command)
     env = client.clean_env({'REAGENTLIVE_CODE': str(helper)} if helper is not None else None)
 
     results = []
     for call in calls:
         verb = call['verb']
-        argv = base + [verb, '--prefix', prefix, '--log', '', '--max-chars', '0']
+        arguments = {key: value for key, value in (call.get('args') or {}).items() if value is not None}
+        arguments['max_chars'] = 0
+        if timeout is not None:
+            arguments['timeout'] = timeout
+        argv = base + ['tool', verb.replace('-', '_'), '--prefix', prefix, '--log', '']
         if pid is not None:
             argv += ['--pid', str(pid)]
-        if timeout is not None:
-            argv += ['--timeout', str(timeout)]
-        argv += _flatten_cli_args(call.get('args') or {})
+        argv += ['--json', json.dumps(arguments, separators=(',', ':'))]
         try:
             ran = subprocess.run(argv, capture_output=True, text=True, encoding='utf-8', errors='replace',
                                  timeout=timeout + 30 if timeout is not None else None, env=env)

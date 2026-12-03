@@ -2,9 +2,11 @@
 labels files whose confirmed names annotate the code tools. All three come from the host's `reagentlive.json`
 (the `--project` folder's, or the nearest one above it), under one switch:
 
-    "names": {"enabled": true, "map": "names.json", "native": "native-members.txt", "labels": ["labels.jsonl"]}
+    "names": {"enabled": true, "map": "names.json", "native": "native-members.txt", "labels": ["labels.jsonl"],
+              "targets": ["Game"]}
 
-Paths are relative to that file. `enabled` false (a blind test) exposes none of them anywhere and sends nothing.
+Paths are relative to that file. `targets` (optional): the exe names (without .exe, any case) the names apply
+to; other agents get none. Without it, every agent. `enabled` false (a blind test) exposes none of them anywhere and sends nothing.
 
 The names map is a neutral file the host produces; ReAgentLive knows nothing of where its names came from:
 
@@ -31,7 +33,7 @@ The native members file is the host's, one member per line, `#` comments:
 
 type as a typed layout's (native.layout), a trailing `?` on Name for an unconfirmed name, timestamp the
 process image's PE timestamp when it was labelled (hex). A later line for the same owner and offset
-replaces an earlier one. `native_member` appends one. It goes whole with every call.
+replaces an earlier one. `unreal.native_line` checks one and gives its line to append. It goes whole with every call.
 """
 from __future__ import annotations
 
@@ -41,7 +43,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
-from .engines import ref_text
+from .ue.printer import ref_text
 
 CONFIG = 'reagentlive.json'
 IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
@@ -204,7 +206,7 @@ class Member:
 
 
 class NativeFile:
-    """The host's native members file: read again when it changes; `append` adds a line."""
+    """The host's native members file: read again when it changes."""
 
     def __init__(self, path: str):
         self.path = path
@@ -243,22 +245,6 @@ class NativeFile:
                 self.members.append(Member(owner, int(offset, 0), kind, name, int(stamp_text, 16), number))
             except ValueError:
                 self.bad.append(f'line {number}: expected <Owner> <offset> <type>[n] <Name> <timestamp>')
-
-    def append(self, owner: str, offset: int, kind: str, name: str, timestamp: int) -> str:
-        line = f'{owner} {offset:#x} {kind} {name} {timestamp:08x}'
-        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
-        ending = ''
-        try:
-            with open(self.path, 'rb') as handle:
-                handle.seek(0, os.SEEK_END)
-                if handle.tell():
-                    handle.seek(-1, os.SEEK_END)
-                    ending = '' if handle.read(1) == b'\n' else '\n'
-        except OSError:
-            pass
-        with open(self.path, 'a', encoding='utf-8', newline='\n') as handle:
-            handle.write(ending + line + '\n')
-        return line
 
 
 def lua_text(value: str) -> str:
@@ -320,7 +306,12 @@ class HostNames:
     map: NameMap | None = None
     native: NativeFile | None = None
     labels: list[str] = field(default_factory=list)
+    targets: tuple[str, ...] = ()   # the exe names (lower case, no .exe) the names apply to; () every target
     _prelude: tuple | None = None
+
+    def serves(self, agent) -> bool:
+        """The names apply to this agent (targets.Agent)."""
+        return not self.targets or (agent is not None and (agent.name or '').lower() in self.targets)
 
     def prelude(self) -> Prelude | None:
         """The prelude every call carries: the map's id (or none) and the native members; None with neither."""
@@ -477,8 +468,8 @@ def load(folder: str) -> HostNames | None:
     if section is None:
         return None
     if not isinstance(section, dict) or not isinstance(section.get('enabled'), bool) or \
-            set(section) - {'enabled', 'map', 'native', 'labels'}:
-        raise NamesError(f'{path}: names is {{"enabled": true|false, "map"?, "native"?, "labels"?}}')
+            set(section) - {'enabled', 'map', 'native', 'labels', 'targets'}:
+        raise NamesError(f'{path}: names is {{"enabled": true|false, "map"?, "native"?, "labels"?, "targets"?}}')
     if not section['enabled']:
         return None
     root = os.path.dirname(path)
@@ -492,10 +483,14 @@ def load(folder: str) -> HostNames | None:
         labels = [labels]
     if not isinstance(labels, list):
         raise NamesError(f'{path}: names.labels is a path or a list of them')
+    targets = section.get('targets') or []
+    if not isinstance(targets, list) or not all(isinstance(name, str) and name for name in targets):
+        raise NamesError(f'{path}: names.targets is a list of exe names')
+    targets = tuple(name[:-4].lower() if name.lower().endswith('.exe') else name.lower() for name in targets)
     return HostNames(path,
                      NameMap(file(section['map'], 'map')) if 'map' in section else None,
                      NativeFile(file(section['native'], 'native')) if 'native' in section else None,
-                     [file(item, 'labels') for item in labels])
+                     [file(item, 'labels') for item in labels], targets)
 
 
 __all__ = ['CONFIG', 'LOADER_CHUNK', 'Entry', 'HostNames', 'Member', 'NameMap', 'NamesError', 'NativeFile',

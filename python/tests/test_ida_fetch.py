@@ -17,20 +17,18 @@ import fetch_timing
 import ida_setup
 import reagentlive_ida as rl
 
-# A CLI stand-in: accepts `<verb> --prefix ... --log '' --max-chars 0 ... key=value`,
+# A CLI stand-in: accepts `tool <name> --prefix ... --log '' ... --json ARGS`,
 # logs argv, writes a synthetic save file for `disasm`, and prints one JSON document.
 FAKE_CLI = r'''
 import json, os, sys
 argv = sys.argv[1:]
-verb = argv[0]
+verb = argv[1]
 with open(os.environ['FAKE_LOG'], 'a') as log:
     log.write(json.dumps(argv) + '\n')
-pairs = {}
-for token in argv[1:]:
-    if '=' in token and not token.startswith('--'):
-        k, _, v = token.partition('=')
-        pairs[k] = v
-if verb == 'labels-sign':
+args = json.loads(argv[argv.index('--json') + 1])
+pairs = {k: v for k, v in args.items() if k != 'save'}
+pairs.update({'save.' + k: v for k, v in args.get('save', {}).items()})
+if verb == 'labels_sign':
     # As the signer: each user row signed in place, but 'Short' (too few unique bytes) marked failed.
     out_lines, rows = [], []
     for line in open(pairs['file'], encoding='utf-8').read().splitlines():
@@ -152,10 +150,10 @@ class Fetch(unittest.TestCase):
         with open(self.log) as handle:
             lines = [json.loads(line) for line in handle.read().splitlines()]
         self.assertEqual(len(lines), 2)
-        self.assertEqual(lines[0][:8], ['disasm', '--prefix', 'custom', '--log', '', '--max-chars', '0', '--pid'])
+        self.assertEqual(lines[0][:7], ['tool', 'disasm', '--prefix', 'custom', '--log', '', '--pid'])
         self.assertIn('42', lines[0])
-        self.assertIn('whole=true', lines[0])
-        self.assertIn('save.callees=2', lines[0])
+        sent = json.loads(lines[0][lines[0].index('--json') + 1])
+        self.assertEqual((sent['whole'], sent['save']['callees'], sent['max_chars']), (True, 2, 0))
         self.assertEqual(self.added, [[0x140001000, 0x140001100], [0x140002000, 0x140002100]])
         self.assertEqual(out['functions'], ['0x140001000', '0x140001100', '0x140002000', '0x140002100'])
         self.assertEqual(out['counts']['skipped'], 2)
@@ -320,14 +318,14 @@ class WorkspaceRuntime(unittest.TestCase):
         rl.configure(self.project)
         with mock.patch.object(rl.session.subprocess, 'run', return_value=answer) as run:
             self.assertEqual(rl.run_calls(calls), [{'saved': 'file'}])
-            self.assertEqual(run.call_args.args[0][:7],
-                             [str(python), '-I', '-m', 'reagentlive', 'disasm', '--prefix', 'reagentlive'])
+            self.assertEqual(run.call_args.args[0][:8],
+                             [str(python), '-I', '-m', 'reagentlive', 'tool', 'disasm', '--prefix', 'reagentlive'])
             self.assertEqual(run.call_args.kwargs['env']['REAGENTLIVE_CODE'], str(helper))
 
             python, helper = self.release('unreal-rel', prefix='reagentlive-ue')
             self.assertEqual(rl.run_calls(calls), [{'saved': 'file'}])
-            self.assertEqual(run.call_args.args[0][:7],
-                             [str(python), '-I', '-m', 'reagentlive', 'disasm', '--prefix', 'reagentlive-ue'])
+            self.assertEqual(run.call_args.args[0][:8],
+                             [str(python), '-I', '-m', 'reagentlive', 'tool', 'disasm', '--prefix', 'reagentlive-ue'])
             self.assertEqual(run.call_args.kwargs['env']['REAGENTLIVE_CODE'], str(helper))
 
     def test_bound_cli_is_isolated_and_follows_workspace_updates(self):
@@ -340,14 +338,14 @@ class WorkspaceRuntime(unittest.TestCase):
                 mock.patch.object(rl.session.subprocess, 'run', return_value=answer) as run:
             self.assertEqual(rl.run_calls(calls, pid=42, recorded={'python': 'recorded'}), [{'saved': 'file'}])
             args = run.call_args.args[0]
-            self.assertEqual(args[:7], [str(python), '-I', '-m', 'reagentlive', 'disasm', '--prefix', 'ue-first'])
+            self.assertEqual(args[:8], [str(python), '-I', '-m', 'reagentlive', 'tool', 'disasm', '--prefix', 'ue-first'])
             self.assertEqual(args[args.index('--pid') + 1], '42')
             self.assertEqual(run.call_args.kwargs['env']['REAGENTLIVE_CODE'], str(helper))
 
             python, helper = self.release('second')
             rl.run_calls(calls)
-            self.assertEqual(run.call_args.args[0][:7],
-                             [str(python), '-I', '-m', 'reagentlive', 'disasm', '--prefix', 'ue-second'])
+            self.assertEqual(run.call_args.args[0][:8],
+                             [str(python), '-I', '-m', 'reagentlive', 'tool', 'disasm', '--prefix', 'ue-second'])
             self.assertEqual(run.call_args.kwargs['env']['REAGENTLIVE_CODE'], str(helper))
             with self.assertRaisesRegex(rl.FetchError, 'configure\\(None\\)'):
                 rl.run_calls(calls, python='override')
@@ -356,8 +354,8 @@ class WorkspaceRuntime(unittest.TestCase):
             checked = {'python': 'old-python', 'command': ['old-python', '-E', '-P', '-m', 'reagentlive'], 'source': None}
             with mock.patch.object(rl.session.client, 'resolve', return_value=checked):
                 rl.run_calls(calls, prefix='other')
-            self.assertEqual(run.call_args.args[0][:8],
-                             ['old-python', '-E', '-P', '-m', 'reagentlive', 'disasm', '--prefix', 'other'])
+            self.assertEqual(run.call_args.args[0][:9],
+                             ['old-python', '-E', '-P', '-m', 'reagentlive', 'tool', 'disasm', '--prefix', 'other'])
             self.assertNotIn('PYTHONPATH', run.call_args.kwargs['env'])
 
     def test_bound_runtime_disappearance_fails_instead_of_falling_back(self):

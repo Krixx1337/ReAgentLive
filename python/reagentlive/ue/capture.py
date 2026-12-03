@@ -58,4 +58,39 @@ async def capture_fixture(client, root: str | None = None, *, sample: int = 2000
             'bytes': summary['bytes'], 'unreadable_bytes': summary['unreadable_bytes'], 'empty': summary['empty']}
 
 
-__all__ = ['CopyFailed', 'SCRIPT', 'capture_fixture', 'default_root', 'merge']
+def main(argv=None) -> int:
+    import argparse
+    import json
+
+    from .. import runtime
+    from ..client.client import DEFAULT_PREFIX, Client
+    from ..verbs.targets import TargetError, live, resolve
+    parser = argparse.ArgumentParser(prog='python -m reagentlive.ue.capture',
+                                     description="save the ue tests' captured image (needs ue ready, on an engine tick)")
+    parser.add_argument('--prefix', default=None, help='only agents under this status-section prefix')
+    parser.add_argument('--pid', type=int, default=None, help='only the agent in this process')
+    parser.add_argument('--out', default=None, help='the root folder (default: the data folder)')
+    parser.add_argument('--sample', type=int, default=2000, help='objects sampled across the table (default 2000)')
+    args = parser.parse_args(argv)
+    try:
+        agent = resolve(None, live(args.prefix, args.pid))
+    except TargetError as error:
+        print(json.dumps({'error': str(error)}))
+        return 1
+
+    async def run():
+        async with Client(agent.prefix or DEFAULT_PREFIX, agent.pid) as client:
+            return await capture_fixture(client, args.out, sample=args.sample)
+    try:
+        print(json.dumps(runtime.run(run())))
+    except CopyFailed as error:
+        print(json.dumps({'error': f'capture failed: {error}'}))
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
+
+
+__all__ = ['CopyFailed', 'SCRIPT', 'capture_fixture', 'default_root', 'main', 'merge']

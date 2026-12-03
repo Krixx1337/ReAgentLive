@@ -16,10 +16,10 @@
   the tick only at a yield point:
   `rl.yield()`, a posted op (`mem.search`, `mem.copy`, `mem.region`,
   `mem.regions`), or an `unreal.*` call. Every `unreal.*` entry point
-  (`get`, `call_pure`, `find`, `rows`, ...) first moves to a fresh tick
+  (`unreal.get`, `call_pure`, `unreal.find`, `rows`, ...) first moves to a fresh tick
   when under 1 ms of the budget is left (so `unreal.world()` then
   `unreal.pawn()`, or `field_find` then `functions`, fit one chunk), and
-  the walks (`find`, `each`,
+  the walks (`unreal.find`, `unreal.each`,
   `rows`, the scans) yield on the budget as they go and wait out ticks off
   the game thread. Values read before and after one may be from different
   frames. Reads that must share a frame: `ue.*` and `mem.*` alone, or

@@ -1,7 +1,7 @@
 # Update ReAgentLive
 
 Instructions an AI agent follows to update a workspace's ReAgentLive while
-keeping its notes, Lua, `verbs.py` and other MCP entries. Run every step
+keeping its notes, Lua, scripts and other MCP entries. Run every step
 yourself; ask the user only where a step says to. Never mix a new DLL with
 an old Python package or helper.
 
@@ -56,7 +56,7 @@ old bundles only once nothing uses them.
 - Restart or reload the MCP client.
 - IDA: run `python -I <checkout or bundle>\ida\ida_setup.py`; on `stale`
   rerun it with `--install`. In an open IDA, `rl.reload()` or restart it.
-- Check: `status` (checkout), or `setup.ps1 -Action
+- Check: `tool targets` (checkout), or `setup.ps1 -Action
   Check` from the new bundle, with `-Live` once the user loaded the DLL.
 
 ## Report

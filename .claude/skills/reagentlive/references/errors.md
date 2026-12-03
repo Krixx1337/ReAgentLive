@@ -1,27 +1,27 @@
 # Status, errors and limits
 
-## `status`
+## `targets` and `describe`
 
 - `modules`: each module's state. `ue` `ready` reads objects; `ready;
   layout groups off: ...` reads objects and names but not the groups it
   lists (`return ue.layout().groups` says why each failed); `engine calls
   off: <why>`: no `ue.call`/`call_pure`/`text`; `locating` or
   `off: <why>`: core reads only (`mem.*`).
-- `last_engine_tick_age_ms` missing or large: no game-thread tick, so every
+- `engine_tick_age_ms` (in `targets`) missing or large: no game-thread tick, so every
   `ue` op is `unavailable`; core reads still answer. `draw` `ready: tick off
   until armed`: its ops answer but the game-thread tick is off (below).
-- Where a `draw` module gives that tick, `game_thread(action="find")` (or
+- Where a `draw` module gives that tick, `unreal.draw_find()` in `lua_read` (or
   `draw.find()`) checks the viewport's entry 4 and writes nothing (`mode`
   `found`, with `entry_in_code` and `prologue`; `prologue: "unchecked"` is
   normal on the standalone Unreal DLL because a generic host supplies no
-  target-specific prologue). Arming (`game_thread`
-  `action="arm"`, available even in `--read-only` MCP mode, or
-  `python -m reagentlive game-thread arm`) follows the host notes, else the
-  user's call (SKILL.md, Rules); `action="off"` restores the table.
+  target-specific prologue). Arming (`unreal.draw_arm()` in `lua_write`;
+  `force = true` only when the user overrides a failed check; a read-only
+  MCP server cannot arm) follows the host notes, else the
+  user's call (SKILL.md, Rules); `draw.state()` reads, `draw.off()` (`lua_write`) restores the table.
 
 ## The server's code
 
-`status` `code`: `version`, `python` and `lua` hashes, and `stale` when
+`targets` `code`: `version`, `python` and `lua` hashes, and `stale` when
 the Python or the host config (`reagentlive.json`) on disk differs from
 what runs (`stale_files`). `reload: auto`
 reloads by itself once no call runs; `reload` reloads now and ends named
@@ -67,7 +67,7 @@ The same refusal three times: stop and fix the call, never retry it again.
 | `compile`, `runtime` | Fix the chunk; the message names the op and its signature, the traceback the line |
 | `stale_ref` | The object is gone or replaced: find it again |
 | `fault` | Unreadable memory: check the address. A backstop fault closed the session (the next call says so); its message names the op it hit in (or the last op entered), its traceback the chunk's line, and "inside the agent's own code" means the agent faulted, not your chunk's logic: report it, don't rework the chunk |
-| `unavailable` | Not on the game thread (no engine tick yet, or none for a while: `game_thread` `action="find"`, then `action="arm"` when the host allows; a loading screen pauses it, so call again first), the module not ready, or a layout group off: wait, use core reads, or report the group's reason |
+| `unavailable` | Not on the game thread (no engine tick yet, or none for a while: `unreal.draw_find()`, then `unreal.draw_arm()` when the host allows; a loading screen pauses it, so call again first), the module not ready, or a layout group off: wait, use core reads, or report the group's reason |
 | `limit` | The hang guard, a memory cap, the result's caps or the timeout: narrow the chunk or yield first; raise the limit last |
 | `agent` | Replaced, stalled or gone: rerun. `no agent: inject the DLL`: the target has no agent; injecting it is the user's step, so ask. `agents are live` or `names 2 agents`: pick one from the list as `target`. `the target process N exited`: the game closed or crashed; once the user starts it again with the agent, the next call connects (a notice says so). `reloading`: the server restarted its Python during the call, which may have run: check before rerunning a write. `failed to load`: the server's Python has an error (the message quotes it); after the fix the next call retries |
 | `helper` | The code helper crashed or timed out; it restarts on the next call: rerun, or narrow the call |
@@ -79,7 +79,7 @@ one frame of the game that long. Yield in your own loop
 `wall guard: 5000 ms on one tick without a yield, engine calls included`:
 the same with engine calls counted (a loop of slow ones): `rl.yield()`
 between them.
-`status` `held one tick N us, over the 4000 us tick budget (soft: ...)`:
+The `status` line `held one tick N us, over the 4000 us tick budget (soft: ...)`:
 not an error, the value is whole; the call held one game frame N us (Lua
 and engine calls). Yield between slow steps to spread it; mods count it
 on their row, never a strike.

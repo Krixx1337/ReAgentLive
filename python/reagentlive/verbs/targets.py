@@ -120,7 +120,8 @@ def resolve(target, agents: list[Agent]) -> Agent:
 
 def summary(agent: Agent) -> dict:
     """One `targets` row from the agent's status section and board alone (no connection, no call): name, pid,
-    prefix, armed, mods running and uptime."""
+    prefix, state, build, generation, the last tick's and the last game-thread tick's age, armed, mods running
+    and uptime."""
     row = agent.row()
     try:
         view = StatusView(agent.prefix, agent.pid)
@@ -133,8 +134,12 @@ def summary(agent: Agent) -> dict:
         now_ms = status_module.tick_count_ms()
         row['state'] = 'live' if header is not None else 'starting'
         if header is not None:
-            row['build'] = header.build
+            row.update(build=header.build, generation=header.generation)
+        if ticks.last_tick_ms:
+            row['tick_age_ms'] = now_ms - ticks.last_tick_ms
         age = now_ms - ticks.last_engine_tick_ms if ticks.last_engine_tick_ms else None
+        if age is not None:
+            row['engine_tick_age_ms'] = age
         row['armed'] = age is not None and age < ARMED_MS
         if board_header is not None:
             row['mods'] = board_header.mods
@@ -147,12 +152,26 @@ def summary(agent: Agent) -> dict:
     return row
 
 
+def names_count(status: dict) -> dict:
+    """The host's names in short: the map's entries and the native members, with any error."""
+    out = {}
+    if 'map' in status:
+        out['map'] = status['map'].get('entries')
+        if status['map'].get('error'):
+            out['map_error'] = status['map']['error']
+    if 'native' in status:
+        out['native'] = status['native'].get('members')
+        if status['native'].get('bad_lines'):
+            out['native_bad_lines'] = status['native']['bad_lines']
+    return out
+
+
 class Pool:
     """The clients of one server or CLI run, one per agent, opened on first use (module docstring).
 
     `make(prefix, pid)` builds the verbs.Tools for one agent; `prefix` and `pid` filter which agents count;
     `find` lists them (default: `live`). `names` (names.HostNames) apply to the agents `serves` accepts (a
-    project's TARGETS); `loaded` and `reload` are the code identity every status reports."""
+    names' targets); `loaded` and `reload` are the code identity `targets` reports."""
 
     def __init__(self, make: Callable, *, prefix: str | None = None, pid: int | None = None,
                  find: Callable[[], list[Agent]] | None = None, named: bool = False):
@@ -238,7 +257,18 @@ class Pool:
         return tools
 
     async def targets(self) -> list[dict]:
-        return [summary(agent) for agent in await self.agents()]
+        """Every live agent's summary row; a live one adds its modules' state (a short call) and, where the
+        host's names apply, their counts."""
+        rows = []
+        for agent in await self.agents():
+            row = summary(agent)
+            if row.get('state') == 'live':
+                tools = self.tools_of(agent)
+                row['modules'] = await tools.modules()
+                if tools.names is not None:
+                    row['names'] = names_count(tools.names.status())
+            rows.append(row)
+        return rows
 
     def every(self) -> list:
         return list(self.pooled.values()) + ([self.detached] if self.detached is not None else [])

@@ -3,8 +3,8 @@
 ## The library
 
 - `unreal.ref(x)` takes a ref, its printed text, an address, an exact
-  name, or a row holding one as `ref` (a `find` or `each` row, an object
-  field's `get` value); every `unreal.*` function takes the same.
+  name, or a row holding one as `ref` (an `unreal.find` or `unreal.each` row, an object
+  field's `unreal.get` value); every `unreal.*` function takes the same.
   `unreal.addr(x)` gives the object's address as an integer: never parse
   it out of a ref's text. A `ue.*`
   primitive takes a ref, its text or a result's ref value, not a row: pass
@@ -15,7 +15,7 @@
   outers' exact names joined by `.` or `:`
   (`/Script/Pkg.Default__Class`, `/Game/Dir/BP.BP_C`), as the SDK dump's
   `path` and `unreal.describe(x).path` write it (`Class:Fn` also names a
-  function `Class` inherits); `find`'s and `each`'s
+  function `Class` inherits); `unreal.find`'s and `unreal.each`'s
   `name`, `class` and `outer` take one too. A name found once is cached
   for the session and checked on each use. The first exact-name lookup
   builds the session's name index (one walk of the table, which yields);
@@ -60,7 +60,7 @@
   are `owner` (a `note` says so). A page of `max` (200) rows
   gives `after` (its second value): pass it back. A full walk spans many
   ticks.
-- **The SDK file:** `sdk_dump` (CLI `sdk-dump`) writes every loaded class,
+- **The SDK file:** `sdk_dump` (CLI `tool sdk_dump`) writes every loaded class,
   struct and enum with its own fields to `<home>/sdk/<build key>.jsonl`
   (layout rows plus `path`; IDA's `import_layouts` reads it). Dump once in
   a match, then grep the file before spending live calls. A type missing
@@ -74,7 +74,7 @@
   `FUObjectArray`), GNames, GWorld, GEngine and ProcessEvent (with its
   vtable slot) as RVAs, or why one is `ambiguous` or `not_found`, and
   EngineVersion (`unreal.engine_version()`: `5.3.2-29314046+++UE5+Release-5.3`).
-- **Assets to files:** `assets_export` (CLI `assets-export`) writes each
+- **Assets to files:** `assets_export` (CLI `tool assets_export classes='["X"]'`) writes each
   live object of some classes (`CurveFloat`, `DataTable`, `CurveTable`,
   `Texture2D`...) to `<home>/assets/<build key>/<Class>/<path>.json`
   (non-zero values, a table's rows) with an `index.json`, at most 2000 a call (`match`
@@ -82,7 +82,7 @@
   objects; grep the files, or diff two builds' folders. A class asked
   again replaces its folder; the result is counts and failures, never the
   data.
-- **Read rows of a DataTable:** its rows are no reflected field (`get`
+- **Read rows of a DataTable:** its rows are no reflected field (`unreal.get`
   shows only `RowMap`'s count): `unreal.rows(table, {n, first, fields,
   match, nonzero})` in `lua_read` returns a page of `{name, row}` rows (32
   by default), then `next` and `info` (`local rows, next, info =
@@ -93,7 +93,7 @@
 - **A CurveTable's curves:** `unreal.rows(table, {n, first, match})` too:
   each row `{curve, keys = {{time, value, interp?}}, interp?, default?,
   pre_extrap, post_extrap}` (`SimpleCurve`: one `interp` for the curve;
-  `RichCurve`: each key's, tangents on cubic keys). `get` shows its first
+  `RichCurve`: each key's, tangents on cubic keys). `unreal.get` shows its first
   16 rows under `RowMap`.
 - **List an enum:** `unreal.enum('EName')` gives every `{name, value}`;
   a field's enum value already reads `{value, name}`.
@@ -109,7 +109,7 @@
   its class chain implements: `interface`, `class`, `owner`, `offset`
   (`PointerOffset`) and, on an object, `vtable` (with `module`, `rva`), the
   interface part's virtual table: `disasm` its entries instead of scanning
-  for interface tables. `get` on a function object (no
+  for interface tables. `unreal.get` on a function object (no
   path) gives its flags, exec RVA and params, out and return marked.
 - **Which virtuals a class overrides:** `unreal.overrides(class)` compares
   its default object's virtual table with its super class's and gives the
@@ -170,13 +170,13 @@ return {hp = pawn.Health, x = loc.X, team = pawn.PlayerState.TeamId}
 
 ## Values
 
-- `get` takes an instance: on a class or struct it refuses and names where
+- `unreal.get` takes an instance: on a class or struct it refuses and names where
   the values are (its instances; a class's default object by path and
-  address, for the next `get`). Enums read
+  address, for the next `unreal.get`). Enums read
   `{value, name}`. `nonzero` leaves out zero fields of every kind, at
   every struct level: empty containers, all-zero raw bytes (an unbound
   delegate) and structs whose members are all zero; array elements stay.
-- A `find` or `each` answer with a `note` applied a filter only in part
+- An `unreal.find` or `unreal.each` answer with a `note` applied a filter only in part
   (a layout group off): say so before trusting the rows.
 - An InstancedStruct reads `{struct, value}`; a path steps into the
   payload (`Items[2].value.Field` or `Items[2].Field`).
@@ -210,7 +210,7 @@ bool's value says nothing): find the code that reads it.
    of the same block (the code-tools reference).
 3. Read each hit (`disasm` `whole`, or decompile: the static-tool
    reference): the branch or formula using the field names it. A
-   Blueprint function's reads are in its bytecode (`script`, `match` the
+   Blueprint function's reads are in its bytecode (`bytecode`, `match` the
    field's name).
 
 **A public counterpart:** many scrambled classes are a known public system
@@ -227,14 +227,14 @@ mark those names inferred and confirm them with the readers above.
 
 ## Scans
 
-Every scan and walk (`find`, `each` and the scans below) takes one
+Every scan and walk (`unreal.find`, `unreal.each` and the scans below) takes one
 options table and returns its rows (a list) first, then `more` (true when
 `max` cut them) or the cursor to pass back, then a summary or note (`route` answers one table):
-`local rows, more = unreal.find{...}`; a chunk returning the call itself
+`local rows, more, note = unreal.find{...}`; a chunk returning the call itself
 answers a list of those values, so return `{rows = rows, more = more}`.
-The `find` and `each` tools always answer `{rows, more, note?}`; in a
+In a
 chunk `r.rows` on the list raises saying so (`r[1]` is the first row).
-`get` with `nonzero` on an object with no non-zero fields (a package)
+`unreal.get` with `nonzero` on an object with no non-zero fields (a package)
 answers an empty table: not a miss.
 
 Scans span ticks and finish across a loading screen: `unreal.census`
@@ -242,7 +242,7 @@ Scans span ticks and finish across a loading screen: `unreal.census`
 class), `unreal.name_find` (pooled names, with a cursor),
 `unreal.refs` (functions whose bytecode uses a name, `refs{name}`, or
 calls a function, `refs{fn}`, or reads and writes a property,
-`refs{prop = 'Owner.Prop'}`; offsets are `+0x..` as `script` prints them;
+`refs{prop = 'Owner.Prop'}`; offsets are `+0x..` as `bytecode` prints them;
 no rows only means no script bytecode does,
 as its summary's `note` says), `unreal.owner` (the
 object holding an address), `unreal.route` (reference chains to an

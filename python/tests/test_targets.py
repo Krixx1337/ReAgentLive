@@ -1,6 +1,6 @@
 """One server over every live agent (verbs/targets.py): a call's target resolved among the live agents, the pool
-of clients (a re-inject reconnects, an exited process is dropped), the targets tool, status over several agents,
-the answer naming its target, and a project's verbs gated to the games it names."""
+of clients (a re-inject reconnects, an exited process is dropped), the targets tool over several agents, the
+answer naming its target, and a project's names gated to the games its config names."""
 import asyncio
 import json
 import os
@@ -145,37 +145,35 @@ def test_several_agents_need_a_target_and_never_get_a_guess(fakes):
     assert result_of(exact.content[0].text) == two.prefix
 
 
-def test_targets_and_status_read_every_agent_without_a_call(fakes):
+def test_targets_reads_every_agent_and_asks_a_live_one_for_its_modules(fakes):
     one, two = fakes(), fakes()
+    from reagentlive.verbs import MODULES_CHUNK
+    answering(one, [{'name': 'ue', 'state': 'ready'}], MODULES_CHUNK)
 
     async def body(mcp):
-        return (await mcp.call_tool('targets', {}), await mcp.call_tool('status', {}),
-                await mcp.call_tool('status', {'target': f'{one.prefix}:{one.pid}'}))
-    targets, short, full = serve(pool_over(one, two), body)
+        return await mcp.call_tool('targets', {})
+    targets = serve(pool_over(one, two), body)
     rows = json.loads(targets.content[0].text)['targets']
     assert sorted(row['prefix'] for row in rows) == sorted([one.prefix, two.prefix])
     assert all(row['pid'] == os.getpid() and row['name'] == me() and row['state'] == 'live' and 'armed' in row
-               and 'mods' in row for row in rows)
-    assert not short.is_error and json.loads(short.content[0].text)['targets'] == rows
-    assert not one.requests or all('rl.describe' in request.body.get('chunk', '') for request in one.requests)
-    assert not two.requests   # status in short calls no agent
-    document = json.loads(full.content[0].text)
-    assert list(document)[0] == 'target' and document['section'].endswith(f'{one.prefix}-{one.pid}')
+               and 'mods' in row and 'generation' in row for row in rows)
+    mine = next(row for row in rows if row['prefix'] == one.prefix)
+    assert mine['modules'] == [{'name': 'ue', 'state': 'ready'}] and 'names' not in mine
+    assert [request.chunk for request in one.requests] == [MODULES_CHUNK]
 
 
 def test_targets_with_none_live_says_inject(fakes):
     async def body(mcp):
-        return await mcp.call_tool('targets', {}), await mcp.call_tool('status', {})
+        return await mcp.call_tool('targets', {})
     pool = Pool(lambda prefix, pid: None, find=lambda: [])
-    targets, status = serve(pool, body)
+    targets = serve(pool, body)
     assert json.loads(targets.content[0].text) == {'note': 'no agent: inject the DLL into the target (the user\'s '
                                                             'step: ask them), or it is still starting: call again',
                                                    'targets': []}
-    assert status.is_error and 'no agent' in error_of(status.content[0].text)['message']
 
 
 def test_every_target_facing_tool_takes_target_and_targets_takes_none():
-    for tool in tool_list(False, native=True):
+    for tool in tool_list(False):
         properties = tool.input_schema['properties']
         assert ('target' in properties) == (tool.name != 'targets'), tool.name
 
@@ -238,42 +236,26 @@ def test_an_exited_process_is_dropped_and_the_next_one_is_told_so():
             process.wait(10)
 
 
-VERBS = '''
-from reagentlive.verbs.project import HostVerb
-
-TARGETS = [{targets}]
-VERBS = [HostVerb('where', 'The local things.', 'lua/where.lua')]
-'''
-
-
-def project_of(tmp_path, monkeypatch, targets: str):
+def project_of(tmp_path, monkeypatch, targets: list | None):
     monkeypatch.setattr(scripts, '_ADDED', [])
     (tmp_path / 'lua').mkdir(exist_ok=True)
     (tmp_path / 'lua' / 'where.lua').write_text('return "here"\n', encoding='utf-8')
-    (tmp_path / 'verbs.py').write_text(VERBS.replace('{targets}', targets), encoding='utf-8')
-    return load(str(tmp_path), frozenset(tool.name for tool in tool_list(False)))
+    section = {'enabled': True, **({'targets': targets} if targets is not None else {})}
+    (tmp_path / 'reagentlive.json').write_text(json.dumps({'names': section}), encoding='utf-8')
+    return load(str(tmp_path))
 
 
-def test_a_project_verb_runs_only_on_the_games_it_names(fakes, tmp_path, monkeypatch):
-    fake = fakes()
-    answering(fake, 'here')
-
-    async def body(mcp):
-        return await mcp.call_tool('where', {})
-    elsewhere = project_of(tmp_path, monkeypatch, "'SomeGame'")
-    assert elsewhere.targets == ('somegame',)
-    refused = serve(pool_over(fake), body, project=elsewhere)
-    assert refused.is_error and not fake.requests
-    message = error_of(refused.content[0].text)['message']
-    assert 'host verb for somegame' in message and fake.prefix in message
-    mine = project_of(tmp_path, monkeypatch, f"'{me().upper()}.exe'")
-    ran = serve(pool_over(fake), body, project=mine)
-    assert not ran.is_error and result_of(ran.content[0].text) == 'here'
-    anywhere = project_of(tmp_path, monkeypatch, '')
-    assert anywhere.targets == () and anywhere.serves(None)
+def test_a_projects_names_serve_only_the_games_its_config_names(tmp_path, monkeypatch):
+    elsewhere = project_of(tmp_path, monkeypatch, ['SomeGame'])
+    assert elsewhere.names.targets == ('somegame',) and not elsewhere.serves(Agent('p', 1, me()))
+    mine = project_of(tmp_path, monkeypatch, [f'{me().upper()}.exe'])
+    assert mine.serves(Agent('p', 1, me()))
+    anywhere = project_of(tmp_path, monkeypatch, None)
+    assert anywhere.names.targets == () and anywhere.serves(None)
+    assert any(row['file'].endswith('where.lua') for row in scripts.index('where'))
 
 
-def test_the_project_names_apply_only_where_its_verbs_do(fakes, monkeypatch):
+def test_the_project_names_apply_only_where_it_serves(fakes, monkeypatch):
     fake = fakes()
     named = []
     monkeypatch.setattr(Tools, 'use_names', lambda self, host: named.append(host))
@@ -307,10 +289,10 @@ def test_a_read_only_server_takes_target_and_still_serves_no_lua_write(fakes):
 def test_the_cli_takes_target_and_refuses_it_on_mcp(fakes, capsys):
     one, two = fakes(), fakes()
     answering(one, 'one', 'return 1')
-    base = ['run', '--prefix', one.prefix, '--log', '', '-e', 'return 1']
+    base = ['tool', 'lua_read', 'chunk=return 1', '--prefix', one.prefix, '--log', '']
     assert cli_main(base + ['--target', str(one.pid)]) == 0
     assert json.loads(capsys.readouterr().out) == 'one'   # a CLI answer names no target
-    assert cli_main(['run', '--log', '', '--target', 'nobody-at-all', '-e', 'return 1']) == 1
+    assert cli_main(['tool', 'lua_read', 'chunk=return 1', '--log', '', '--target', 'nobody-at-all']) == 1
     assert 'no live agent has name nobody-at-all' in capsys.readouterr().out
     assert cli_main(['tool', 'lua_read', 'chunk=return 1', '--prefix', one.prefix, '--target', f'{one.prefix}:{one.pid}',
                      '--log', '']) == 0

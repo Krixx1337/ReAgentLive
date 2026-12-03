@@ -130,8 +130,8 @@ def test_a_read_only_server_lists_and_stops_but_cannot_start(fake):
     assert not only(fake, START_CHUNK) and not any(request.body.get('mutating') for request in fake.requests)
 
 
-def cli(fake, *argv):
-    return cli_main(['mod', *argv[:1], '--prefix', fake.prefix, '--pid', str(fake.pid), '--log', '', *argv[1:]])
+def cli(fake, tool, *pairs):
+    return cli_main(['tool', tool, '--prefix', fake.prefix, '--pid', str(fake.pid), '--log', '', '--write', *pairs])
 
 
 def test_the_cli_starts_stops_and_lists(fake, tmp_path, capsys):
@@ -140,20 +140,19 @@ def test_the_cli_starts_stops_and_lists(fake, tmp_path, capsys):
     answering(fake, LIST_CHUNK, lambda request: [{'name': 'oar_maps', 'state': 'waiting'}])
     mod = tmp_path / 'oar_maps.lua'
     mod.write_text(MOD, encoding='utf-8')
-    assert cli(fake, 'start', str(mod)) == 0
-    assert json.loads(capsys.readouterr().out)['name'] == 'oar_maps'   # the file's stem
-    assert cli(fake, 'start', str(mod), '--name', 'other', '--replace') == 0
+    assert cli(fake, 'mod_start', 'name=oar_maps', f'file={mod}') == 0
+    assert json.loads(capsys.readouterr().out)['name'] == 'oar_maps'
+    assert cli(fake, 'mod_start', 'name=other', f'file={mod}', 'replace=true') == 0
     capsys.readouterr()
     assert only(fake, START_CHUNK)[-1].args[0] == 'other' and only(fake, START_CHUNK)[-1].args[3] == {'replace': True}
-    assert cli(fake, 'list') == 0
+    assert cli(fake, 'mod_list') == 0
     assert json.loads(capsys.readouterr().out) == [{'name': 'oar_maps', 'state': 'waiting'}]
-    assert cli(fake, 'stop', '--all') == 0
+    assert cli(fake, 'mod_stop', 'name=*') == 0
     capsys.readouterr()
     assert only(fake, STOP_CHUNK)[-1].args[0] == '*'
-    # Usage errors: no file, neither a name nor --all, both.
+    # Refused before any call: no chunk or file, no name.
     sent = len(fake.requests)
-    assert cli(fake, 'start', str(tmp_path / 'missing.lua')) == 2
-    assert cli(fake, 'stop') == 2
-    assert cli(fake, 'stop', 'x', '--all') == 2
-    assert error_of(capsys.readouterr().out.splitlines()[-1])['kind'] == 'usage'
+    assert cli(fake, 'mod_start', 'name=x') == 1
+    assert cli(fake, 'mod_stop') == 1
+    assert 'needs name' in error_of(capsys.readouterr().out.splitlines()[-1])['message']
     assert len(fake.requests) == sent

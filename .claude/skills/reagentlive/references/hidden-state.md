@@ -22,10 +22,11 @@
   lies in its code; `touches` from there with the block's offsets ranks
   the functions using them; the writers are setup and tick. Name fields
   from the decompiled writers, not from values alone, then decode the
-  whole block with one typed layout (`read` `layout`, `native.decode`:
+  whole block with one typed layout (`native.decode`:
   `"u8 phase, pad 3, f32 duration, f64[3] start"`), no hand slicing.
-- **Keep a name you proved:** `native_member` (when the host has a native
-  members file) appends it; `get` and `unreal.fields` then show it on that
+- **Keep a name you proved:** `unreal.native_line(x, offset, 'type Name')`
+  checks it on x's class chain; append its `line` to the host's native members
+  file yourself (`names.native`). `unreal.get` and `unreal.fields` then show it on that
   class as `{native: true}`. A `?` after the name marks it unconfirmed;
   `stale` means another build: check it again before trusting it.
 - Values a Blueprint reads from obfuscated native fields are often

@@ -43,7 +43,7 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   (the driver). Read the fields you need, not whole structs, and keep the
   proxies from `on_start()` (`unreal.obj` once, not each tick).
 - **Find in `on_start()`, read in `on_tick()`:** library helpers that walk
-  or yield (`unreal.pawn()`, `player_controller()`, `world()`, `find`,
+  or yield (`unreal.pawn()`, `player_controller()`, `world()`, `unreal.find`,
   `unreal.obj` by name) belong in `on_start()` (may yield).
   Keep the refs as proxies there, and read each field and index each
   function once (a first meet looks names up and may yield). `on_tick()`
@@ -94,13 +94,12 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   its mods (state, why one waits, strikes, restarts, cost, uptime) and a
   live tail of starts, waits, restarts, errors and notes, from any
   terminal, read-only (`--verbose`: owners and calls; `--json`: one object
-  per line); `status` lists every client's named sessions. The console's
+  per line); `targets` counts its mods. The console's
   default player view rewrites states and events in plain words for
   players; read raw texts with `--details` or `--json`.
-- **Without an AI:** `python -m reagentlive mod start <file.lua>...
-  [--name N] [--replace]` starts one mod from the files (named by the last
-  file's stem) and exits once it runs; `mod list [name]` and `mod stop
-  <name>` (or `--all`) work from any terminal, later.
+- **Without an AI:** `python -m reagentlive tool mod_start name=m file=m.lua
+  --write` starts a mod from a file and exits once it runs; `tool mod_list`
+  and `tool mod_stop name=m` work from any terminal, later.
 
 ```lua
 -- mod_start{name = 'fly', chunk = <this>}: F toggles flying

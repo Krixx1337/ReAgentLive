@@ -15,10 +15,13 @@ one above it), paths relative to that file:
 {"names": {"enabled": true, "map": "names.json", "native": "native-members.txt", "labels": ["labels.jsonl"]}}
 ```
 
-`enabled` is required and switches all three. With `false` (a blind test)
+`enabled` is required and switches all three.
+An optional `"targets": ["Game"]` lists the exe names (without `.exe`) the
+names apply to; without it they serve every agent. With `false` (a blind test)
 nothing about names is sent or shown: no display names, no native members,
-no `native_member` tool, no labels on code tools. `status` shows the files
-in use, their entry counts and any bad lines. Files are read again when
+no `unreal.native_line` result, no labels on code tools. `targets` shows the
+entry counts under `names` (map entries, native members) for a live agent; bad
+lines are reported there too. Files are read again when
 they change.
 
 ## Names map
@@ -39,7 +42,7 @@ never mislabels. A trailing `?` marks an unconfirmed name.
 
 Files keep raw names: `sdk_dump` rows add `readable` beside them, and
 `assets_export` files add a `names` map, so a blind run's files and a
-named run's compare. The agent loads the map once and keeps it for its life (`status`
+named run's compare. The agent loads the map once and keeps it for its life (`targets`
 `names.map` shows its size); a host without a map pays nothing.
 
 ## Native members
@@ -57,22 +60,23 @@ reflected fields around it, the offset in the object, one
 image's PE timestamp (hex) when it was named. A later line for the same
 owner and offset wins.
 
-`get` and `unreal.fields` show them as `{native: true, ...}`. One that
+`unreal.get` and `unreal.fields` show them as `{native: true, ...}`. One that
 overlaps a reflected field, ends past the class or does not parse shows
 `refused`; one named under another timestamp shows `stale: true`. Scalars
-and fixed arrays only. The `native_member` tool appends a line after
-checking it against a live object.
+and fixed arrays only. `unreal.native_line(x, offset, 'type Name')` checks a new
+member on x's class chain and returns `{line, owner, offset, type, name, timestamp}`;
+append `line` to this file yourself: no tool writes it.
 
 ## Typed layouts
 
 `"u8 phase, pad 3, f32 duration, f64[3] start"`: fields in memory order,
 each a type (`i8 u8 i16 u16 i32 u32 i64 u64 f32 f64 ptr`) with an optional
-`[n]` and name, or `pad n` for a gap. Native members, `read` with `layout`,
-and `native.decode` / `native.unpack` use it.
+`[n]` and name, or `pad n` for a gap. Native members, `mem.read` bytes decoded by
+`native.decode` / `native.unpack` use it.
 
 ## Labels on code tools
 
 Labels files ([format](ida-loader.md#labels-files)) name addresses in
-`disasm`, `xrefs`, `touches`, `disp_scan` and `peek`. Only rows of the
+`disasm`, `xrefs`, `touches`, `disp_scan` and `native.peek`. Only rows of the
 running build whose `sig` is found in place count. On a new build, the
 first code call ports each file once and says so in a notice.

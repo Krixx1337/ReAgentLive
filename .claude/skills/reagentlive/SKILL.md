@@ -1,6 +1,6 @@
 ---
 name: reagentlive
-description: Read and change a running game or app through a ReAgentLive agent - Lua chunks run inside the process over the MCP tools lua_read, lua_write, describe and status, the typed reads find, get, each, read, peek and script for Unreal objects, fields, names, bytecode and raw memory, plus scans, engine calls, text, diffs and native objects in the shipped library and starter scripts, the code tools disasm, xrefs, touches, disp_scan, vcalls, sig_check, sig_bytes and labels tools on image snapshots, export_labels / export_layout and ida_workspace (the build's shared database) for IDA, sdk_dump for a per-build SDK file, assets_export for live objects as files, native_member for a host's native members file, and tick mods (mod_start, mod_stop, mod_list) that run Lua every game tick.
+description: Read and change a running game or app through a ReAgentLive agent - Lua chunks run inside the process over the MCP tools lua_read, lua_write, describe and targets, with the shipped library (unreal.find, get, each, peek and the rest for Unreal objects, fields, names and raw memory; scans, engine calls, text, diffs and native objects) and starter scripts, bytecode for Blueprint scripts, the code tools disasm, xrefs, touches, disp_scan, vcalls, sig_check, sig_bytes and labels tools on image snapshots, export_labels / export_layout and ida_workspace (the build's shared database) for IDA, sdk_dump for a per-build SDK file, assets_export for live objects as files, and tick mods (mod_start, mod_stop, mod_list) that run Lua every game tick.
 ---
 
 # ReAgentLive
@@ -12,13 +12,14 @@ leave it out with one agent live; with several, name it on every call
 (nothing is sticky). Each answer names its target first: check it before a
 write. Tools: `lua_read` (its description is the Lua cheat-sheet),
 `lua_write` (the same with writes and changing engine calls allowed),
-`describe`, `status`, the typed reads `find`, `get`, `each`, `read`, `peek`
-(what a few qwords hold) and `script` (bytecode, decoded), the code tools,
-`export_labels` / `export_layout` / `ida_workspace` for IDA, `sdk_dump` (a
-per-build SDK file to grep), `assets_export` (live objects as files), tick
-mods and `reload` (the server's Python after a change: `status` `code`). A
-host's `--project` adds its own verbs (maybe for its own game only); prefer
-one over a chunk when it answers. The host notes win over this skill.
+`describe` (ops, library functions and scripts with their signatures),
+`targets` (each agent's state), `bytecode` (a Blueprint script, decoded),
+the code tools, `export_labels` / `export_layout` / `ida_workspace` for IDA,
+`sdk_dump` (a per-build SDK file to grep), `assets_export` (live objects as
+files), tick mods and `reload` (the server's Python after a change:
+`targets` `code`). Anything else is a library call in a chunk. A host's
+`--project` adds its own scripts (`describe` lists them); prefer one over a
+chunk of your own. The host notes win over this skill.
 
 ## Rules
 
@@ -28,12 +29,11 @@ one over a chunk when it answers. The host notes win over this skill.
   or arguments, and what the game will do differently. A `call_pure` needs
   no announcement. Whether one needs the user's yes is the project's
   approval rule (in the host notes), never the agent's.
-- **Arm a tick only as the host notes allow.** Use `game_thread`
-  (`action="find"`, or `draw.find()`) to check the viewport first — it
-  writes nothing. Arming (`game_thread` `action="arm"` / `draw.arm()`) writes
-  a table pointer in the target: without a host rule that allows it, ask the
-  user first. Never force a failed check (`game_thread` works even in
-  `--read-only` MCP mode).
+- **Arm a tick only as the host notes allow.** Check the viewport first
+  with `unreal.draw_find()` in `lua_read`: it writes nothing. Arming
+  (`unreal.draw_arm()` in `lua_write`) writes a table pointer in the
+  target: without a host rule that allows it, ask the user first. Never
+  force a failed check.
 - **Engine calls run outside the fault backstop:** a bad call crashes the
   game. Call only functions whose parameters you read first
   (`unreal.functions`, `ue.params`); fix a refused call, never work around
@@ -49,30 +49,29 @@ one over a chunk when it answers. The host notes win over this skill.
 
 ## The loop
 
-1. **`status`:** each module's state and the game-thread tick (the errors
-   reference). While `draw` says `tick off until armed`, `find`, `get`,
-   `each`, `ue.*` and `unreal.*` fail `unavailable: ... game thread only`
-   (`mem.*` and code tools work): `game_thread` `find` (`found, not
-   installed`: not armed yet), then arm under the rule above.
+1. **`targets`:** each module's state and the game-thread tick's age (the
+   errors reference). While `draw` says `tick off until armed`, `ue.*` and
+   `unreal.*` fail `unavailable: ... game thread only` (`mem.*` and code
+   tools work): `unreal.draw_find()` (`found, not installed`: not armed
+   yet), then arm under the rule above.
 2. **`describe`** with a filter (`ue`, `mem`, `unreal`...): ops with their
    signatures, the library's functions as `{fn, doc}`, the matching
    scripts.
-3. **A typed read** when it answers: `find` (objects by name text, class,
-   outer), `get` (an object's fields, or paths `A.B`, `Items[2].Count`;
-   pointers are followed), `each` (a class's live instances with chosen
-   fields), `read` (raw bytes at an address or of an object), `peek`
-   (what each qword there holds: object, module, heap or value).
-4. **A short `lua_read` chunk** over the library (`unreal.*`, `native.*`,
-   `shape.*`, `diff.*`) or the primitives (`ue.*`, `mem.*`), inputs in
-   `args`; or a shipped script (`describe` with a word of the job) before
-   a chunk of your own. In a chunk the typed reads are `unreal.find{...}`,
-   `unreal.get(x, path)` and `unreal.each{...}`: no bare `find` or `get`.
+3. **A shipped or host script** (`describe` with a word of the job), run
+   with `file`, before a chunk of your own.
+4. **A short `lua_read` chunk** over the library, inputs in `args`:
+   `unreal.find{...}` (objects by name text, class, outer),
+   `unreal.get(x, path)` (fields, or paths `A.B`, `Items[2].Count`),
+   `unreal.each{...}` (a class's live instances with chosen fields),
+   `unreal.peek(a)` / `native.decode(a, layout)` (what qwords hold, raw
+   bytes), `native.*`, `shape.*`, `diff.*`, or the primitives (`ue.*`,
+   `mem.*`). `find` and `each` return the rows first, then more and note.
 5. **Shape the result:** return the few fields asked, not whole objects;
    refine a cut result through `last` in a named session.
 
 ## Optional host names
 
-A host may give display names for raw names (`status` `names`). Then
+A host may give display names for raw names (`targets` `names`). Then
 every tool and library function takes either name (paths, proxies,
 filters; `find`, `field_find` and `name_find` text match display names),
 and results, errors and "did you mean" show display names (a row's `raw`
@@ -99,12 +98,12 @@ keeps resetting); a one-off write is `lua_write`. Find objects in
 | read Unreal objects, fields, FText, functions, an object's interfaces, DataTable or CurveTable rows (`unreal.rows`), find which class has a field or what an obfuscated one means, which virtuals a class overrides, or run a scan (`field_find`, `census`, `name_find`, `refs`, `owner`, `route`, `exec_entries`), or dump or grep the SDK (`sdk_dump`) or assets (`assets_export`) | [references/unreal.md](references/unreal.md) |
 | ask about tags (from a native tag to the code using it), attributes, "why can't I do X", replication, a native interface getter, Blueprint or anim logic, or which Blueprints call a function | [references/unreal-systems.md](references/unreal-systems.md) |
 | meet a new Unreal game, `prologue: "unchecked"`, or a layout group off | [references/unreal-new-engine.md](references/unreal-new-engine.md) |
-| read a native object: a module, vtable, RTTI, its inner tables, a pointer chain, or what a global's qwords hold (`peek`) | [references/native-objects.md](references/native-objects.md) |
+| read a native object: a module, vtable, RTTI, its inner tables, a pointer chain, or what a global's qwords hold (`unreal.peek`) | [references/native-objects.md](references/native-objects.md) |
 | need state no reflected field shows: padding, an unreflected object or container, a memory search, which bytes react | [references/hidden-state.md](references/hidden-state.md) |
 | call an engine function (`call_pure`, `call`) or write the target | [references/engine-calls-and-writes.md](references/engine-calls-and-writes.md) |
 | use `disasm`, `xrefs`, `touches`, `disp_scan`, `vcalls` or export tools; follow a native getter or virtual call or find its callers; name an unreflected system | [references/code-tools.md](references/code-tools.md) |
 | decompile live functions in IDA (the build's shared workspace, `fresh` ones, `rl.fetch`, parallel agents) | [references/static-tool.md](references/static-tool.md) |
 | make or check a byte signature (`sig_check`, `sig_bytes`), or sign or port a labels file | [references/signatures.md](references/signatures.md) |
 | write, start or debug a tick mod (`mod_start`, `mod_list`) | [references/tick-mods.md](references/tick-mods.md) |
-| read `status`, see an error kind, a module or the tick is off, or check a Python fix is live | [references/errors.md](references/errors.md) |
+| read `targets`, see an error kind, a module or the tick is off, or check a Python fix is live | [references/errors.md](references/errors.md) |
 | finish a task with friction (a refusal, a wrong turn, a correction), or edit this skill | [references/improving.md](references/improving.md) |

@@ -6,7 +6,7 @@
   never extend it for a failure). A name it leaves `unsigned`, or one
   `labels_port` lists `missing` once found again, gets a hand-made
   signature (below) in its row's `sig` (`{pattern, offset}` or `{pattern,
-  resolve}`), re-verified with `labels_check`. A failed row carries
+  resolve}`), re-verified by the next code call. A failed row carries
   `sig_failed` and later calls skip it: rerun freely, `retry` redoes them;
   delete the mark when you write a hand-made `sig`. A new build gets its
   port by itself (host labels on): the first code call on it runs

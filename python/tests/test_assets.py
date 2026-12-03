@@ -16,7 +16,6 @@ from reagentlive.client import Client
 from reagentlive.log import CallLog
 from reagentlive.mcp import build
 from reagentlive.ue import assets, export
-from reagentlive.ue.verbs import PEEK_CHUNK
 from reagentlive.verbs import Tools
 from reagentlive.verbs.targets import Pool
 
@@ -194,7 +193,10 @@ def session(fake, body, host=None):
     return asyncio.run(go())
 
 
-def test_the_tools_answer_a_summary_and_peek_rows(fake, home, tmp_path):
+PEEK = 'local a, n = ...\nreturn unreal.peek(a, {n = n})'
+
+
+def test_the_tool_answers_a_summary_and_peeked_rows_show_display_names(fake, home, tmp_path):
     serve(fake, {'CurveFloat': CURVE})
     peeked = []
 
@@ -206,7 +208,7 @@ def test_the_tools_answer_a_summary_and_peek_rows(fake, home, tmp_path):
             {'address': 0x1008, 'offset': 8, 'kind': 'module', 'ptr': 0x140001000, 'module': 'Game.exe', 'rva': 0x1000,
              'code': True},
             {'address': 0x1010, 'offset': 16, 'kind': 'value', 'hex': '0x2a', 'i32': [42, 0], 'name_hint': '_aaa'}]}
-    fake.on(PEEK_CHUNK, peek)
+    fake.on(PEEK, peek)
     (tmp_path / 'names.json').write_text(json.dumps({'names': {'_aaa': 'Health', '_kkk': 'Tank'}}), encoding='utf-8')
     (tmp_path / 'labels.jsonl').write_text(json.dumps({'module': 'Other.dll', 'rva': '0x10', 'sig': '48',
                                                        'name': 'x', 'kind': 'user'}) + '\n', encoding='utf-8')
@@ -221,16 +223,13 @@ def test_the_tools_answer_a_summary_and_peek_rows(fake, home, tmp_path):
     async def body(mcp):
         listed = {tool.name: tool for tool in (await mcp.list_tools()).tools}
         return (listed, await mcp.call_tool('assets_export', {'classes': ['CurveFloat']}),
-                await mcp.call_tool('peek', {'at': '0x1000', 'n': 3}),
-                await mcp.call_tool('peek', {'at': '0x1000', 'n': 65}))
-    listed, exported, got, refused = session(fake, body, names.load(str(tmp_path)))
+                await mcp.call_tool('lua_read', {'chunk': PEEK, 'args': ['0x1000', 3]}))
+    listed, exported, got = session(fake, body, names.load(str(tmp_path)))
     assert not listed['assets_export'].annotations.read_only_hint
     assert not listed['assets_export'].annotations.destructive_hint
-    assert listed['peek'].annotations.read_only_hint
     assert result_of(exported.content[0].text)['classes'] == {'CurveFloat': {'objects': 2, 'written': 1, 'failed': 1}}
     rows = result_of(got.content[0].text)['rows']
-    assert peeked == [[0x1000, 0, 3, False, True]]
+    assert peeked == [[0x1000, 3]]
     assert rows[0]['object']['name'] == 'Health' and rows[0]['object']['raw'] == '_aaa'
     assert rows[0]['ptr'] == '0x2100' and rows[1]['rva'] == '0x1000' and 'label' not in rows[1]
     assert rows[2]['name_hint'] == 'Health'
-    assert refused.is_error and 'at most 64' in error_of(refused.content[0].text)['message']

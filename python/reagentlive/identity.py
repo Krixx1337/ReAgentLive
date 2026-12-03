@@ -1,15 +1,14 @@
-"""The code a process runs: the package's version and hashes of its Python and Lua files, so `status` can say
+"""The code a process runs: the package's version and hashes of its Python and Lua files, so `targets` can say
 whether a fix on disk is live, and the MCP front can tell when to reload its worker.
 
 Python is hashed at start (what the process loaded; a module imported later loads what is on disk then) and
 compared with the disk on request. The Lua library is read from disk on every call, so its hash is what the
-next call sends and it is never stale. A project's Python (`DIR/*.py`) counts with the package's, and so does
-its host config (the nearest `reagentlive.json` at or above it), which the worker reads only at start.
+next call sends and it is never stale. A project's host config (the nearest `reagentlive.json` at or above
+it), which the worker reads only at start, counts with the package's Python.
 """
 from __future__ import annotations
 
 import hashlib
-import os
 from importlib import metadata
 from pathlib import Path
 
@@ -28,12 +27,9 @@ def version() -> str:
         return 'source'
 
 
-def python_files(project: str | None = None) -> list[Path]:
-    """The package's .py files, then the project folder's own (its verbs.py and what it imports beside it)."""
-    files = sorted(path for path in PACKAGE.rglob('*.py') if '__pycache__' not in path.parts)
-    if project and os.path.isdir(project):
-        files += sorted(Path(project).resolve().glob('*.py'))
-    return files
+def python_files() -> list[Path]:
+    """The package's .py files."""
+    return sorted(path for path in PACKAGE.rglob('*.py') if '__pycache__' not in path.parts)
 
 
 def host_config(project: str | None) -> Path | None:
@@ -50,7 +46,7 @@ def host_config(project: str | None) -> Path | None:
 def code_files(project: str | None = None) -> list[Path]:
     """What a worker loads at start and needs a reload to take up: `python_files`, then the host config."""
     config = host_config(project)
-    return python_files(project) + ([config] if config else [])
+    return python_files() + ([config] if config else [])
 
 
 def lua_files() -> list[Path]:

@@ -326,7 +326,8 @@ class SharedDatabase(Home):
         self.assertEqual(os.listdir(os.path.join(self.folder, 'saves')), ['0000-A-fetch_0.jsonl'])
         self.assertEqual(ida_store.read_manifest(self.folder)['saves'], 1)
         log = [json.loads(line) for line in open(os.environ['FAKE_LOG'])]
-        self.assertIn(f'save.labels={self.host}', log[-1])   # the store's host labels name the save
+        sent = json.loads(log[-1][log[-1].index('--json') + 1])
+        self.assertEqual(sent['save']['labels'], self.host)   # the store's host labels name the save
         self.assertIn('test-pref', log[-1])                  # the store's prefix
         with held(ida_store.store_lock(self.folder)):
             busy = self.server.execute(lambda: rl.fetch(F3, depth=0, python=self.python), instance)

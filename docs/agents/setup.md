@@ -85,7 +85,7 @@ new game needs no config change. For `read-only` add `"--read-only"`. Add `.reag
 `AGENTS.md`, without replacing what the user wrote, point at
 `C:\reagentlive\.claude\skills\reagentlive\SKILL.md` and record the
 approval mode with its behaviour from the table. Use a trusted workspace:
-the MCP server runs the workspace's `verbs.py`.
+its Lua scripts run in the target.
 
 ## 2b. Install from a release bundle
 
@@ -160,13 +160,13 @@ the MCP client if needed, then check (read-only):
 
 ```powershell
 # Checkout:
-C:\reversing\my-target\.reagentlive\venv\Scripts\python.exe -I -m reagentlive status
+C:\reversing\my-target\.reagentlive\venv\Scripts\python.exe -I -m reagentlive tool targets
 # Release bundle:
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\reagentlive\release\setup.ps1 -Action Check -Project C:\reversing\my-target -Live
 ```
 
-With several agents running, `status` lists them in short; add
-`--target <exe name or pid>` for one (`-Pid <pid>` for `setup.ps1`). This proves the connection only. On `unreal`, reflection
+With several agents running, `targets` lists them; add
+`target=<exe name or pid>` for one (`-Pid <pid>` for `setup.ps1`). This proves the connection only. On `unreal`, reflection
 reads need the game-thread tick armed: the skill's loop, step 1, says how.
 
 ## 6. Optional IDA integration

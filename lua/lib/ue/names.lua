@@ -23,6 +23,11 @@
 --   it as {native = true, ...}; one overlapping a reflected field or past
 --   the class size shows refused (why) and no value; stale: labelled under
 --   another build of the process image.
+-- unreal.native_line(x, offset, 'type Name'): checks a new native member
+--   on x's class chain (raises when it overlaps a reflected field or ends
+--   past the class size; type one typed-layout field, a trailing ? on Name
+--   when unconfirmed) and returns {line, owner, offset, type, name,
+--   timestamp}: append line to the host's native members file yourself.
 -- needs: ue
 if not ue then return end
 local U = unreal or {}
@@ -401,10 +406,9 @@ function P.native_value(row, bytes, pos, index)
   return native.field_value(one, bytes, pos + index * (field.size // field.count))
 end
 
--- Where a new member line goes: the object's class chain checked, its owner (the struct declaring the
+-- unreal.native_line below: the object's class chain checked, its owner (the struct declaring the
 -- reflected field before the offset, else the first one), the parsed field and the image's timestamp.
--- Raises when the member overlaps a reflected field or ends past the class size.
-function P.native_place(x, offset, text)
+function U.native_line(x, offset, text)
   if math.type(offset) ~= 'integer' or offset < 0 then error('native member: offset is an integer, 0 or more', 0) end
   local field, why = native.parse_field(text)
   if not field then error('native member: ' .. why, 0) end
@@ -425,7 +429,9 @@ function P.native_place(x, offset, text)
       if not owner or p.offset < owner.offset then owner = p end
     end
   end
-  return {owner = owner and owner.owner or ue.info(t).name, offset = offset,
-          type = field.array and sformat('%s[%d]', field.type, field.count) or field.type,
-          name = field.name, timestamp = P.image_stamp() or 0}
+  local out = {owner = owner and owner.owner or ue.info(t).name, offset = offset,
+               type = field.array and sformat('%s[%d]', field.type, field.count) or field.type,
+               name = field.name, timestamp = P.image_stamp() or 0}
+  out.line = sformat('%s 0x%x %s %s %08x', out.owner, offset, out.type, out.name, out.timestamp)
+  return out
 end

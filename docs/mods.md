@@ -101,8 +101,8 @@ a game whose launcher does not let child windows outlive it.
 every game with an agent). `--details` shows the raw view instead: pids,
 tick rate, costs in µs, Lua memory, strikes and the agent's own event
 texts; `--verbose` adds owners and calls; `--json` streams every field for
-other tools. Mods from the folder are ordinary tick mods: `mod list` shows
-them and `mod stop <name>` stops one until the next inject.
+other tools. Mods from the folder are ordinary tick mods: `mod_list` shows
+them and `mod_stop name=<name>` stops one until the next inject.
 
 How to write a mod: the skill's
 [tick mods](../.claude/skills/reagentlive/references/tick-mods.md).

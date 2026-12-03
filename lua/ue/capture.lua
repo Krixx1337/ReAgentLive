@@ -10,7 +10,7 @@
 -- slot that holds no pointer (an integer, a stale address) leads nowhere a
 -- test could read, and its address may be one every process keeps for its
 -- own structures, which the image host could not map. The client copies the
--- ranges with mem.copy and saves them (python -m reagentlive capture).
+-- ranges with mem.copy and saves them (python -m reagentlive.ue.capture).
 -- args: sample (objects to sample across the table, default 2000)
 -- returns: {layout = ue.layout(), count, ranges = {{a, n, what}, ...}}
 -- example: lua_read{file = 'lua/ue/capture.lua', args = {2000}}

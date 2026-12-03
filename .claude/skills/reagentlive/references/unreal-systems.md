@@ -6,10 +6,10 @@
   before and after the action, compared in the session (`diff.values`).
   Pick a base class that keeps engine churn out. Objects living a tick or
   two fall between two censuses: sample them per tick in one chunk.
-- "Which instance has state X?": `each` with the deciding fields; a
+- "Which instance has state X?": `unreal.each` with the deciding fields; a
   getter per instance costs an engine call each (about six a tick).
 - One asset's subobjects (a physics asset's bodies, one mesh's parts):
-  `each` / `find` with `outer`, not the whole class.
+  `unreal.each` / `unreal.find` with `outer`, not the whole class.
 
 ## Gameplay tags
 
@@ -68,7 +68,7 @@
 - Look for an always-relevant owner or proxy that carries position and
   side at any range. Server-only lists read empty on a client: not
   evidence of nothing. Other players' replicated state often sits in one
-  component's array: one `each`, cheaper than a getter per actor.
+  component's array: one `unreal.each`, cheaper than a getter per actor.
 
 ## Native interfaces
 
@@ -81,21 +81,21 @@
 
 ## Blueprint logic
 
-- **What a Blueprint function computes:** `script` (statements with
+- **What a Blueprint function computes:** `bytecode` (statements with
   offsets, operands named); read the formula there, never from raw bytes.
   A native function has no bytecode. Check a design doc's formula the
   same way before trusting it.
-- **Event graphs:** `script` on `ExecuteUbergraph_<Class>` lists the
+- **Event graphs:** `bytecode` on `ExecuteUbergraph_<Class>` lists the
   events entering it; `entry` set to one event's offset decodes the
   statements that event reaches (no event list then); it must be a
-  statement start, else `script` fails naming the nearest ones. A `stopped` decode
+  statement start, else `bytecode` fails naming the nearest ones. A `stopped` decode
   is sound up to the stop; read past it only around the offset it names.
 - **Which Blueprints read a name or tag:** `unreal.refs{name = ...}`, then
-  `script` on each hit.
+  `bytecode` on each hit.
 - **Which Blueprints read or write a property:** `unreal.refs{prop =
   'Owner.Prop'}`: `count` counts its other uses, `writes` the assignments
   to it (a lower bound: one passed by reference counts as a use). Then
-  `script` each hit with `match = 'Prop|Other'` (only matching statements
+  `bytecode` each hit with `match = 'Prop|Other'` (only matching statements
   and events); a statement's `from` lists the jumps entering it.
 - **Which Blueprints call a function:** `unreal.refs{fn = ...}` (a ref,
   `Class:Fn`, or a bare name for every function of that name): `direct`
@@ -107,7 +107,7 @@
   makes: grep the dump's parameter structs for a `CallFunc_*_ReturnValue`
   to list every Blueprint that makes one.
 - **Anim graphs:** anim variables keep readable names: `lua/ue/class.lua` with a filter word on a linked
-  anim layer, then `get` those paths. A `__CustomProperty_<Pin>_<GUID>`
-  field feeds a node (often a Control Rig): `find` the GUID text for its
-  `EvaluateGraphExposedInputs` function; `script` it, then decode the
+  anim layer, then `unreal.get` those paths. A `__CustomProperty_<Pin>_<GUID>`
+  field feeds a node (often a Control Rig): `unreal.find` the GUID text for its
+  `EvaluateGraphExposedInputs` function; `bytecode` it, then decode the
   uber graph at the `entry` offset it calls.

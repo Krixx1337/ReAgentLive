@@ -1,6 +1,6 @@
 """A decoded result value as the LLM reads it: compact JSON with addresses as hex
-strings, bytes as a capped hex dump, a module's refs as their printer's text
-(engines.py), map keys sorted and absent values left out.
+strings, bytes as a capped hex dump, a `ue` ref as its printer's text
+(ue/printer.py), map keys sorted and absent values left out.
 
 The input is what `msgpack.unpackb(data, raw=False, strict_map_key=False)` returns:
 None, bool, int, float, str, bytes, list, dict (any hashable keys) and
@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
-from ..engines import ref_text
+from ..ue.printer import ref_text
 
 U64 = (1 << 64) - 1
 DEFAULT_BIN_CAP = 256
@@ -140,7 +140,7 @@ def display(value, options: Options = DEFAULT_OPTIONS, address: bool = False):
     if isinstance(value, (list, tuple)):
         return [display(v, options, address) for v in value]
     if isinstance(value, dict):
-        text = ref_text(value)   # a module's ref: its engine printer's short text (engines.py)
+        text = ref_text(value)   # a ue ref: its short text (ue/printer.py)
         if text is not None:
             return text
         return {shown: display(v, options, options.is_address_key(k, v)) for k, shown, v in entries(value, options)}

@@ -11,7 +11,10 @@ U64 = (1 << 64) - 1
 _TEXT = re.compile(r'ue:([^@\s]*)@0x([0-9a-fA-F]{1,16})#(\d{1,10})(?::(-?\d{1,10}))?')
 
 
-def ref_text(value: dict) -> str | None:
+def ref_text(value) -> str | None:
+    """A `ue` ref value as its short text, which the LLM can pass back; None for anything else."""
+    if not isinstance(value, dict) or value.get('kind') != 'ue':
+        return None
     ref = value.get('ref')
     if not (isinstance(ref, (list, tuple)) and len(ref) == 3 and all(isinstance(v, int) and not isinstance(v, bool)
                                                                        for v in ref)):

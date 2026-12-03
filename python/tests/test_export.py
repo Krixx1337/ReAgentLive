@@ -236,16 +236,16 @@ def test_export_cli_and_mcp_work_in_read_only_mode(fake, tmp_path, capsys):
 
     labels_path = tmp_path / 'cli_labels.jsonl'
     layout_path = tmp_path / 'cli_layout.jsonl'
-    assert _cli(fake, 'export-labels', '--file', str(labels_path), '--kinds', 'exec') == 0
+    assert _cli(fake, 'tool', 'export_labels', f'file={labels_path}', 'kinds=["exec"]') == 0
     out_labels = json.loads(capsys.readouterr().out)
     assert out_labels['exec'] == 1 and out_labels['vtables'] == 0
 
-    assert _cli(fake, 'export-layout', '--file', str(layout_path), 'S') == 0
+    assert _cli(fake, 'tool', 'export_layout', f'file={layout_path}', 'types=["S"]') == 0
     out_layout = json.loads(capsys.readouterr().out)
     assert out_layout['structs'] == 1 and out_layout['fields'] == 1
 
     # Invalid kind fails cleanly with exit 1
-    assert _cli(fake, 'export-labels', '--file', str(labels_path), '--kinds', 'bogus') == 1
+    assert _cli(fake, 'tool', 'export_labels', f'file={labels_path}', 'kinds=["bogus"]') == 1
     assert error_of(capsys.readouterr().out)['kind'] == 'runtime'
 
     # MCP in --read-only mode serves both export_labels and export_layout.

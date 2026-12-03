@@ -428,7 +428,7 @@ def verify_runtime(root: Path, expected_version: str, wheel_hash: str | None, pr
             raise SetupError('Installed wheel does not match the release SHA-256')
     if status.PROTOCOL_MAJOR != AGENT_PROTOCOL or PROTOCOL != HELPER_PROTOCOL:
         raise SetupError('Installed client protocols differ from the release manifest')
-    if not {'lua_read', 'status'} <= {tool.name for tool in tool_list(read_only=True)}:
+    if not {'lua_read', 'targets'} <= {tool.name for tool in tool_list(read_only=True)}:
         raise SetupError('Installed MCP package is missing runtime tools')
     if not library_sources() or not index(roots=[SHIPPED]):
         raise SetupError('Installed wheel is missing the shipped Lua library or scripts')
