@@ -282,3 +282,11 @@ def test_console_events_collapse_a_sessions_notes():
     lines = list(events)
     assert len(lines) == 3 and lines[0].endswith('note: y') and lines[1].endswith('note: x=2 (x2)')
     assert lines[2].endswith('mod: off')
+
+
+def test_the_cli_parses_every_console_option():
+    from reagentlive.cli import parser
+    args = parser().parse_args(['console', '--prefix', 'p', '--pid', '7', '--json', '--verbose'])
+    assert (args.prefix, args.pid, args.json, args.verbose) == ('p', 7, True, True)
+    args = parser().parse_args(['console'])
+    assert (args.prefix, args.pid, args.json, args.verbose) == (None, None, False, False)

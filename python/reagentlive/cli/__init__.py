@@ -129,6 +129,7 @@ def parser() -> argparse.ArgumentParser:
     watch.add_argument('--prefix', default=None, help='only agents under this prefix (default: every prefix)')
     watch.add_argument('--pid', type=int, default=None, help='only the agent in this process')
     watch.add_argument('--json', action='store_true', help='one JSON object per line instead of the screen')
+    watch.add_argument('--verbose', action='store_true', help='also owner, calls, ticks, endpoint and generation')
     engine_commands(50)
     for verb in CODE_VERBS:
         code = commands.add_parser(verb, parents=[common], help=f'{verb} in the code helper')
