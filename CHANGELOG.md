@@ -35,6 +35,12 @@ line each.
 - **Mods can wait:** return `'not_ready'` from `on_start()` or `on_tick()`
   and the mod waits and retries instead of striking out, so it can start
   in a menu ([tick mods](.claude/skills/reagentlive/references/tick-mods.md)).
+- **Every MCP tool from the command line:** `python -m reagentlive tool
+  <name> key=value` (`tool --list` shows them), and `mod list` shows every
+  client's mods.
+- **Edit arrays:** `unreal.set` takes a whole array as a Lua list, and
+  `unreal.add`, `unreal.remove` and `unreal.unique` change one in place,
+  within its capacity ([writes](.claude/skills/reagentlive/references/engine-calls-and-writes.md#writes)).
 
 ### Improved
 
@@ -42,12 +48,28 @@ line each.
   and mods another client runs show as `owner: other`.
 - **`status` lists every session** on the agent, from any client, with its
   owner, cost and note.
+- **Cheaper mods:** proxy field reads cost 2 to 5 times less, and
+  `unreal.alive` about 90 times less, so a tick mod can do far more per tick.
+- **Faster name lookups:** after the first, finding an object by exact name
+  takes microseconds instead of many ticks, so a mod with many names
+  starts in about 1 s instead of 5.
+
+### Fixed
+
+- **No more deadline overruns from library helpers** such as
+  `unreal.player_controller()` when a call's deadline is under its share of
+  the tick: they yield in time.
+- **`unreal.set` errors** name `unreal.set`, not `unreal.call`.
 
 ### Breaking
 
 - **Re-inject the agent** built from this release: the console, live
   `mod_list` and `status` sessions read its board, which older agents
   lack.
+- **`run --file lib.lua -e chunk`** now runs the `-e` chunk first, as a
+  preamble the files see: put setup in `-e`, the work in the file.
+- **`unreal.alive`** rechecks a held object with the engine every 250 ms,
+  not on every call; a pending-kill answer stays false.
 
 ## 0.8.0
 

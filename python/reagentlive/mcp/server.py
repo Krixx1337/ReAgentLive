@@ -27,7 +27,7 @@ from ..budget import DEFAULT_MAX_CHARS
 from ..budget.result import refusal
 from ..client.client import DEFAULT_TIMEOUT, MAX_TIMEOUT
 from ..runtime import ParentWatch
-from ..verbs import Tools
+from ..verbs import Answer, Tools
 from ..verbs.project import Project
 
 INSTRUCTIONS = ('Runs Lua chunks inside a live process through its ReAgentLive agent. lua_read reads; '
@@ -125,12 +125,13 @@ IDA_WORKSPACE_TEXT = ("The IDA database to open for the target build: mode share
 MOD_START_TEXT = ('Starts a tick mod: Lua (chunk and/or file) defining on_tick(), and optionally on_start() and '
                   'on_stop(), in its own session through the writing path (it may write: announce it as for '
                   'lua_write). on_tick() runs once a game tick while the tick has room (and gives way to waiting calls '
-                  'when it costs more than its share), at most 2 ms a tick, never yielding: find objects '
+                  'when it costs more than its share), at most 2 ms a tick (a yield is no strike, but skips ticks): find objects '
                   '(unreal.pawn(), world(), find()) in on_start() and only read or call them through proxies in '
                   'on_tick(). An error or a deadline overrun is a strike and restarts it (on_stop(), then its text and '
                   'on_start() again), a stale_ref or a stall restarts it free, 3 strikes turn it off; a failure in '
-                  'the first lap turns it off at once. At most 2 run at once. Answers after the first lap (about 1 s): '
-                  'its row, or the error that stopped it. Mods live in this server and end with it or its connection.')
+                  'the first lap turns it off at once. At most 2 run at once. Answers after on_start() and the first lap (1 s): '
+                  'its row, or the error that stopped it. Mods live in this server and end with it or its connection; '
+                  'another client is fine, only a new agent takes over.')
 MOD_STOP_TEXT = ("Stops a tick mod: cancels its loop, runs on_stop() with a full deadline and closes its session "
                  '(it finishes even if this request is cancelled); an off mod is only forgotten.')
 MOD_LIST_TEXT = ('The tick mods: state (running, waiting, stopping or off), ticks run and skipped (live), per-tick cost '
@@ -318,76 +319,88 @@ def _call(arguments: dict) -> dict:
     return {key: arguments[key] for key in ('session', 'timeout', 'max_chars') if key in arguments}
 
 
+class Dispatch:
+    """Every tool by name, as one path for the MCP server and the CLI's `tool` command: the listed tools (the
+    core's, the engines', a project's verbs), their argument checks and the call. `call` answers an Answer
+    (verbs.Answer: text, ok); a refusal (no such tool, a bad argument) is a failed one."""
+
+    def __init__(self, tools: Tools, *, read_only: bool = False, project: Project | None = None):
+        self.tools, self.read_only, self.project = tools, read_only, project
+        self.hosted = host_tools(project, read_only)
+        self.listed = tool_list(read_only, native=tools.names is not None and tools.names.native is not None) +             self.hosted
+        self.verbs = {tool.name: project.verbs[tool.name] for tool in self.hosted}
+        self.engine_tools = {tool.name: tool for tool in engines.tools()}
+        self.schemas = {tool.name: tool.input_schema for tool in self.listed}
+
+    @staticmethod
+    def refused(text: str) -> Answer:
+        return Answer(refusal('runtime', text), False)
+
+    async def call(self, name_: str, arguments: dict) -> Answer:
+        tools, read_only, schemas = self.tools, self.read_only, self.schemas
+        if name_ not in schemas:
+            extra = (' (this server is read-only)' if read_only and (name_ == 'lua_write' or name_ in mod_schemas())
+                     else '')
+            return self.refused(f'no tool {name_}{extra}')
+        if refused := check_arguments(schemas[name_], arguments):
+            return self.refused(refused)
+        arguments = {key: value for key, value in arguments.items() if value is not None}
+        if name_ in ('lua_read', 'lua_write'):
+            if 'chunk' not in arguments and 'file' not in arguments:
+                return self.refused(f'{name_} needs chunk or file')
+            return await tools.lua(name_, mutating=name_ == 'lua_write' and not read_only, **arguments)
+        for needed in schemas[name_].get('required', []):
+            if needed not in arguments:
+                return self.refused(f'{name_} needs {needed}')
+        if name_ == 'mod_start':
+            if 'chunk' not in arguments and 'file' not in arguments:
+                return self.refused('mod_start needs chunk or file')
+            return await tools.mod_start(arguments['name'], chunk=arguments.get('chunk'), file=arguments.get('file'))
+        if name_ == 'mod_stop':
+            return await tools.mod_stop(arguments['name'])
+        if name_ == 'mod_list':
+            return tools.mod_list()
+        if name_ in self.engine_tools:
+            try:
+                return await self.engine_tools[name_].call(tools, arguments)
+            except engines.Refused as error:
+                return self.refused(str(error))
+        if name_ in self.verbs:
+            verb = self.verbs[name_]
+            return await tools.host_verb(verb, self.project.path(verb), arguments,
+                                         deadline_us=arguments.get('deadline_us'), **_call(arguments))
+        if name_ in CODE_TEXT:
+            call = {key: arguments.pop(key) for key in ('live', 'timeout', 'max_chars') if key in arguments}
+            return await tools.code_verb(name_.replace('_', '-'), arguments, **call)
+        if name_ == 'ida_workspace':
+            return await tools.ida_workspace(mode=arguments.get('mode', 'shared'), seed=arguments.get('seed'),
+                                             addr=arguments.get('addr'), save=arguments.get('save'),
+                                             module=arguments.get('module'), max_chars=arguments.get('max_chars'))
+        if name_ == 'describe':
+            return await tools.describe(arguments.get('filter'), examples=arguments.get('examples', False),
+                                        session=arguments.get('session'), max_chars=arguments.get('max_chars'))
+        return await tools.status()
+
+
 def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', project: Project | None = None,
           worker: bool = False) -> Server:
     """The server. `worker`: run under the reloading front (front.py), which calls the unlisted `__state`
     (running mods and the code identity) and lists its own `reload`."""
-    hosted = host_tools(project, read_only)
-    listed = tool_list(read_only, native=tools.names is not None and tools.names.native is not None) + hosted
-    verbs = {tool.name: project.verbs[tool.name] for tool in hosted}
-    engine_tools = {tool.name: tool for tool in engines.tools()}
-    schemas = {tool.name: tool.input_schema for tool in listed}
+    dispatch = Dispatch(tools, read_only=read_only, project=project)
 
     def result(answer) -> types.CallToolResult:
         return types.CallToolResult(is_error=not answer.ok, content=[types.TextContent(type='text', text=answer.text)])
 
-    def refused(text: str) -> types.CallToolResult:
-        return types.CallToolResult(is_error=True,
-                                    content=[types.TextContent(type='text', text=refusal('runtime', text))])
-
     async def list_tools(ctx, params):
-        return types.ListToolsResult(tools=listed)
+        return types.ListToolsResult(tools=dispatch.listed)
 
     async def call_tool(ctx, params):
         name_, arguments = params.name, dict(params.arguments or {})
         if worker and name_ == '__state':
             return result(tools.worker_state())
-        if name_ not in schemas:
-            extra = (' (this server is read-only)' if read_only and (name_ == 'lua_write' or name_ in mod_schemas())
-                     else '')
-            return refused(f'no tool {name_}{extra}')
-        if refusal := check_arguments(schemas[name_], arguments):
-            return refused(refusal)
-        arguments = {key: value for key, value in arguments.items() if value is not None}
-        if name_ in ('lua_read', 'lua_write'):
-            if 'chunk' not in arguments and 'file' not in arguments:
-                return refused(f'{name_} needs chunk or file')
-            return result(await tools.lua(name_, mutating=name_ == 'lua_write' and not read_only, **arguments))
-        for needed in schemas[name_].get('required', []):
-            if needed not in arguments:
-                return refused(f'{name_} needs {needed}')
-        if name_ == 'mod_start':
-            if 'chunk' not in arguments and 'file' not in arguments:
-                return refused('mod_start needs chunk or file')
-            return result(await tools.mod_start(arguments['name'], chunk=arguments.get('chunk'),
-                                                file=arguments.get('file')))
-        if name_ == 'mod_stop':
-            return result(await tools.mod_stop(arguments['name']))
-        if name_ == 'mod_list':
-            return result(tools.mod_list())
-        if name_ in engine_tools:
-            try:
-                return result(await engine_tools[name_].call(tools, arguments))
-            except engines.Refused as error:
-                return refused(str(error))
-        if name_ in verbs:
-            verb = verbs[name_]
-            return result(await tools.host_verb(verb, project.path(verb), arguments,
-                                                deadline_us=arguments.get('deadline_us'), **_call(arguments)))
-        if name_ in CODE_TEXT:
-            call = {key: arguments.pop(key) for key in ('live', 'timeout', 'max_chars') if key in arguments}
-            return result(await tools.code_verb(name_.replace('_', '-'), arguments, **call))
-        if name_ == 'ida_workspace':
-            return result(await tools.ida_workspace(mode=arguments.get('mode', 'shared'), seed=arguments.get('seed'),
-                                                    addr=arguments.get('addr'), save=arguments.get('save'),
-                                                    module=arguments.get('module'),
-                                                    max_chars=arguments.get('max_chars')))
-        if name_ == 'describe':
-            return result(await tools.describe(arguments.get('filter'), examples=arguments.get('examples', False),
-                                               session=arguments.get('session'),
-                                               max_chars=arguments.get('max_chars')))
-        return result(await tools.status())
+        return result(await dispatch.call(name_, arguments))
 
+    verbs = dispatch.verbs
     extra = f' Host verbs: {", ".join(verbs)} (each runs a project script).' if verbs else ''
     return Server(name, instructions=INSTRUCTIONS + extra + (' This server is read-only: it serves no lua_write '
                                                              'and no mod tools.'

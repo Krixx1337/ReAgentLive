@@ -16,7 +16,10 @@
   (`/Script/Pkg.Default__Class`, `/Game/Dir/BP.BP_C`), as the SDK dump's
   `path` and `unreal.describe(x).path` write it; `find`'s and `each`'s
   `name`, `class` and `outer` take one too. A name found once is cached
-  for the session and checked on each use.
+  for the session and checked on each use. The first exact-name lookup
+  builds the session's name index (one walk of the table, which yields);
+  later names cost a few slot checks, and an object made since is found
+  by a walk and joins it.
 - **The game world:** `unreal.world()`, the game engine viewport's world.
   Two live `World` objects are common (a streamed level): don't take the
   first `find{class = 'World'}` row. From it, `unreal.player_controller()`,
@@ -35,7 +38,8 @@
   declared by `owner`; `unreal.follow(x, {class, name, owner, getter})`
   follows it (preferring a pure engine getter when calls are on);
   `unreal.derives(x, name)` checks inheritance; `unreal.alive(x)` filters out
-  dying or pending-kill objects. `diff.values(before, after)` and
+  dying or pending-kill objects (cheap: a flags read; it asks the engine
+  once per held ref every 250 ms, and pending kill stays false). `diff.values(before, after)` and
   `diff.snap(addr, n)` / `diff.mem(snap)` diff decoded snapshots or raw bytes
   across an in-game action. `unreal.describe`,
   `unreal.type`, `unreal.fields`, `unreal.functions`, `unreal.find`,
@@ -144,6 +148,9 @@ return {hp = pawn.Health, x = loc.X, team = pawn.PlayerState.TeamId}
   context is never filled in, so pass `unreal.world()`. It returns the
   return value, then a table of the outputs when there are any. Pure or
   const natives run as `call_pure`; anything else needs lua_write.
+- Warm, a number field reads in about 1.5 us, an object field in about
+  4 us, a struct or array copy in 12-15 us; an engine call costs far more
+  (the tick mods reference has the numbers).
 - Reads are live, never cached, and never split: a read or call runs on
   one tick, and one starting with too little of this call's deadline left
   raises `limit` (`rl.yield()`, then read again). Before it, a type or

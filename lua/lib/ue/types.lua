@@ -170,18 +170,23 @@ end
 
 -- A struct's members (its own and inherited, most derived first), each with
 -- its owner; memo: a table kept for one call (decoding asks often).
-function P.members(t, memo)
+-- breathe: room for the next struct between structs, or the next tick (a
+-- deep class's chain, read cold, holds a tick for milliseconds); never
+-- inside a live value's decode, which revalidates only at its own
+-- checkpoints.
+function P.members(t, memo, breathe)
   local key = memo and tostring(t)
   if memo and memo[key] then return memo[key] end
   local out, depth = {}, 0
   while t and depth < 64 do
     local owner = ue.info(t).name
-    for _, p in ipairs(ue.props(t)) do
+    for _, p in ipairs(breathe and P.sliced(ue.props, t) or ue.props(t)) do
       p.owner = owner
       out[#out + 1] = p
     end
     t = ue.super(t)
     depth = depth + 1
+    if breathe then P.breathe() end
   end
   if memo then memo[key] = out end
   return out
@@ -206,8 +211,11 @@ function U.fields(x, opts)
   local t = U.type(x)
   local depth = opts and (opts.depth or (opts.own and 1))
   if not depth then
-    local out = P.members(t)
-    for i = 1, #out do named(out[i]) end
+    local out = P.members(t, nil, true)
+    for i = 1, #out do
+      named(out[i])
+      if (i & 15) == 0 then P.breathe() end
+    end
     return P.with_natives(out, t)
   end
   local out, left, from, level, kept = {}, 0, {}, 0, {}
@@ -699,6 +707,14 @@ end
 P.Margin = 1500
 P.EnterMargin = 1000
 local last_tick, last_us, dearest = -1, 0, 0
+-- What this tick still holds for the call: its fair share (rl.budget_us),
+-- never more than its own deadline (rl.deadline_us): a call whose deadline
+-- is below its share (a tick mod's) would otherwise run past it.
+local function room()
+  local share, own = rl.budget_us(), rl.deadline_us()
+  return share < own and share or own
+end
+P.room = room
 local function try_yield()
   return (pcall(rl.yield))
 end
@@ -707,14 +723,16 @@ end
 -- under the deadline. Keyed by thread, so a killed call leaves nothing set.
 local atomic_depth = setmetatable({}, {__mode = 'k'})
 local running = coroutine.running
+local function leave_atomic(co, depth, ok, ...)
+  atomic_depth[co] = depth > 0 and depth or nil
+  if not ok then error((...), 0) end
+  return ...
+end
 function P.atomic(fn, ...)
   local co = running()
   local depth = atomic_depth[co] or 0
   atomic_depth[co] = depth + 1
-  local results = table.pack(pcall(fn, ...))
-  atomic_depth[co] = depth > 0 and depth or nil
-  if not results[1] then error(results[2], 0) end
-  return table.unpack(results, 2, results.n)
+  return leave_atomic(co, depth, pcall(fn, ...))
 end
 local function inside_atomic()
   return atomic_depth[running()] ~= nil
@@ -738,7 +756,7 @@ function P.breathe()
     dearest = now - last_us
   end
   last_us = now
-  local left = rl.budget_us()
+  local left = room()
   if left < P.Margin or left < 2 * dearest then
     if try_yield() then
       P.wait_game()
@@ -769,7 +787,7 @@ end
 -- at most once a call, so a call always makes progress.
 function P.enter(margin)
   if inside_atomic() then return false end
-  if rl.budget_us() < (margin or P.EnterMargin) then
+  if room() < (margin or P.EnterMargin) then
     local game = rl.on_game_thread()
     if try_yield() then
       if game then P.wait_game() end

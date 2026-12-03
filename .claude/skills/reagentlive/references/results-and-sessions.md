@@ -34,5 +34,5 @@
   whatever the tool: a parallel call in that session replaces it, so a
   refinement reads nil. Refine in order, or keep the value in a global. `describe` with `session` lists its
   globals and leaves `last` alone.
-- `close` ends a session; a takeover or a dropped connection ends them all
+- `close` ends a session; a new agent's takeover or a dropped connection ends them all
   (the next call's notice says so).

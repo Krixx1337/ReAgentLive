@@ -38,7 +38,7 @@ check.namespace(U, 'unreal')
 local ue, rl = ue, rl
 local type, ipairs, next, error, pcall, tostring, select, setmetatable, getmetatable, rawequal, rawlen =
   type, ipairs, next, error, pcall, tostring, select, setmetatable, getmetatable, rawequal, rawlen
-local sformat, slower, smatch = string.format, string.lower, string.match
+local sformat, slower, smatch, sunpack, sbyte = string.format, string.lower, string.match, string.unpack, string.byte
 local tconcat = table.concat
 
 local Native, Pure, Const = 0x400, 0x10000000, 0x40000000
@@ -135,9 +135,17 @@ local function frozen_len(self) return rawlen(getmetatable(self).__encode) end
 
 -- data: a plain table (a decoded value), frozen in place with every plain table in it;
 -- info: {path, struct?} for messages.
+local proxy  -- below
+
 local function freeze(data, info)
   for k, v in next, data do
-    if type(v) == 'table' and not is_wrapped(v) then data[k] = freeze(v, {path = info.path .. '.' .. tostring(k)}) end
+    if type(v) == 'table' and not is_wrapped(v) then
+      if v.lean and v.ref ~= nil then
+        data[k] = proxy(v.ref, v.lean)   -- an object a proxy's read met: a proxy (values.lua, ctx.lean)
+      else
+        data[k] = freeze(v, {path = info.path .. '.' .. tostring(k)})
+      end
+    end
   end
   return setmetatable({}, {__index = frozen_index, __newindex = frozen_newindex, __pairs = frozen_pairs,
                            __len = frozen_len, __encode = data, __frozen = info})
@@ -216,8 +224,6 @@ local function warm(p, depth)
   warm(p.value, depth + 1)
 end
 
-local proxy  -- below
-
 -- A decoded value as a proxy's read gives it: p the property it was read
 -- through (nil: unknown, frozen as it is), path for messages.
 local convert
@@ -236,12 +242,13 @@ convert = function(p, v, path)
     return freeze(rows_of(v, one, path), {path = path})
   end
   if Objects[t] then
+    if v.ref ~= nil and v.lean then return proxy(v.ref, v.lean) end
     if v.ref ~= nil and v.name ~= nil then return proxy(v.ref) end
     return freeze(v, {path = path})  -- an address no object holds, or a weak pointer that is gone
   end
   if Softs[t] then
     local out = {path = v.path}
-    if type(v.object) == 'table' and v.object.ref then out.object = proxy(v.object.ref) end
+    if type(v.object) == 'table' and v.object.ref then out.object = proxy(v.object.ref, v.object.lean) end
     return freeze(out, {path = path})
   end
   if t == 'StructProperty' and p.struct then
@@ -279,11 +286,38 @@ convert = function(p, v, path)
 end
 P.proxy_value = convert
 
+-- Plain values a read decodes in place: their unpack format (and a bool's mask).
+local Plain = {
+  Int8Property = '<i1', Int16Property = '<i2', IntProperty = '<i4', Int64Property = '<i8', UInt16Property = '<I2',
+  UInt32Property = '<I4', FloatProperty = '<f', DoubleProperty = '<d',
+}
+
+-- The decoder's type memo for proxy reads, kept across reads in the
+-- session (a struct field read each tick otherwise walks its type chain
+-- each time); started over every MemoReads reads, so it stays small and a
+-- type gone since is read again.
+local MemoReads = 4096
+local memo, memo_reads = {}, 0
+
 -- One field's value, read at once from the object's memory (under P.atomic).
-local function read_field(r, p)
-  local info = ue.info(r)  -- stale_ref when the object is gone
-  local bytes = ue.read(r, p.offset, p.size)
-  return convert(p, P.decode(p, bytes, P.context(), 0, 0, info.address + p.offset), p.name)
+-- ue.read checks the ref (stale_ref when the object is gone); the object's
+-- address is the proxy's, which a ref never changes.
+local function read_field(meta, p)
+  local bytes = ue.read(meta.__encode, p.offset, p.size)
+  if p.dim == 1 then
+    local fmt = Plain[p.type]
+    if fmt and #bytes == p.size then return (sunpack(fmt, bytes)) end
+    if p.type == 'BoolProperty' and #bytes >= 1 then
+      local mask = p.mask
+      if not mask or mask == 0 then mask = 0xFF end
+      return (sbyte(bytes, 1) & mask) ~= 0
+    end
+  end
+  memo_reads = memo_reads + 1
+  if memo_reads > MemoReads then memo, memo_reads = {}, 0 end
+  local ctx = P.context({memo = memo})
+  ctx.lean = true
+  return convert(p, P.decode(p, bytes, ctx, 0, 0, meta.__addr + p.offset), p.name)
 end
 
 -- A call: the return value, then the outputs when there are any.
@@ -393,18 +427,25 @@ local function lookup(self, meta, key)
   error(sformat('unreal.obj: %s (%s) has no field or function %s%s', info.name, info.class_name, key, hint), 0)
 end
 
+-- A field met before reads at once: its property is kept on the proxy (an
+-- object's class never changes), so a warm read is one checked ue.read.
 local function proxy_index(self, key)
   local meta = getmetatable(self)
-  local method = meta.__methods[key]
-  if method then return method end
-  if type(key) ~= 'string' then
-    error(sformat('unreal.obj: index a proxy by a field or function name, not a %s', type(key)), 2)
+  local p = meta.__fields[key]
+  if not p then
+    local method = meta.__methods[key]
+    if method then return method end
+    if type(key) ~= 'string' then
+      error(sformat('unreal.obj: index a proxy by a field or function name, not a %s', type(key)), 2)
+    end
+    local found, field, bound = pcall(lookup, self, meta, key)
+    if not found then raise(field) end
+    if bound then return bound end
+    p = field
+    meta.__fields[key] = p
   end
-  local found, p, method = pcall(lookup, self, meta, key)
-  if not found then raise(p) end
-  if method then return method end
   budget()
-  local ok, v = pcall(P.atomic, read_field, meta.__encode, p)
+  local ok, v = pcall(P.atomic, read_field, meta, p)
   if not ok then raise(v) end
   return v
 end
@@ -433,15 +474,19 @@ local function proxy_pairs(self)
   end, self, nil
 end
 
--- The proxies held, by the ref's text (unique per object, a reused slot too).
+-- The proxies held, by the object's address; a hit is used only while its
+-- ref is this one (slot, address and serial: ref equality), so a reused
+-- address gets a proxy of its own. address: the object's, when the caller
+-- has it (a read's object field), else ue.info gives it.
 local proxies = setmetatable({}, {__mode = 'v'})
-proxy = function(r)
-  local key = tostring(r)
-  local hit = proxies[key]
-  if hit then return hit end
+proxy = function(r, address)
+  address = address or ue.info(r).address
+  local hit = proxies[address]
+  if hit and getmetatable(hit).__encode == r then return hit end
   local p = setmetatable({}, {__index = proxy_index, __newindex = proxy_newindex, __tostring = proxy_tostring,
-                              __eq = proxy_eq, __pairs = proxy_pairs, __encode = r, __proxy = true, __methods = {}})
-  proxies[key] = p
+                              __eq = proxy_eq, __pairs = proxy_pairs, __encode = r, __addr = address, __proxy = true,
+                              __methods = {}, __fields = {}})
+  proxies[address] = p
   return p
 end
 P.proxy = proxy
@@ -453,11 +498,10 @@ function U.obj(x, how)
   end
   local meta = type(x) == 'table' and getmetatable(x)
   if meta and meta.__proxy then return x end
-  local ok, r = pcall(function()
+  local ok, r, address = pcall(function()
     local ref = U.ref(x)
-    ue.info(ref)
-    return ref
+    return ref, ue.info(ref).address
   end)
   if not ok then raise(r) end
-  return proxy(r)
+  return proxy(r, address)
 end

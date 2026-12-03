@@ -1,6 +1,8 @@
 """python -m reagentlive: the CLI and the MCP server's entry point.
 
-    python -m reagentlive run <file.lua | -e chunk> [args...]   one call; args are hex, numbers, JSON or text
+    python -m reagentlive run <file.lua | -e chunk> [args...]   one call; args are hex, numbers, JSON or text;
+                                                     -e with --file F: the chunk runs first, then F (its result)
+    python -m reagentlive tool <name> [key=value...] [--json OBJ]   any MCP tool by name (tool --list: all)
     python -m reagentlive describe [filter] [--examples]
     python -m reagentlive status
     python -m reagentlive console [--prefix P] [--pid N] [--json]   watch every agent read-only (console.py)
@@ -9,6 +11,7 @@
     python -m reagentlive ida-workspace [--fresh] [--seed] [--addr A] [--save F] [--module M]   the IDA database to open
     python -m reagentlive verb <name> [key=value...]       a --project host verb (verbs/project.py)
     python -m reagentlive mod run <file.lua>... [--name N]...   tick mods in the foreground until Ctrl+C (mod_run.py)
+    python -m reagentlive mod list                         every client's mods, from the agent's board
     python -m reagentlive mcp [--read-only]
     python -m reagentlive <engine command> ...             each engine module's own (engines.py)
 
@@ -19,6 +22,12 @@ key=value (save.file=x.jsonl nests; values are hex, numbers, JSON or text, as
 run's args) and runs in the code helper on the cache's snapshots. Every command prints one JSON
 document, as the MCP tools answer (a usage error too: {"error": {"kind": "usage", ...}}); `mod run` prints
 one JSON object per line while it runs. Exit codes: 0 answered, 1 the call failed, 2 a usage error.
+
+`tool` reaches every tool the MCP server lists through the server's own dispatch (mcp/server.py Dispatch),
+so there is no CLI subcommand per tool. Its args are key=value (a dotted key nests; a value is JSON when it
+parses and the tool's schema takes more than text, else text) and/or --json (one object; pairs add to it).
+`mod_start` and `mod_stop` are refused there: a one-shot CLI process would end the mods it started, and holds
+none to stop; `mod run` keeps mods running, and `mod list` (the board) shows everyone's.
 """
 from __future__ import annotations
 
@@ -99,8 +108,8 @@ def parser() -> argparse.ArgumentParser:
         while pending and pending[0].rank < before:
             pending.pop(0).add(commands, common)
     run = commands.add_parser('run', parents=[common], help='run one chunk or file')
-    run.add_argument('-e', dest='chunk', help='a chunk to run (after the file, if one is given too)')
-    run.add_argument('--file', action='append', default=[], help='another file to run first (repeatable)')
+    run.add_argument('-e', dest='chunk', help='a chunk to run (before the --file files, when given: a preamble)')
+    run.add_argument('--file', action='append', default=[], help='a file to run, in order (repeatable)')
     run.add_argument('--timeout', type=float, default=DEFAULT_TIMEOUT, help=f'seconds (default {DEFAULT_TIMEOUT:g})')
     run.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
     run.add_argument('--deadline-us', type=int, default=0)
@@ -127,6 +136,11 @@ def parser() -> argparse.ArgumentParser:
                           help='read A..A+N from the target, not the snapshot (repeatable)')
         code.add_argument('--timeout', type=float, default=None, help="seconds for the helper's answer")
         code.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
+    tool = commands.add_parser('tool', parents=[common], help='call any MCP tool by name')
+    tool.add_argument('name', nargs='?', help='the tool (tool --list names them)')
+    tool.add_argument('pairs', nargs='*', metavar='key=value', help="the tool's args")
+    tool.add_argument('--json', dest='arguments', default=None, help='the args as one JSON object')
+    tool.add_argument('--list', action='store_true', help='every tool: name, description and input schema')
     engine_commands(70)
     ida = commands.add_parser('ida-workspace', parents=[common],
                               help="the IDA database to open for this build (shared, or --fresh)")
@@ -151,6 +165,7 @@ def parser() -> argparse.ArgumentParser:
     run_mod.add_argument('files', nargs='+', metavar='file.lua', help='one mod per file')
     run_mod.add_argument('--name', action='append', default=[],
                          help="a mod's name, once per file in order (default: each file's stem)")
+    mod_commands.add_parser('list', parents=[common], help="every client's mods, from the agent's board (no call)")
     engine_commands(90)
     mcp = commands.add_parser('mcp', parents=[common], help='serve the MCP tools on stdio')
     mcp.add_argument('--read-only', action='store_true', help='serve no lua_write')
@@ -161,6 +176,75 @@ def parser() -> argparse.ArgumentParser:
     mcp.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)   # started by the front
     engine_commands(1 << 31)
     return top
+
+
+# The tools a one-shot process cannot serve: a mod lives in the process that started it.
+NOT_ONE_SHOT = {'mod_start': 'a mod lives in the process that starts it, and this one ends now: use `mod run`',
+                'mod_stop': "this process runs no mods (each CLI call is its own): stop them where they run "
+                            "(Ctrl+C in `mod run`, or that client's mod_stop); `mod list` shows them"}
+
+
+def tool_args(pairs: list[str], arguments: str | None, schema: dict) -> dict:
+    """A tool's arguments from --json and key=value pairs (ValueError when malformed). A value is text when the
+    schema takes only text for its key, else JSON when it parses, else text."""
+    out: dict = {}
+    if arguments is not None:
+        try:
+            out = json.loads(arguments)
+        except ValueError as error:
+            raise ValueError(f'--json: not JSON ({error})') from None
+        if not isinstance(out, dict):
+            raise ValueError('--json: give one JSON object of the arguments')
+    properties = schema.get('properties', {})
+    for pair in pairs:
+        key, sep, text = pair.partition('=')
+        if not sep or not key:
+            raise ValueError(f'{pair!r}: an arg is key=value')
+        *outer, last = key.split('.')
+        spec = properties.get(outer[0] if outer else last, {})
+        kinds = [option.get('type') for option in spec['anyOf']] if 'anyOf' in spec else [spec.get('type')]
+        value = text
+        if outer or kinds != ['string']:
+            try:
+                value = json.loads(text)
+            except ValueError:
+                value = text
+        holder = out
+        for part in outer:
+            holder = holder.setdefault(part, {})
+            if not isinstance(holder, dict):
+                raise ValueError(f'{key}: {part} is not a map')
+        holder[last] = value
+    return out
+
+
+async def call_tool(args, tools):
+    """`tool`: one MCP tool through the server's dispatch, or the list of them; an int is an exit code."""
+    from ..mcp.server import Dispatch
+    dispatch = Dispatch(tools, project=args.loaded_project)
+    if args.list:
+        print(json.dumps({'tools': [{'name': tool.name, 'description': tool.description,
+                                     'input_schema': tool.input_schema,
+                                     'read_only': bool(tool.annotations and tool.annotations.read_only_hint)}
+                                    for tool in dispatch.listed if tool.name not in NOT_ONE_SHOT]},
+                         ensure_ascii=False, separators=(',', ':')))
+        return 0
+    if not args.name:
+        usage('tool needs a tool name (tool --list names them)')
+        return 2
+    if args.name in NOT_ONE_SHOT:
+        usage(f'tool {args.name}: {NOT_ONE_SHOT[args.name]}')
+        return 2
+    schema = dispatch.schemas.get(args.name)
+    if schema is None:
+        usage(f'no tool {args.name!r}; tool --list names them')
+        return 2
+    try:
+        arguments = tool_args(args.pairs, args.arguments, schema)
+    except ValueError as error:
+        usage(f'tool {args.name}: {error}')
+        return 2
+    return await dispatch.call(args.name, arguments)
 
 
 def usage(message: str):
@@ -220,8 +304,14 @@ async def _command(args, tools, client) -> int:
             return 2
         answer = await tools.code_verb(args.command, verb_args, live=args.live, timeout=args.timeout,
                                        max_chars=args.max_chars)
+    elif args.command == 'mod' and args.mod_command == 'list':
+        answer = tools.mod_list()
     elif args.command == 'mod':
         return await mod_run.run(tools, args.mods)
+    elif args.command == 'tool':
+        answer = await call_tool(args, tools)
+        if isinstance(answer, int):
+            return answer
     elif args.command == 'ida-workspace':
         answer = await tools.ida_workspace(mode='fresh' if args.fresh else 'shared',
                                            seed=args.seed if args.fresh else None, addr=args.addr, save=args.save,
@@ -234,7 +324,9 @@ async def _command(args, tools, client) -> int:
                 usage('run needs <file.lua> or -e <chunk>')
                 return 2
             files.append(rest.pop(0))
-        answer = await tools.lua('cli_run', chunk=args.chunk, file=files or None,
+        # -e with files: a preamble, run first; the files' last gives the result. Alone it is the chunk.
+        preamble, chunk = (args.chunk, None) if files and args.chunk is not None else (None, args.chunk)
+        answer = await tools.lua('cli_run', chunk=chunk, preamble=preamble, file=files or None,
                                  args=[parse_arg(text) for text in rest], mutating=args.write,
                                  timeout=args.timeout, max_chars=args.max_chars, deadline_us=args.deadline_us,
                                  max_rows=args.max_rows, max_bytes=args.max_bytes)
@@ -292,7 +384,7 @@ def main(argv=None) -> int:
     utf8_output()
     if args.command == 'console':
         return console.run(args.prefix, args.pid, as_json=args.json)
-    if args.command == 'mod':
+    if args.command == 'mod' and args.mod_command == 'run':
         try:
             args.mods = mod_run.plan(args.files, args.name)
         except ValueError as error:

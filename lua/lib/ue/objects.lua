@@ -14,7 +14,11 @@
 --   are on) and return ref, how (or nil, how);
 -- unreal.alive(x): true when the engine still counts x live (not destroyed
 --   flags and KismetSystemLibrary.IsValid when calls are on), false when
---   gone or pending kill, nil when unknown; returns alive, why;
+--   gone or pending kill, nil when unknown; returns alive, why. Cheap for a
+--   held ref (a proxy's): the ref and flags every call, the engine call at
+--   most every 250 ms per ref (an engine call costs 50-100 us in some
+--   games), so an object marked pending kill since reads alive that long;
+--   its memory stays until garbage collection, which a stale ref reports;
 -- unreal.world(): the current game world, GameEngine's GameViewport's World
 --   (a streamed level is a second live World), then {engine, viewport, how};
 -- unreal.player_controller(): the first local player's controller (World,
@@ -44,8 +48,9 @@ check.namespace(U, 'unreal')
 local ue, rl = ue, rl
 local type, ipairs, pcall, error, tostring, tonumber = type, ipairs, pcall, error, tostring, tonumber
 local mtype = math.type
-local slower, sfind, smatch, sformat, ssub, sgmatch =
-  string.lower, string.find, string.match, string.format, string.sub, string.gmatch
+local slower, sfind, smatch, sformat, ssub, sgmatch, srep, spack, sunpack, sbyte =
+  string.lower, string.find, string.match, string.format, string.sub, string.gmatch, string.rep, string.pack,
+  string.unpack, string.byte
 local tconcat = table.concat
 
 local Batch = 1024
@@ -296,6 +301,72 @@ end
 local NameRefs = 256
 P.name_refs = P.name_refs or {n = 0, refs = {}}
 
+-- The exact-name index: each object's base name (the text after the last
+-- '/') to its slots in table order, built by one walk of the table the
+-- first time a session looks a name up, so each later lookup reads a few
+-- slots instead of walking the table (about 150 ms of ticks a name in a
+-- table of 50,000 objects). Objects made after it are not in it: a miss
+-- walks the table as before, and a walk's hit joins it. Every hit is
+-- checked live (name and accept), so a reused slot is never taken. Built
+-- in a presized table (no rehash: one would hold a tick for milliseconds).
+-- It costs about 75 bytes an object of the session's memory, so a table of
+-- more than NameIndexMax slots keeps walking instead.
+local IndexBatch = 1024
+P.NameIndexMax = 100000
+local function name_index()
+  local index = P.exact_names
+  if index ~= nil then return index end
+  P.enter(P.Margin)
+  P.wait_game()
+  local count = ue.count()
+  if count > P.NameIndexMax then
+    P.exact_names = false
+    return false
+  end
+  local map, texts = table.create(0, count), {}
+  local from = 0
+  while from < count do
+    local idx, _, nm, nb = ue.objects(from, IndexBatch)
+    for i = 1, #idx do
+      local n = nm[i]
+      local text = texts[n]
+      if text == nil then
+        local raw = ue.name(n)
+        text = raw and smatch(raw, '[^/]*$') or false
+        texts[n] = text
+      end
+      if text then
+        local key = nb[i] == 0 and text or (text .. '_' .. (nb[i] - 1))
+        local slots = map[key]
+        if slots == nil then map[key] = idx[i]
+        elseif mtype(slots) == 'integer' then map[key] = {slots, idx[i]}
+        else slots[#slots + 1] = idx[i] end
+      end
+      if (i & 63) == 0 then P.breathe() end
+    end
+    from = from + IndexBatch
+    P.breathe()
+  end
+  index = {map = map}
+  P.exact_names = index
+  return index
+end
+
+-- The first object of the index named text that accept takes, or nil.
+local function indexed(text, accept)
+  local index = name_index()
+  local slots = index and index.map[text]
+  if not slots then return nil end
+  if mtype(slots) == 'integer' then slots = {slots} end
+  for _, slot in ipairs(slots) do
+    local r = ue.ref(slot)
+    local ok, info = false, nil
+    if r then ok, info = pcall(ue.info, r) end
+    if ok and info.name == text and (not accept or accept(r, info)) then return r end
+  end
+  return nil
+end
+
 -- The first object named text (exact) that accept(ref, info) takes, or nil;
 -- kind names the lookup in the cache. near: a list a miss fills with the
 -- names that differ from text only in case (for check.hint).
@@ -308,7 +379,22 @@ function P.by_name(text, kind, accept, near)
     if ok and (not accept or accept(hit, info)) then return hit end
     cache.refs[key] = nil
   end
-  local row = walk{name = text, exact = true, max = 1, accept = accept, near = near}[1]
+  local row
+  local simple = kind ~= 'path' and not is_path(text) and U.raw(text) == text
+  if simple then
+    local r = indexed(text, accept)
+    if r then row = {ref = r} end
+  end
+  if not row then
+    row = walk{name = text, exact = true, max = 1, accept = accept, near = near}[1]
+    local index = P.exact_names
+    if row and simple and index then   -- made after the index: it joins it
+      local slot, slots = ue.info(row.ref).index, index.map[text]
+      if slots == nil then index.map[text] = slot
+      elseif mtype(slots) == 'integer' then index.map[text] = {slots, slot}
+      else slots[#slots + 1] = slot end
+    end
+  end
   if not row then return nil end
   if cache.n >= NameRefs then cache.refs, cache.n = {}, 0 end
   cache.refs[key], cache.n = row.ref, cache.n + 1
@@ -416,31 +502,66 @@ end
 
 local DestroyedFlags = 0x8000 | 0x10000  -- RF_BeginDestroyed, RF_FinishDestroyed
 
+-- KismetSystemLibrary.IsValid, ready to call: {cdo, fn, size, input offset,
+-- return offset}, kept per session and checked live before each use; false
+-- when the class or function is missing (nil: not looked up yet).
+local function is_valid_call()
+  local valid = P.is_valid
+  if valid and (not pcall(ue.ref, valid.cdo) or not pcall(ue.ref, valid.fn)) then valid = nil end
+  if valid ~= nil then return valid end
+  local okc, cls = pcall(U.ref, 'KismetSystemLibrary')
+  if okc then
+    for _, f in ipairs(U.functions(cls)) do
+      if f.name == 'IsValid' and f.owner == 'KismetSystemLibrary' then
+        local params = ue.params(f.fn)
+        local input, ret
+        for _, p in ipairs(params.params) do
+          if p.name == 'ReturnValue' then ret = p.offset else input = p.offset end
+        end
+        local cdo = mem.ptr(ue.info(cls).address + ue.layout().reflection.default_object)
+        local d = cdo and ue.object(cdo)
+        if d and input and ret then valid = {cdo = d, fn = f.fn, size = params.parms_size, input = input, ret = ret} end
+        break
+      end
+    end
+  end
+  P.is_valid = valid or false
+  return P.is_valid
+end
+
+-- What a held ref's last IsValid said, by the ref itself (a proxy keeps
+-- one ref for its life): {until_us} while it said live; false for pending
+-- kill, which never ends. A fresh ref asks the engine again.
+P.AliveRecheckUs = 250000
+local alive_seen = setmetatable({}, {__mode = 'k'})
+
 function U.alive(x)
   local okr, ref = pcall(U.ref, x)
   if not okr then return false, 'gone: ' .. short_err(ref) end
-  local ok, info = pcall(ue.info, ref)
-  if not ok then return false, 'gone: ' .. short_err(info) end
-  if (info.flags & DestroyedFlags) ~= 0 then return false, 'being destroyed (object flags)' end
-  if not calls_on() then return nil, 'KismetSystemLibrary.IsValid: engine calls off' end
-  local valid = P.is_valid
-  if valid and (not pcall(ue.info, valid[1]) or not pcall(ue.info, valid[2])) then valid = nil end
-  if not valid then
-    local okc, cls = pcall(U.ref, 'KismetSystemLibrary')
-    if okc then
-      for _, f in ipairs(U.functions(cls)) do
-        if f.name == 'IsValid' and f.owner == 'KismetSystemLibrary' then
-          valid = {cls, f.fn}
-          break
-        end
-      end
-    end
-    P.is_valid = valid or false
+  local flags_at = P.flags_at
+  if not flags_at then
+    flags_at = ue.layout().object.flags
+    P.flags_at = flags_at
   end
+  local ok, bytes = pcall(ue.read, ref, flags_at, 4)
+  if not ok then return false, 'gone: ' .. short_err(bytes) end
+  if (sunpack('<I4', bytes) & DestroyedFlags) ~= 0 then return false, 'being destroyed (object flags)' end
+  local seen = alive_seen[ref]
+  if seen == false then return false, 'pending kill (KismetSystemLibrary.IsValid)' end
+  local now = rl.time_us()
+  if seen and now < seen then return true, 'KismetSystemLibrary.IsValid (kept)' end
+  if not calls_on() then return nil, 'KismetSystemLibrary.IsValid: engine calls off' end
+  local valid = is_valid_call()
   if not valid then return nil, 'no KismetSystemLibrary.IsValid' end
-  local okv, out = pcall(U.call_pure, valid[1], valid[2], {ref})
+  local block = srep('\0', valid.input) .. spack('<i8', ue.info(ref).address)
+  block = block .. srep('\0', valid.size - #block)
+  local okv, out = pcall(ue.call_pure, valid.cdo, valid.fn, block)
   if not okv then return nil, 'KismetSystemLibrary.IsValid failed: ' .. short_err(out) end
-  if out.ReturnValue == false then return false, 'pending kill (KismetSystemLibrary.IsValid)' end
+  if sbyte(out, valid.ret + 1) == 0 then
+    alive_seen[ref] = false
+    return false, 'pending kill (KismetSystemLibrary.IsValid)'
+  end
+  alive_seen[ref] = now + P.AliveRecheckUs
   return true, 'KismetSystemLibrary.IsValid'
 end
 

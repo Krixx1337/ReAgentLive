@@ -108,9 +108,10 @@ class Tools:
 
     async def lua(self, tool: str, *, chunk: str | None = None, file=None, args=None, session: str | None = None,
                   close: bool = False, mutating: bool = False, timeout: float | None = None,
-                  max_chars: int | None = None, deadline_us: int = 0, max_rows: int = 0, max_bytes: int = 0) -> Answer:
+                  max_chars: int | None = None, deadline_us: int = 0, max_rows: int = 0, max_bytes: int = 0,
+                  preamble: str | None = None) -> Answer:
         outcome = await self.client.run(chunk=chunk, file=file, args=convert_args(list(args or [])),
-                                        session=session, close=close,
+                                        session=session, close=close, preamble=preamble,
                                         mutating=mutating, timeout=timeout, deadline_us=deadline_us,
                                         max_rows=max_rows, max_bytes=max_bytes)
         return self.answer(tool, outcome, session=session or None, kept=bool(session) and not close,

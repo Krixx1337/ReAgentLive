@@ -240,9 +240,12 @@ P.object_row = object_row
 
 -- A null pointer is false, not nil: a nil would drop the field from its
 -- table (and leave a hole in an array), so it would read as no field at all.
-local function pointer(address)
+-- lean (a proxy's read, which makes each object a proxy): {ref, lean =
+-- address}, with no name or class read.
+local function pointer(address, lean)
   if address == 0 then return false end
   local r = ue.object(address)
+  if r and lean then return {ref = r, lean = address} end
   if r then return object_row(r) end
   return {address = address}
 end
@@ -587,7 +590,7 @@ decode = function(prop, bytes, ctx, depth, nest, at)
   end
   if (Pointers[t] and n == 8) or (t == 'InterfaceProperty' and n == 16) then
     source_at(ctx, at, bytes)
-    return pointer((sunpack('<i8', bytes)))
+    return pointer((sunpack('<i8', bytes)), ctx.lean)
   end
   if t == 'WeakObjectProperty' and n == 8 then
     source_at(ctx, at, bytes)

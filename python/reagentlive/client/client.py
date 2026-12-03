@@ -347,10 +347,11 @@ class Client:
     async def run(self, *, chunk: str | None = None, file=None, args=None, session: str | None = None,
                   close: bool = False, mutating: bool = False, keep_last: bool = False, timeout: float | None = None,
                   deadline_us: int = 0, max_bytes: int = 0, max_rows: int = 0,
-                  sources: list[Source] | None = None) -> Outcome:
+                  sources: list[Source] | None = None, preamble: str | None = None) -> Outcome:
         """Runs one call to its end. Never raises for the call's own failure: the outcome's envelope says it.
         `args` go as they are (frontends convert hex text with `convert_args`); `keep_last` leaves a named
-        session's `last` as it was; `sources` (from `read_sources`) stand for `file`, read once before."""
+        session's `last` as it was; `sources` (from `read_sources`) stand for `file`, read once before;
+        `preamble` is Lua run before the files (as `chunk` runs after them), named `chunk` in tracebacks."""
         started = time.monotonic()
         outcome = Outcome(failed(0, 'agent', 'not sent'), 0, None, chunk=chunk)
         try:
@@ -358,6 +359,8 @@ class Client:
             deadline = started + timeout
             check_session(session or None)
             outcome.sources = list(sources) if sources is not None else read_sources(file)
+            if preamble is not None:
+                outcome.sources.insert(0, Source('chunk', 'chunk', preamble, text_hash(preamble)))
             if chunk is None and not outcome.sources:
                 raise CallFailed('compile', 'a call needs a chunk or a file')
             library = library_sources(self.library_root) if self.library_root else []

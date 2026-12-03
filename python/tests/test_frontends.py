@@ -444,3 +444,73 @@ def test_cli_usage_errors_are_the_error_document(capsys):
     assert stopped.value.code == 2
     out = capsys.readouterr()
     assert error_of(out.out)['kind'] == 'usage' and 'no-such-flag' in error_of(out.out)['message'] and not out.err
+
+
+def test_cli_run_e_with_files_is_a_preamble_run_first(fake, tmp_path, capsys):
+    script = tmp_path / 'main.lua'
+    script.write_text('return x\n', encoding='utf-8')
+
+    async def sources(request, conn):
+        return [f['name'] for f in request.body['files'] if not f['name'].startswith('lib/')]
+    fake.on(None, sources)
+    assert cli(fake, 'run', '-e', 'x = 5', '--file', str(script), '7') == 0
+    body = fake.requests[-1].body
+    assert 'chunk' not in body and body['args'] == [7]
+    names = json.loads(capsys.readouterr().out)
+    assert names[0] == 'chunk' and names[-1].endswith('main.lua')   # -e first, the file's result last
+    assert [f['text'] for f in body['files'] if f['name'] == 'chunk'] == ['x = 5']
+
+
+def test_cli_tool_reaches_every_mcp_tool_through_one_path(fake, capsys):
+    seen = []
+
+    async def answer(request, conn):
+        seen.append(request.args)
+        return {'rows': [], 'more': False}
+    fake.on(FIND_CHUNK, answer)
+    assert cli(fake, 'tool', 'find', 'class=Actor', 'max=5', 'live=true') == 0
+    assert json.loads(capsys.readouterr().out) == {'rows': [], 'more': False}
+    assert seen[-1] == [{'class': 'Actor', 'live': True, 'max': 5}]
+    # --json and pairs together; a text-only key keeps its text (a number stays text for a string schema).
+    assert cli(fake, 'tool', 'find', '--json', '{"class": "Actor"}', 'name=12') == 0
+    capsys.readouterr()
+    assert seen[-1] == [{'class': 'Actor', 'name': '12'}]
+
+    async def echo(request, conn):
+        return request.args
+    fake.on('return ...', echo)
+    assert cli(fake, 'tool', 'lua_read', 'chunk=return ...', 'args=[1,"0x20"]') == 0
+    assert json.loads(capsys.readouterr().out) == [1, 32]
+    assert not fake.requests[-1].body.get('mutating')
+    assert cli(fake, 'tool', 'lua_write', 'chunk=return ...') == 0
+    capsys.readouterr()
+    assert fake.requests[-1].body.get('mutating') is True
+
+    # The schema's own checks, the server's refusals, usage errors.
+    assert cli(fake, 'tool', 'find', 'max=-1') == 1
+    assert 'max must be at least' in error_of(capsys.readouterr().out)['message']
+    assert cli(fake, 'tool', 'no_such_tool') == 2
+    assert error_of(capsys.readouterr().out)['kind'] == 'usage'
+    assert cli(fake, 'tool', 'find', 'oops') == 2
+    assert 'key=value' in error_of(capsys.readouterr().out)['message']
+    for name in ('mod_start', 'mod_stop'):
+        assert cli(fake, 'tool', name, 'name=x') == 2
+        assert 'mod run' in error_of(capsys.readouterr().out)['message']
+
+    assert cli(fake, 'tool', '--list') == 0
+    listed = {tool['name']: tool for tool in json.loads(capsys.readouterr().out)['tools']}
+    assert {'lua_read', 'lua_write', 'find', 'get', 'each', 'script', 'disasm', 'mod_list', 'status'} <= set(listed)
+    assert not {'mod_start', 'mod_stop'} & set(listed)
+    assert listed['find']['read_only'] and not listed['lua_write']['read_only']
+    assert 'class' in listed['find']['input_schema']['properties']
+
+
+def test_cli_mod_list_reads_the_board_without_a_call(fake, capsys):
+    fake.board.row(0, 'mod:theirs', state='running', owner=77, cost=(5, 6, 7), note='ticks=11 skipped=0')
+    fake.board.row(1, 'scan', owner=77)
+    before = len(fake.requests)
+    assert cli_main(['mod', 'list', '--prefix', fake.prefix, '--pid', str(fake.pid), '--log', '']) == 0
+    assert json.loads(capsys.readouterr().out) == {'mods': [{'name': 'theirs', 'owner': 'other', 'state': 'running',
+                                                             'cost_avg_us': 6, 'cost_max_us': 7,
+                                                             'note': 'ticks=11 skipped=0', 'lap_ticks': 11}]}
+    assert len(fake.requests) == before

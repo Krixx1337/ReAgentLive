@@ -91,8 +91,8 @@ that does not yield then holds one frame of the game that long.
 - `mod_list` `state: off` with `strikes: 3`: its `last_error` is the third
   error or overrun (`deadline (N us)`: `on_tick` did too much in a tick);
   fix the mod and `mod_start` it again. `off` with an `agent` error and no
-  strikes: the connection dropped or was replaced (a takeover, the game
-  closed); `on_stop` did not run.
+  strikes: the connection dropped or was replaced (a new agent took over,
+  the game closed); `on_stop` did not run. Another client never does this.
 - `on_stop_error`: `on_stop` failed, so its undo may not have run: check
   the values it restores. `no on_tick() in this session`: the mod's text
   never loaded there (its start failed first), so there was nothing to undo.

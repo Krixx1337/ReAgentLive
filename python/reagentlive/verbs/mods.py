@@ -29,8 +29,8 @@ client runs it again, so no call reaches the cap.
   `on_stop()` runs.
 - **The connection:** a mod belongs to the connection (the object, not its
   generation: a reconnect to the same generation is a new connection) its
-  first call used. Once it is gone or replaced (a takeover, a reconnect by
-  any call), the mod's session is too: the mod turns off without
+  first call used. Once it is gone or replaced (a new agent's takeover, a
+  reconnect by any call in this process), the mod's session is too: the mod turns off without
   `on_stop()`. Before each call it checks its connection is still the
   client's, alive, and the status header's generation, so nothing is sent
   to a new connection's sessions where it can be told; a call that races a
@@ -71,8 +71,9 @@ MAX_MODS = 2              # running at once (ADR: a count cap, not a sum of dead
 MAX_STRIKES = 3           # errors and overruns before a mod turns off
 MIN_BUDGET_US = 500       # the least fair share of a tick on_tick runs with; less skips the tick
 DRIVER_DEADLINE_US = 2000  # the driver's deadline on each tick: above a proxy's 500 us margin, half the 4 ms budget
-OVERRUN_HINT = ('; on_tick ran past its deadline: keep it to proxy reads (unreal.obj(x).Field) and a call or two; '
-                'helpers that walk or yield (unreal.pawn, world, find) belong in on_start')
+OVERRUN_HINT = ('; on_tick ran past its deadline: keep it to proxy reads (unreal.obj(x).Field) and a call or two, '
+                'or rl.yield() between parts (no strike: it goes on next tick); helpers that walk (unreal.pawn, '
+                'world, find) belong in on_start')
 FIRST_LAP = 1.0           # seconds: start answers after it
 LAP = 60.0                # seconds per later driver call
 RESTART_DELAY = 0.5       # seconds before a restart, so a mod failing at once never spins
@@ -97,8 +98,8 @@ START_CHUNK = ("local announce = ... "
 STOP_CHUNK = ("local note = ... if note ~= nil then rl.note(tostring(note), true) end "
               "if type(on_tick) ~= 'function' then error('mod: no on_tick() in this session: on_stop did not "
               "run', 0) end if on_stop ~= nil then on_stop() end")
-GONE = ("the mod's connection closed or was replaced (a takeover or a reconnect): its session is gone, "
-        'on_stop did not run')
+GONE = ("the mod's connection closed or was replaced (a new agent's takeover, or a reconnect in this process): its "
+        'session is gone, on_stop did not run')
 
 
 @dataclass

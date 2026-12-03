@@ -46,7 +46,15 @@ ticks (`rl.yield()` on `rl.budget_us()`, the chunks reference).
 A reflected property write is `unreal.set(x, path, value)` in `lua_write`
 (scalars, bools with bitmask preservation, enums, names, objects, classes
 and plain structs); raw writes use `mem.write` (`describe` with `mem.write`
-gives its arguments).
+gives its arguments). Arrays of those elements: `unreal.set(x, 'Items',
+{a, b})` (a Lua list, or an array a proxy read) replaces the content,
+`unreal.add(x, path, v)` appends (the new count), `unreal.remove(x, path,
+v)` drops every element equal to `v` and `unreal.remove(x, 'Items[3]')`
+one by index, `unreal.unique(x, path)` drops repeats (each gives
+`removed, count`). Only within the array's capacity: growing one needs
+the engine's allocator, which the library never calls, so the error says
+how much room there is; a game function that adds an element can grow
+it. Arrays of strings or other memory-owning elements are refused.
 
 ## Write traps
 
