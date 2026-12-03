@@ -281,8 +281,8 @@ local function field_names(list)
   return tconcat(out, ', ')
 end
 
--- Find a field by name (any case, matching filter) first, else the unique field
--- matching {type, class, struct, array} declared by owner (or any owner).
+-- Find a field by name (any case, a display name, a blueprint member's short name; matching filter) first,
+-- else (only with a filter besides name) the unique field matching {type, class, struct, array} declared by owner (or any owner).
 local FieldOptions = {'name', 'owner', 'type', 'class', 'struct', 'array'}
 function U.field(x, opts)
   P.enter()
@@ -314,8 +314,14 @@ function U.field(x, opts)
       if slower(p.name) == want and fits(p) then return p, 'name', {p} end
       if (i & 15) == 0 then P.breathe() end
     end
-    local shown = P.find_member(fields, name)
+    local ok, shown = pcall(P.find_field, fields, name)   -- raises when two members share a short name
+    if not ok then return nil, shown, {} end
     if shown and fits(shown) then return shown, 'display name', {shown} end
+    if not (owner or kind or cls_name or struct_name or want_array ~= nil) then   -- only a name: a miss is a miss
+      local names = {}
+      for i, p in ipairs(fields) do names[i] = p.name end
+      return nil, sformat('no field %s%s', name, check.hint(name, names)), {}
+    end
   end
   local found, owner_raw = {}, owner and U.raw(owner)
   for i, p in ipairs(fields) do
@@ -690,7 +696,7 @@ function P.member(t, name, memo)
   for _, p in ipairs(list) do
     if slower(p.name) == want then return p end
   end
-  local shown = P.find_member(list, name)
+  local shown = P.find_field(list, name)
   if shown then return shown end
   return nil, P.field_list(list)
 end

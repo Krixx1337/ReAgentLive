@@ -85,12 +85,20 @@ line each.
   owner, cost and note.
 - **Cheaper mods:** proxy field reads cost 2 to 5 times less, and
   `unreal.alive` about 90 times less, so a tick mod can do far more per tick.
+- **`unreal.refs{fn = {...}}`** takes a list of functions in one walk; rows
+  say which entries they call (`matched`).
 - **Faster name lookups:** after the first, finding an object by exact name
   takes microseconds instead of many ticks, so a mod with many names
   starts in about 1 s instead of 5.
 
 ### Fixed
 
+- **`script` entry:** an `entry` that is not a statement start now fails
+  naming the nearest ones, instead of "unknown opcode" noise.
+- **Blueprint struct members by short name:** `Skill` finds
+  `Skill_2_<GUID>` in `unreal.field`, `unreal.get` paths, proxies and
+  struct keys of `unreal.set` and calls; a name miss lists close names, not
+  every field; two members with one short name are reported as ambiguous.
 - **No more deadline overruns from library helpers** such as
   `unreal.player_controller()` when a call's deadline is under its share of
   the tick: they yield in time.
@@ -102,6 +110,9 @@ line each.
 
 ### Breaking
 
+- **`#a` and `a[1]` on a proxy array, set or map copy raise** (they read 0
+  and nil before): use `a.count`, `#a.rows` and `a.rows[i]`; page with
+  `unreal.entries`.
 - **The MCP entry takes no `--prefix`:** remove the old `reagentlive` entry
   and run setup again (or delete `--prefix <name>` from its args). With
   several agents live, a call without `target` fails and lists them.

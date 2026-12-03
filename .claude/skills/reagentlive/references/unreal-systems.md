@@ -87,14 +87,16 @@
   same way before trusting it.
 - **Event graphs:** `script` on `ExecuteUbergraph_<Class>` lists the
   events entering it; `entry` set to one event's offset decodes the
-  statements that event reaches (no event list then). A `stopped` decode
+  statements that event reaches (no event list then); it must be a
+  statement start, else `script` fails naming the nearest ones. A `stopped` decode
   is sound up to the stop; read past it only around the offset it names.
 - **Which Blueprints read a name or tag:** `unreal.refs{name = ...}`, then
   `script` on each hit.
 - **Which Blueprints call a function:** `unreal.refs{fn = ...}` (a ref,
   `Class:Fn`, or a bare name for every function of that name): `direct`
   counts calls on its address, `by_name` virtual calls by its name (any
-  class's function of that name). `refs{name}` never finds calls.
+  class's function of that name). `fn` may be a list: one walk, and each
+  row's `matched` names the entries it calls. `refs{name}` never finds calls.
   Native callers: `xrefs` on its `exec_addr`.
 - With an SDK dump, a function's `CallFunc_*` locals name every call it
   makes: grep the dump's parameter structs for a `CallFunc_*_ReturnValue`

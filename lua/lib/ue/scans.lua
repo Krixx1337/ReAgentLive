@@ -14,8 +14,10 @@
 --   name} and the cursor to go on from (nil at the end);
 -- unreal.refs{name or index or fn, max}: the functions whose bytecode uses
 --   that name (EX_NameConst), or calls function fn (direct by its address,
---   by_name through a virtual call by its name): rows {fn, name, owner,
---   offset, count, direct?, by_name?}, more, {functions, with_bytecode,
+--   by_name through a virtual call by its name; fn may be a list of those: one
+--   walk, rows carry matched, the list entries they call): rows {fn, name,
+--   owner, offset, count, direct?, by_name?, matched?}, more, {functions,
+--   with_bytecode,
 --   calls? (the functions fn named), note?} (note: what no rows means);
 -- unreal.owner{addresses}: per address, the object whose memory holds it:
 --   rows {address, ref, name, class, offset, size, outer?} or {address,
@@ -321,7 +323,9 @@ end
 -- holds the name (its text, a host's readable name, or its pooled index: a
 -- name_find row's) as an EX_NameConst operand; or, with fn (a function: a
 -- ref, its text, an address, a path Class:Fn, or a bare name for every
--- function of that name), the functions whose bytecode calls it: direct
+-- function of that name; or a plain list of those: the walk is made once and
+-- a row's matched lists the entries it calls, as given), the functions whose
+-- bytecode calls it: direct
 -- (EX_FinalFunction, EX_LocalFinalFunction, EX_CallMath on its address)
 -- or by_name (EX_VirtualFunction, EX_LocalVirtualFunction on its name: any
 -- class's function of that name). Matches are raw bytes after the opcode.
@@ -342,19 +346,31 @@ function U.refs(args)
   local given = (args.name ~= nil and 1 or 0) + (args.index ~= nil and 1 or 0) + (args.fn ~= nil and 1 or 0)
   if given ~= 1 then error('unreal.refs: give {name = ...}, {index = ...} or {fn = ...}, one of them', 2) end
   local direct, by_name = {}, {}   -- the patterns: direct calls (on an address), by name (a name index)
+  local owners, labels = {}, nil   -- pattern -> the fn entries (indexes) it stands for; their text (a list given)
   local targets
   if args.fn ~= nil then
-    targets = call_targets(args.fn)
-    for address in pairs(targets.addresses) do
-      local p = spack('<I8', address)
-      direct[#direct + 1] = FinalFunction .. p
-      direct[#direct + 1] = LocalFinalFunction .. p
-      direct[#direct + 1] = CallMath .. p
+    local given = (type(args.fn) == 'table' and getmetatable(args.fn) == nil) and args.fn or nil
+    if given and #given == 0 then error('unreal.refs: fn is an empty list', 2) end
+    targets, labels = {names = {}}, given and {} or nil
+    local function add(list, pattern, group)
+      local held = owners[pattern]
+      if held then held[#held + 1] = group else owners[pattern] = {group} list[#list + 1] = pattern end
     end
-    for _, index in ipairs(targets.indexes) do
-      local p = spack('<i4', index)
-      by_name[#by_name + 1] = VirtualFunction .. p
-      by_name[#by_name + 1] = LocalVirtualFunction .. p
+    for group, fn in ipairs(given or {args.fn}) do
+      local t = call_targets(fn)
+      if labels then labels[group] = tostring(fn) end
+      for _, name in ipairs(t.names) do targets.names[#targets.names + 1] = name end
+      for address in pairs(t.addresses) do
+        local p = spack('<I8', address)
+        add(direct, FinalFunction .. p, group)
+        add(direct, LocalFinalFunction .. p, group)
+        add(direct, CallMath .. p, group)
+      end
+      for _, index in ipairs(t.indexes) do
+        local p = spack('<i4', index)
+        add(by_name, VirtualFunction .. p, group)
+        add(by_name, LocalVirtualFunction .. p, group)
+      end
     end
   else
     local indexes = args.index and {args.index} or name_indexes(args.name)
@@ -371,16 +387,18 @@ function U.refs(args)
   local cut = false
   local seen = each_function(function(r, _, name, address, code)
     if not code or #code == 0 then return false end
-    local hits_direct, hits_name, first = 0, 0, nil
+    local hits_direct, hits_name, first, matched = 0, 0, nil, labels and {}
     for _, pattern in ipairs(direct) do
       local n, at = count_of(code, pattern)
       hits_direct = hits_direct + n
       if at and (not first or at < first) then first = at end
+      if n > 0 and matched then for _, group in ipairs(owners[pattern]) do matched[group] = true end end
     end
     for _, pattern in ipairs(by_name) do
       local n, at = count_of(code, pattern)
       hits_name = hits_name + n
       if at and (not first or at < first) then first = at end
+      if n > 0 and matched then for _, group in ipairs(owners[pattern]) do matched[group] = true end end
     end
     if hits_direct + hits_name == 0 then return false end
     if #rows >= max then cut = true return true end
@@ -388,6 +406,12 @@ function U.refs(args)
     local row = {fn = r, name = name_of(name), owner = outer_name(outer), offset = first - 1,
                  count = hits_direct + hits_name}
     if targets then row.direct, row.by_name = hits_direct, hits_name end
+    if matched then
+      row.matched = {}
+      for group, label in ipairs(labels) do
+        if matched[group] then row.matched[#row.matched + 1] = label end
+      end
+    end
     rows[#rows + 1] = row
     return false
   end, true, function() outer_name = header_namer(name_of) end)

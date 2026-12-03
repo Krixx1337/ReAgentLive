@@ -58,6 +58,9 @@ it. Arrays of strings or other memory-owning elements, and of structs
 the engine does not mark no-destructor and zero-constructed, are refused;
 a rewritten struct element keeps its unreflected bytes.
 
+A known-slow engine call (a save) overruns the default `deadline_us`,
+which is the 4 ms tick budget: pass a larger one (up to 50 ms).
+
 ## Write traps
 
 - Pass `expect` with the bytes you just read: heap memory is reused

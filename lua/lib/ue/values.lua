@@ -86,7 +86,7 @@ local function readable(out, members)
   local mt = Readable[members]
   if not mt then
     mt = {__index = function(tbl, key)
-      local p = type(key) == 'string' and P.find_member(members, key)
+      local p = type(key) == 'string' and P.find_field(members, key)
       if p then return rawget(tbl, p.name) end
     end}
     Readable[members] = mt

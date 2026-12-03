@@ -10,7 +10,9 @@
 --   unreal.raw(name): the raw name a display name stands for everywhere, else
 --     name (any case, a trailing '?' optional);
 --   an entry naming an owner, a type or a size applies only to a member that
---   matches them (P.display_member, P.find_member). Values keep raw names
+--   matches them (P.display_member, P.find_member, P.find_field). A blueprint member
+--   (Name_<n>_<32 hex>) also answers to Name there, with or without a map,
+--   when no other member has that short name. Values keep raw names
 --   (pairs gives raw keys); decoded structs also read by display name, text
 --   searches match display names, and "did you mean" suggests them. With no
 --   map, P.names_map is nil and each function returns its input; a loop tests
@@ -32,8 +34,8 @@ check.namespace(U, 'unreal')
 
 local ue, mem, rl, native = ue, mem, rl, native
 local type, ipairs, next, pcall, error, tonumber, select = type, ipairs, next, pcall, error, tonumber, select
-local sformat, slower, ssub, sfind, smatch, sgmatch =
-  string.format, string.lower, string.sub, string.find, string.match, string.gmatch
+local sformat, slower, ssub, sfind, smatch, sgmatch, sbyte =
+  string.format, string.lower, string.sub, string.find, string.match, string.gmatch, string.byte
 local tsort = table.sort
 local dict_size, dict_get, dict_keys, dict_search = rl.dict_size, rl.dict_get, rl.dict_keys, rl.dict_search
 
@@ -159,7 +161,41 @@ function P.display_member(p)
   end
 end
 
--- The member of list whose display name is want, or nil.
+-- A blueprint member's name is Name_<index>_<32 hex digits>; its short name is Name.
+local GuidTail = '^(.-)_%d+_' .. string.rep('%x', 32) .. '$'
+function P.short_name(name)
+  return smatch(name, GuidTail) or name
+end
+
+-- The one name of names (a list of text) whose short name is want (any case) and that has a suffix, or nil;
+-- two such names raise "ambiguous want: a, b" (only those).
+-- Rows of a list as names: key names the field holding it (nil: the list holds the names). A name without the
+-- suffix is rejected by one byte compare, so a list with none costs about nothing.
+local function pick(list, want, key)
+  local lower, hits, rows = nil, nil, nil
+  for _, item in ipairs(list) do
+    local name = key and item[key] or item
+    if #name >= 36 and sbyte(name, #name - 32) == 95 then   -- '_' before the 32 hex digits
+      local short = smatch(name, GuidTail)
+      if short then
+        lower = lower or slower(want)
+        if slower(short) == lower then
+          hits, rows = hits or {}, rows or {}
+          hits[#hits + 1], rows[#rows + 1] = name, item
+        end
+      end
+    end
+  end
+  if hits and #hits > 1 then
+    tsort(hits)
+    error(sformat('ambiguous %s: %s', want, table.concat(hits, ', ')), 0)
+  end
+  return hits and hits[1], rows and rows[1]
+end
+
+function P.short_pick(names, want) return (pick(names, want)) end
+
+-- The member of list whose display name is want, or nil (an identity with no map).
 function P.find_member(list, want)
   if not P.names_map or type(want) ~= 'string' then return nil end
   for _, e in ipairs(by_display(want)) do
@@ -167,6 +203,17 @@ function P.find_member(list, want)
       if fits(e, p) then return p end
     end
   end
+end
+
+-- The member of struct or class list (rows with a name) that want stands for, or nil: a display name the
+-- host's names give, else a blueprint member's short name (P.short_name). An exact or any-case name is the
+-- caller's first step. Two members with one short name raise (P.short_pick).
+function P.find_field(list, want)
+  if type(want) ~= 'string' then return nil end
+  local shown = P.find_member(list, want)
+  if shown then return shown end
+  local _, member = pick(list, want, 'name')
+  return member
 end
 
 -- The raw names a display name stands for: everywhere (a class, an object), or with any, whatever owner, type
@@ -216,7 +263,7 @@ end
 -- name: a table of arguments or struct members given by display name. t itself with no map or nothing to
 -- change; members: {name, owner?, type?, size?}.
 function P.raw_keys(t, members)
-  if not P.names_map or type(t) ~= 'table' then return t end
+  if type(t) ~= 'table' then return t end
   local out
   for key, value in next, t do
     if type(key) == 'string' then
@@ -224,7 +271,7 @@ function P.raw_keys(t, members)
       for _, m in ipairs(members) do
         if m.name == key then own = true break end
       end
-      local m = not own and P.find_member(members, key)
+      local m = not own and P.find_field(members, key)
       if m and t[m.name] == nil then
         if not out then
           out = {}

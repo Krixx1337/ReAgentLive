@@ -29,8 +29,8 @@ EACH_TEXT = ("One row per live instance of an Unreal class (or a subclass) with 
              "object pointer reads as false; a weak pointer to a freed object as {index, serial, gone}.")
 SCRIPT_TEXT = ("A Blueprint function's bytecode as statements with offsets, its operands named (properties, "
                "functions with their owner, names); an uber graph read whole adds the events entering it. object: "
-               "the function, or an object or class with function its name (Owner:Name picks one). entry: one event, "
-               "the statements reachable from that offset (gotos, branches and pushes followed); to: statements "
+               "the function, or an object or class with function its name (Owner:Name picks one). entry: one event "
+               "(a statement start), the statements reachable from that offset (gotos, branches and pushes followed); to: statements "
                "before it (with entry: from entry to there); match: text or op containing it (matched: how many). "
                "raw: the bytes. An unknown opcode stops the decode (stopped).")
 READ_TEXT = ('Raw bytes: n (64) at an address, or of an object at offset (its ref checked first), as hex; or layout, '

@@ -316,6 +316,21 @@ async def script(tools: Tools, object, function: str | None = None, *, raw: bool
         return answer(_joined(first, first, {**head, 'statements': [],
                                              'stopped': 'no bytecode (a native function)'}))
     wide = {24: True, 12: False}.get(found.get('vector_size'))
+    unchecked = None
+    if entry is not None and entry < len(code):
+        # A mid-statement offset would read operand bytes as opcodes: entry must start a statement of the whole script.
+        whole = kismet.decode(code, 0, False, wide)
+        starts = sorted(s.offset for s in whole.statements)
+        if entry in starts:
+            pass
+        elif whole.stopped:
+            unchecked = (f'entry +0x{entry:x} could not be checked as a statement start: the whole script stops '
+                         f'early ({whole.stopped})')
+        else:
+            near = [f'+0x{at:x}' for at in ([max((at for at in starts if at < entry), default=None),
+                                             min((at for at in starts if at > entry), default=None)]) if at is not None]
+            return answer(Outcome(failed(0, 'runtime', f'script: entry +0x{entry:x} is not a statement start'
+                                                       + (f'; nearest: {", ".join(near)}' if near else '')), 0, None))
     decoded = kismet.decode(code, entry or 0, entry is not None and to is None, wide)
     statements = [s for s in decoded.statements if to is None or s.offset < to]
     operands = kismet.Operands()
@@ -356,6 +371,8 @@ async def script(tools: Tools, object, function: str | None = None, *, raw: bool
                            for offset, name in sorted(events, key=lambda event: event[0])]
     elif found.get('events_note'):
         value['note'] = found['events_note']
+    if unchecked:
+        value['note'] = f'{value["note"]}; {unchecked}' if value.get('note') else unchecked
     return answer(_joined(first, second, value))
 
 

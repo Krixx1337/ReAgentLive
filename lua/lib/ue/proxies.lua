@@ -13,7 +13,8 @@
 -- stale_ref. The proxy is the same table while one is held.
 -- Values: object fields as proxies (false for none); structs as frozen
 -- copies (assigning raises: unreal.set the whole struct under lua_write);
--- arrays, sets and maps in unreal.get's shape, frozen, object elements as
+-- arrays, sets and maps in unreal.get's shape, frozen ({count, rows}, not a
+-- list: # and a[1] raise, naming .count and .rows), object elements as
 -- proxies; the rest as unreal.get decodes it, frozen. A copy raises on a
 -- member it lacks, but next, from, truncated, address, error and a soft
 -- reference's object (none loaded) and mismatch read nil.
@@ -87,7 +88,8 @@ end
 -- Frozen copies: an empty table whose metatable keeps the data (__encode,
 -- so a result holds the data). A text key a copy lacks raises (closest
 -- first), except the optional keys of unreal.get's shapes, which read nil;
--- every copy raises on assignment.
+-- every copy raises on assignment; # and a[i] on an array, set or map copy raise
+-- (it is {count, rows}, not a list).
 local Optional = {next = true, from = true, truncated = true, rows_error = true, container_error = true, address = true,
                   error = true, object = true, mismatch = true}
 
@@ -96,12 +98,25 @@ local function is_wrapped(v)
   return meta ~= nil and (meta.__proxy or meta.__frozen) ~= nil
 end
 
+-- An array, set or map copy is {count, rows}, not a list: # and a[1] would
+-- read 0 and nil, so they raise and name the members.
+local function container_error(info, data)
+  local rows = data.rows and #data.rows or 0
+  return sformat('unreal.obj: %s is %s %s copy {count, rows}, not a list: count is %s and rows holds %d of them '
+                 .. "(unreal.entries(x, '%s', first, n) pages it); use .count, #a.rows or a.rows[i]",
+                 info.path, info.container == 'array' and 'an' or 'a', info.container, tostring(data.count), rows, info.path)
+end
+
 local function frozen_index(self, key)
   local meta = getmetatable(self)
   local data = meta.__encode
   local v = data[key]
-  if v ~= nil or type(key) ~= 'string' then return v end
   local info = meta.__frozen
+  if v ~= nil then return v end
+  if type(key) ~= 'string' then
+    if info.container and type(key) == 'number' then error(container_error(info, data), 2) end
+    return v
+  end
   if not info.struct and Optional[key] then return nil end
   local want, names = slower(key), {}
   for name, value in next, data do
@@ -113,6 +128,10 @@ local function frozen_index(self, key)
   if P.names_map then   -- a display name: the raw key it stands for
     local raw = U.raw(key)
     if raw ~= key and data[raw] ~= nil then return data[raw] end
+  end
+  if info.struct then   -- a blueprint member's short name
+    local hit = P.short_pick(names, key)
+    if hit then return data[hit] end
   end
   error(sformat('unreal.obj: %s (%s) has no member %s%s (members: %s)', info.path,
                 info.struct and ('a ' .. info.struct .. ' struct') or 'a frozen copy', key, check.hint(key, names),
@@ -131,7 +150,11 @@ local function frozen_newindex(self, key)
 end
 
 local function frozen_pairs(self) return next, getmetatable(self).__encode, nil end
-local function frozen_len(self) return rawlen(getmetatable(self).__encode) end
+local function frozen_len(self)
+  local meta = getmetatable(self)
+  if meta.__frozen.container then error(container_error(meta.__frozen, meta.__encode), 2) end
+  return rawlen(meta.__encode)
+end
 
 -- data: a plain table (a decoded value), frozen in place with every plain table in it;
 -- info: {path, struct?} for messages.
@@ -204,7 +227,7 @@ local function functions_of(entry)
 end
 
 local function field_of(entry, key)
-  return entry.fields[key] or entry.lower[slower(key)] or P.find_member(entry.list, key)
+  return entry.fields[key] or entry.lower[slower(key)] or P.find_field(entry.list, key)
 end
 
 -- Builds the types a value of p decodes into (structs, in containers too)
@@ -280,7 +303,7 @@ convert = function(p, v, path)
     else
       out.rows = rows_of(v.rows, p.inner, path)
     end
-    return freeze(out, {path = path})
+    return freeze(out, {path = path, container = ({ArrayProperty = 'array', SetProperty = 'set', MapProperty = 'map'})[t]})
   end
   return freeze(v, {path = path})
 end

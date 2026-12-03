@@ -136,14 +136,19 @@ return {hp = pawn.Health, x = loc.X, team = pawn.PlayerState.TeamId}
   never nil.
 - Object fields read as proxies (`false` for none); structs as frozen
   copies (`loc.X = 1` raises: `unreal.set` the whole struct, lua_write);
-  arrays and maps as `unreal.get` shapes them (`{count, rows, next?}`),
-  frozen, 16 elements (`unreal.entries(pawn, 'Field', first, n)` for more;
+  arrays, sets and maps as `unreal.get` shapes them (`{count, rows, next?}`),
+  frozen: not a list, so `#a` and `a[1]` raise (use `a.count`, `#a.rows`,
+  `a.rows[i]`); 16 elements (`unreal.entries(pawn, 'Field', first, n)` for more;
   `n` pages that container only: containers nested in its rows keep 16
   unless its fifth argument gives `{elements}`; or read a nested one by
   its path, `'Field[3].Inner'`).
   A copy's missing member raises too; `next`, `truncated`, `from`, `address`,
   `error` and a soft reference's `object` (none loaded) and `mismatch` read
   nil when absent.
+- A Blueprint struct member (`Skill_2_<32 hex>`) also answers to its short
+  name (`b.Skill`, `unreal.field`, `unreal.get` paths, `unreal.set` and call
+  struct keys); two with one short name raise, listing only those. Values
+  keep the raw keys.
 - `p:Fn{Name = value}`: every input by name, none left out; a world
   context is never filled in, so pass `unreal.world()`. It returns the
   return value, then a table of the outputs when there are any. Pure or

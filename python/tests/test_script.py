@@ -105,6 +105,33 @@ def test_script_takes_a_ref_text_entry_to_and_match(fake):
     assert fake.requests[5].args[1] == []                      # no call before the comparison: no objects asked
 
 
+def test_script_entry_must_start_a_statement(fake):
+    code = compare_code()
+    third = code.index(bytes([ex.LetBool]))
+
+    async def bytecode(request, conn):
+        return {'fn': FN, 'address': 0x7ff600001000, 'name': 'IsFaster', 'owner': 'Mine_C', 'code': code}
+    fake.on(SCRIPT_CHUNK, bytecode)
+    fake.on(SYMBOLS_CHUNK, symbols)
+    middle = third + 2   # inside the third statement's operands
+    answer = run(fake, lambda tools: script(tools, FN, entry=middle))
+    assert not answer.ok
+    assert f'entry +0x{middle:x} is not a statement start; nearest: +0x{third:x}, +0x' in answer.text
+    assert len(fake.requests) == 1                             # refused before the operand call
+
+
+def test_script_entry_check_is_skipped_with_a_note_when_the_whole_script_stops_early(fake):
+    code = compare_code()
+    broken = code[:9] + bytes([0xFE]) + code[10:]              # an opcode no statement has, in the first statement
+
+    async def bytecode(request, conn):
+        return {'fn': FN, 'address': 0x7ff600001000, 'name': 'IsFaster', 'owner': 'Mine_C', 'code': broken}
+    fake.on(SCRIPT_CHUNK, bytecode)
+    fake.on(SYMBOLS_CHUNK, symbols)
+    out = value(run(fake, lambda tools: script(tools, FN, entry=len(code) - 1)))
+    assert 'could not be checked as a statement start' in out['note']
+
+
 def test_an_uber_graph_lists_the_events_entering_it(fake):
     graph = Bytes()
     graph.op(ex.ComputedJump).local(Speed)
