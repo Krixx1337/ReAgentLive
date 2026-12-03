@@ -89,8 +89,9 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   injection) stops every mod (`on_stop()` runs, briefly) and starts with
   none: start them again. Never call into a `mod:` session: the agent
   refuses it.
-- **Watching:** `rl.note(text [, event])` sets the session's note on the
-  agent's board. `python -m reagentlive console` shows every agent and
+- **Watching:** `rl.note(text)` writes one line to the host's log (the
+  prebuilt DLLs' `mods/<exe>/log.txt`, with every mod's start, error,
+  restart and stop; kit hosts: their own log). `python -m reagentlive console` shows every agent and
   its mods (state, why one waits, strikes, restarts, cost, uptime) and a
   live tail of starts, waits, restarts, errors and notes, from any
   terminal, read-only (`--verbose`: owners and calls; `--json`: one object

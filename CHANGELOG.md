@@ -60,7 +60,11 @@ line each.
   ([mods](docs/mods.md#the-status-window)).
 - **The agent's board:** any program can read the same live view from a
   shared section, no connection needed ([protocol](docs/protocol.md#the-board)).
-- **`rl.note(text [, event])`:** a session's own status line on the board.
+- **A log of your mods:** each inject of a prebuilt DLL writes `log.txt`
+  in the game's mods folder, in plain words: the mods found, the game
+  tick, each mod's start, errors (with the line), restarts and stops. The
+  last one is kept as `log.prev.txt`; `rl.note(text)` adds your own lines
+  ([mods](docs/mods.md#the-log)).
 - **Mods that start on their own:** drop a mod's `.lua` file into
   `.reagentlive\mods\<game exe>\` in your user folder and the Unreal DLL
   starts it on every load, arming its game tick for it; a broken file

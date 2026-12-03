@@ -23,6 +23,33 @@ setup per mod.
 - **The core DLL** has no game connection: its mods stay paused. Use the
   Unreal DLL for mods.
 
+## The log
+
+Every inject writes what happened to `log.txt` in the mods folder, in
+plain words, one line each, with the time:
+
+```text
+16:01:09.120  reagentlive-unreal 0.8.0 in process 4242
+16:01:09.121  mods folder: C:\Users\you\.reagentlive\mods\MyGame-Win64-Shipping
+16:01:09.125  mods started: broken_mod, fly; arming the game tick
+16:01:09.125  game tick: arming: waiting for the game viewport
+16:01:10.402  game tick: armed
+16:01:10.410  names: none (no C:\Users\you\.reagentlive\mods\MyGame-Win64-Shipping\names.txt)
+16:01:10.431  mod broken_mod: off: broken_mod.lua:3: ')' expected near 'end'
+16:01:11.517  mod fly: running
+16:01:12.002  mod fly: found the player
+```
+
+- **Open it** in any editor while the game runs. To watch it live:
+  `Get-Content -Wait "$env:USERPROFILE\.reagentlive\mods\<game exe name>\log.txt"`.
+- **A fresh log every inject;** the one before is kept as `log.prev.txt`.
+- **Your own lines:** `rl.note('found the player')` in a mod writes
+  `mod <name>: found the player`.
+- **Two copies of the game at once:** the second writes
+  `log-<process id>.txt`.
+- **At most 1 MB** per log; past it, one `log full` line and nothing more
+  until the next inject.
+
 ## The status window
 
 Injecting the Unreal DLL opens a window that shows, at a glance, whether
