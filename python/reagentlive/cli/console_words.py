@@ -18,7 +18,7 @@ FRAME_US = 16_667      # a 60 fps frame: the game impact's measure
 HEAVY_PERCENT = 10     # above this share of a frame the impact line warns
 EVENTS_SHOWN = 20
 
-SYMBOLS = {'ok': '✔', 'error': '✖', 'wait': '⏸', 'live': '●', 'idle': '○', 'dot': '·'}
+SYMBOLS = {'ok': '✓', 'error': '✗', 'wait': '‖', 'live': '●', 'idle': '○', 'dot': '·'}
 ASCII_SYMBOLS = {'ok': '[ok]', 'error': '[x]', 'wait': '[..]', 'live': '*', 'idle': 'o', 'dot': '-'}
 
 

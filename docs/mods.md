@@ -32,18 +32,18 @@ your mods work:
  ReAgentLive - MyGame-Win64-Shipping                      ● Running
 
  MODS
-  ✖ broken_mod    stopped: line 3 has a typo (')' expected). Fix the file, then re-inject.
-  ⏸ fly           waiting: the game is loading
-  ✔ maps          running · 14s
+  ✗ broken_mod    stopped: line 3 has a typo (')' expected). Fix the file, then re-inject.
+  ‖ fly           waiting: the game is loading
+  ✓ maps          running · 14s
 
  Game impact: about 1% of a frame
 
  ACTIVITY
   16:01:09  Found the mods folder
   16:01:09  Starting broken_mod, fly, maps...
-  16:01:10  ✔ Connected to the game
-  16:01:11  ✔ maps is running
-  16:01:11  ✖ broken_mod stopped: line 3 has a typo (')' expected)
+  16:01:10  ✓ Connected to the game
+  16:01:11  ✓ maps is running
+  16:01:11  ✗ broken_mod stopped: line 3 has a typo (')' expected)
 
  Mods folder: C:\Users\you\.reagentlive\mods\MyGame-Win64-Shipping
  Drop .lua files there and re-inject. You can close this window any time.

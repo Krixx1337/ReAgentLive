@@ -268,9 +268,9 @@ def test_the_running_screen():
                                          exe='Game-Win64-Shipping.exe')]}, events)
     lines = text.splitlines()
     assert lines[0].startswith('ReAgentLive - Game-Win64-Shipping') and lines[0].rstrip().endswith('\u25cf Running')
-    assert '  \u2714 maps          running \u00b7 14s' in lines
+    assert '  \u2713 maps          running \u00b7 14s' in lines
     assert 'Game impact: under 1% of a frame' in lines
-    assert any(line.endswith('\u2714 maps is running') for line in lines)
+    assert any(line.endswith('\u2713 maps is running') for line in lines)
     assert f'Mods folder: {FOLDER}' in lines and console.FOLDER_HINT in lines
     for raw in ('pid', 'tick armed', 'module-state', ' us', 'MiB', 'strikes'):
         assert raw not in text
@@ -281,11 +281,11 @@ def test_the_broken_mod_screen():
     text = player_text({'agents': [agent([row('mod:ok', 'running'),
                                           row('mod:bad', 'off', reason="compile: bad.lua:3: ')' expected near 'end'")])]},
                        events)
-    mods = [line for line in text.splitlines() if line.startswith(('  \u2716', '  \u2714'))]
-    assert mods[0].startswith('  \u2716 bad') and \
+    mods = [line for line in text.splitlines() if line.startswith(('  \u2717', '  \u2713'))]
+    assert mods[0].startswith('  \u2717 bad') and \
         mods[0].endswith("stopped: line 3 has a typo (')' expected). Fix the file, then re-inject.")
-    assert mods[1].startswith('  \u2714 ok')
-    assert "\u2716 bad stopped: line 3 has a typo (')' expected)" in text
+    assert mods[1].startswith('  \u2713 ok')
+    assert "\u2717 bad stopped: line 3 has a typo (')' expected)" in text
 
 
 def test_the_empty_folder_and_loading_screens():
@@ -295,7 +295,7 @@ def test_the_empty_folder_and_loading_screens():
     assert 'No mods yet: drop a .lua file into the mods folder, then re-inject.' in text
     assert 'Mods folder: ' + words.mods_folder({'exe': 'G.exe', 'prefix': 'p'}) in text   # no folder event seen
     loading = player_text({'agents': [agent([row('mod:a', 'paused', reason='no game tick')])]}, words.PlayerEvents())
-    assert '\u23f8 a' in loading and 'waiting: the game is loading' in loading and 'nothing yet' in loading
+    assert '\u2016 a' in loading and 'waiting: the game is loading' in loading and 'nothing yet' in loading
 
 
 def test_no_game_yet_and_several_games():
