@@ -15,7 +15,9 @@
 --   ('Items[3]'), returns removed, count; unreal.unique(x, path): keeps the
 --   first of each equal element, returns removed, count. Arrays of plain
 --   elements only (numbers, bools, enums, names, objects, classes and
---   structs of those), and only within the array's capacity: growing one
+--   structs of those the engine marks no-destructor and zero-constructed;
+--   a rewritten struct keeps its unreflected bytes), and only within the
+--   array's capacity: growing one
 --   needs the engine's allocator, which the library never calls (a game
 --   function that adds can; the error says how much room there is);
 -- unreal.name_index(text): a name's {index, number} in the pool, or nil.
@@ -447,8 +449,12 @@ end
 -- Arrays (unreal.set of a whole array, add, remove, unique): element bytes
 -- packed from Lua values, then written in the array's own buffer, never
 -- past its capacity. Only plain elements: nothing in them owns memory, so
--- overwriting or dropping one frees nothing and leaks nothing.
+-- overwriting or dropping one frees nothing and leaks nothing. A struct is
+-- plain only when the engine says so (its property's no-destructor flag,
+-- and zero-constructed or plain old data): its reflected members alone
+-- cannot show unreflected fields that own memory.
 local MaxArrayBytes = 1 << 20
+local ZeroConstructor, PlainOldData, NoDestructor = 0x200, 0x40000000, 0x1000000000
 local PlainTypes = {BoolProperty = true, ByteProperty = true, EnumProperty = true, NameProperty = true,
                     FloatProperty = true, DoubleProperty = true}
 for t in pairs(Ints) do PlainTypes[t] = true end
@@ -456,10 +462,32 @@ for t in pairs(Pointers) do PlainTypes[t] = true end
 local function plain_element(prop, depth)
   if PlainTypes[prop.type] then return true end
   if prop.type ~= 'StructProperty' or not prop.struct or depth >= MaxStructDepth then return false end
+  local flags = prop.flags or 0
+  if (flags & NoDestructor) == 0 or (flags & (ZeroConstructor | PlainOldData)) == 0 then return false end
   for _, m in ipairs(P.members(prop.struct)) do
     if not plain_element(m, depth + 1) then return false end
   end
   return true
+end
+
+-- A packed element laid over base (the element's bytes in memory): the
+-- reflected members from piece, everything else (unreflected fields,
+-- padding) from base. Not a struct: piece.
+local function overlay(prop, piece, base, depth)
+  if prop.type ~= 'StructProperty' or not prop.struct or depth >= MaxStructDepth then return piece end
+  local out = base
+  for _, m in ipairs(P.members(prop.struct)) do
+    local from, to = m.offset + 1, m.offset + m.size
+    local new = ssub(piece, from, to)
+    if m.type == 'BoolProperty' then
+      local mask = m.mask and m.mask ~= 0 and m.mask or 0xFF
+      new = schar((sbyte(out, from) & ~mask) | (sbyte(piece, from) & mask))
+    elseif m.type == 'StructProperty' then
+      new = overlay(m, new, ssub(out, from, to), depth + 1)
+    end
+    out = ssub(out, 1, from - 1) .. new .. ssub(out, to + 1)
+  end
+  return out
 end
 
 -- The array at path on x: its property, the address of its TArray, and the
@@ -475,9 +503,18 @@ local function array_at(x, path, where)
   local inner = prop.inner
   if not plain_element(inner, 0) then
     error(sformat('%s: %s holds %s elements, which own memory (or hold what does): only arrays of numbers, bools, '
-                  .. 'enums, names, objects, classes and plain structs are written', where, path, inner.type), 3)
+                  .. 'enums, names, objects, classes and structs the engine marks plain (no destructor, '
+                  .. 'zero-constructed) are written', where, path, inner.type), 3)
   end
   return prop, at, inner.elem_size
+end
+
+-- A value with its names and object names looked up (this may walk, and
+-- yield), so its pack under P.atomic walks nothing.
+local function looked(prop, value, path, where)
+  local ok, out = pcall(looked_up, prop, value, 0, path)
+  if not ok then error(as_write(out, where), 0) end
+  return out
 end
 
 -- One element's bytes from a Lua value.
@@ -525,13 +562,28 @@ local function list_of(value, where)
   return value
 end
 
+-- Every write below runs in two steps. First what may walk or yield: the
+-- path resolved once to learn its property, and the values' names and
+-- object names looked up. Then, under P.atomic (nothing yields), the path
+-- resolved again (its object's ref checked again), the values packed, the
+-- array's header read and the bytes written: no address read before a
+-- yield is ever written after it.
 local function set_array(x, path, value)
-  local prop, at, size = array_at(x, path, 'unreal.set')
-  local inner = prop.inner
-  local list, pieces = list_of(value, 'unreal.set'), {}
-  for i, v in ipairs(list) do pieces[i] = element(inner, v, sformat('%s[%d]', path, i - 1), 'unreal.set') end
-  local header, data, num, max = array_now(at, size, path, 'unreal.set')
-  array_write(at, size, header, data, num, max, tconcat(pieces), path, 'unreal.set')
+  local prop = array_at(x, path, 'unreal.set')
+  local list, values = list_of(value, 'unreal.set'), {}
+  for i, v in ipairs(list) do values[i] = looked(prop.inner, v, sformat('%s[%d]', path, i - 1), 'unreal.set') end
+  P.atomic(function()
+    local now, at, size = array_at(x, path, 'unreal.set')
+    local inner, pieces = now.inner, {}
+    local header, data, num, max, raw = array_now(at, size, path, 'unreal.set')
+    for i, v in ipairs(values) do
+      local piece = element(inner, v, sformat('%s[%d]', path, i - 1), 'unreal.set')
+      -- A rewritten element keeps its unreflected bytes.
+      if i <= num then piece = overlay(inner, piece, ssub(raw, (i - 1) * size + 1, i * size), 0) end
+      pieces[i] = piece
+    end
+    array_write(at, size, header, data, num, max, tconcat(pieces), path, 'unreal.set')
+  end)
   return U.get(x, path)
 end
 
@@ -541,32 +593,43 @@ function U.set(x, path, value)
   if type(path) ~= 'string' or path == '' then error('unreal.set: give a field path', 2) end
   P.instance(x)
   local ctx = P.context()
-  local prop, at, holder, base = P.resolve(x, path, ctx.memo, ctx)
+  local prop = P.resolve(x, path, ctx.memo, ctx)
   if prop.dim ~= 1 then error(sformat('unreal.set: %s is a static array; index an element', path), 2) end
   if prop.type == 'ArrayProperty' then
     local ok, out = pcall(set_array, x, path, value)
     if not ok then error(out, 2) end
     return out
   end
-  local ok, piece = pcall(pack_value, prop, value, path, 0, nil, 0)
-  if not ok then error(as_write(piece, 'unreal.set'), 2) end
-  local old = mem.read(at, #piece)
-  if prop.type == 'BoolProperty' then
-    local mask = prop.mask and prop.mask ~= 0 and prop.mask or 0xFF
-    piece = schar((sbyte(old) & ~mask) | sbyte(piece))
-  end
-  mem.write{at, piece, expect = old}
-  return P.value_at(prop, at, holder, base, ctx)
+  local ok, v = pcall(looked, prop, value, path, 'unreal.set')
+  if not ok then error(v, 2) end
+  local done, now, at, holder, base = pcall(P.atomic, function()
+    local now, at, holder, base = P.resolve(x, path, ctx.memo, ctx)
+    local packed, piece = pcall(pack_value, now, v, path, 0, nil, 0)
+    if not packed then error(as_write(piece, 'unreal.set'), 0) end
+    local old = mem.read(at, #piece)
+    if now.type == 'BoolProperty' then
+      local mask = now.mask and now.mask ~= 0 and now.mask or 0xFF
+      piece = schar((sbyte(old) & ~mask) | sbyte(piece))
+    end
+    mem.write{at, piece, expect = old}
+    return now, at, holder, base
+  end)
+  if not done then error(now, 2) end
+  return P.value_at(now, at, holder, base, ctx)
 end
 
 -- unreal.add(x, path, value): appends one element; the array's new count.
 function U.add(x, path, value)
   P.enter()
   local ok, count = pcall(function()
-    local prop, at, size = array_at(x, path, 'unreal.add')
-    local piece = element(prop.inner, value, path, 'unreal.add')
-    local header, data, num, max, raw = array_now(at, size, path, 'unreal.add')
-    return array_write(at, size, header, data, num, max, raw .. piece, path, 'unreal.add')
+    local prop = array_at(x, path, 'unreal.add')
+    local v = looked(prop.inner, value, path, 'unreal.add')
+    return P.atomic(function()
+      local now, at, size = array_at(x, path, 'unreal.add')
+      local piece = element(now.inner, v, path, 'unreal.add')
+      local header, data, num, max, raw = array_now(at, size, path, 'unreal.add')
+      return array_write(at, size, header, data, num, max, raw .. piece, path, 'unreal.add')
+    end)
   end)
   if not ok then error(count, 2) end
   return count
@@ -583,8 +646,9 @@ local function filtered(raw, size, keep)
 end
 
 -- unreal.remove(x, path, value): every element equal to value (an object:
--- the same object); with no value, path ends in the index to remove
--- ('Items[3]'). Returns removed, the array's new count.
+-- the same object; a struct: its reflected members); with no value, path
+-- ends in the index to remove ('Items[3]'). Returns removed, the array's
+-- new count.
 function U.remove(x, path, value)
   P.enter()
   local ok, removed, count = pcall(function()
@@ -596,15 +660,20 @@ function U.remove(x, path, value)
       end
       path, index = base, tonumber(i)
     end
-    local prop, at, size = array_at(x, path, 'unreal.remove')
-    local piece = value ~= nil and element(prop.inner, value, path, 'unreal.remove')
-    local header, data, num, max, raw = array_now(at, size, path, 'unreal.remove')
-    if index and index >= num then error(sformat('unreal.remove: %s has %d elements', path, num), 0) end
-    local kept, dropped = filtered(raw, size, function(p, i)
-      if index then return i ~= index end
-      return p ~= piece
+    local prop = array_at(x, path, 'unreal.remove')
+    local v = value ~= nil and looked(prop.inner, value, path, 'unreal.remove')
+    return P.atomic(function()
+      local now, at, size = array_at(x, path, 'unreal.remove')
+      local inner = now.inner
+      local piece = value ~= nil and element(inner, v, path, 'unreal.remove')
+      local header, data, num, max, raw = array_now(at, size, path, 'unreal.remove')
+      if index and index >= num then error(sformat('unreal.remove: %s has %d elements', path, num), 0) end
+      local kept, dropped = filtered(raw, size, function(p, i)
+        if index then return i ~= index end
+        return overlay(inner, piece, p, 0) ~= p
+      end)
+      return dropped, array_write(at, size, header, data, num, max, kept, path, 'unreal.remove')
     end)
-    return dropped, array_write(at, size, header, data, num, max, kept, path, 'unreal.remove')
   end)
   if not ok then error(removed, 2) end
   return removed, count
@@ -614,15 +683,18 @@ end
 function U.unique(x, path)
   P.enter()
   local ok, removed, count = pcall(function()
-    local _, at, size = array_at(x, path, 'unreal.unique')
-    local header, data, num, max, raw = array_now(at, size, path, 'unreal.unique')
-    local seen = {}
-    local kept, dropped = filtered(raw, size, function(p)
-      if seen[p] then return false end
-      seen[p] = true
-      return true
+    array_at(x, path, 'unreal.unique')
+    return P.atomic(function()
+      local _, at, size = array_at(x, path, 'unreal.unique')
+      local header, data, num, max, raw = array_now(at, size, path, 'unreal.unique')
+      local seen = {}
+      local kept, dropped = filtered(raw, size, function(p)
+        if seen[p] then return false end
+        seen[p] = true
+        return true
+      end)
+      return dropped, array_write(at, size, header, data, num, max, kept, path, 'unreal.unique')
     end)
-    return dropped, array_write(at, size, header, data, num, max, kept, path, 'unreal.unique')
   end)
   if not ok then error(removed, 2) end
   return removed, count

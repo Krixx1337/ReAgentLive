@@ -28,7 +28,8 @@ line each.
 - **Mods keep running:** the agent runs tick mods itself, so a mod goes on
   after the AI session, MCP server or terminal that started it ends, until
   any client stops it (`mod_stop`, a read-only server too). Up to 4 at
-  once; a loading screen pauses them instead of striking them out
+  once; a loading screen or a stalled frame pauses them (their 10 s
+  start and stop caps too) instead of striking them out
   ([tick mods](.claude/skills/reagentlive/references/tick-mods.md)).
 - **Watch everything live:** `python -m reagentlive console` shows every
   running agent (exe, uptime, tick armed, the mods' share of the tick, Lua
@@ -44,15 +45,18 @@ line each.
   and the mod waits and retries instead of striking out, so it can start
   in a menu ([tick mods](.claude/skills/reagentlive/references/tick-mods.md)).
 - **Every MCP tool from the command line:** `python -m reagentlive tool
-  <name> key=value` (`tool --list` shows them).
+  <name> key=value` (`tool --list` shows them); read-only like `run`
+  unless `--write`.
 - **Edit arrays:** `unreal.set` takes a whole array as a Lua list, and
   `unreal.add`, `unreal.remove` and `unreal.unique` change one in place,
-  within its capacity ([writes](.claude/skills/reagentlive/references/engine-calls-and-writes.md#writes)).
+  within its capacity, for elements that own no memory (structs the engine
+  marks plain) ([writes](.claude/skills/reagentlive/references/engine-calls-and-writes.md#writes)).
 
 ### Improved
 
-- **`mod_list` shows every mod** in the agent, whoever started it: state,
-  why it waits, strikes, restarts, ticks, cost and uptime.
+- **`mod_list` shows every mod** in the agent, whoever started it: id,
+  state (`held` when the tick has no room for it, `waiting` during a
+  restart), why it waits, strikes, restarts, ticks, cost and uptime.
 - **`status` lists every session** on the agent, from any client, with its
   owner, cost and note.
 - **Cheaper mods:** proxy field reads cost 2 to 5 times less, and

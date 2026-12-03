@@ -15,16 +15,18 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   0.15 s at 50,000 objects); later ones are cheap. `mod_stop{name}` (or
   `'*'`: every mod) kills the running call, runs `on_stop()` with a full
   deadline and closes the session; it answers once `on_stop()` ended
-  (`on_stop_error` when it failed). `mod_list`: state (`starting`,
-  `running`, `waiting`, `paused`, `stopping`, `off`, `stopped`), `waiting`
-  (why), strikes, restarts, ticks run and skipped, uptime, `started_by`,
+  (`on_stop_error` when it failed). `mod_list`: `id` (one per start),
+  state (`starting`, `running`, `held`, `waiting`, `paused`, `stopping`,
+  `off`, `stopped`), `waiting` (why; `restarting: <error>` during a
+  restart), strikes, restarts, ticks run and skipped, uptime, `started_by`,
   per-tick cost (`cost_avg_us`, `cost_max_us`), note, `last_error`. At
   most 4 run at once.
 - **Budget:** `on_tick()` runs only when the tick's share
   (`rl.budget_us()`) is at least 500 us and at least what the last
   `on_tick()` took, else the tick is skipped: a costly mod gives way while
   the agent's own calls wait. The mods together keep about half the tick
-  at most: once their last costs pass that, the newer mods skip the tick.
+  at most: once their last costs pass that, the newer mods skip the tick
+  (shown `held`).
   Each tick `on_tick()` may run 2 ms at most (its call's deadline, fresh
   each tick); past that the VM kills it (a strike). A yield is no strike:
   `on_tick()` goes on next tick with a fresh 2 ms, and the next
@@ -55,7 +57,8 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   second turns the mod off at once, no strikes. A map change gives
   `stale_ref` on the old refs, and the free restart runs `on_start()` to
   find them again. Its text, `on_start()` and `on_stop()` each get 10 s at
-  most (then killed, a strike).
+  most (then killed, a strike), counted only while they could run: a
+  loading screen or a stalled frame pauses that clock.
 - **No game tick is a pause:** once the agent has seen a game-thread tick,
   a mod runs only on those. A disarmed tick or a loading screen shows the
   mod `paused` (no strike); it resumes with the ticks.

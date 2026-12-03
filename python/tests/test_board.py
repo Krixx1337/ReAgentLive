@@ -6,7 +6,10 @@ import ctypes
 import json
 from ctypes import wintypes
 
-from reagentlive.board import EVENTS, STUCK, BoardView, EventTail, Target, Watch, agents, parse_board_name
+from fake_agent import FakeBoard
+
+from reagentlive.board import (EVENTS, MAGIC, ROW_BYTES, ROWS_AT, STUCK, BoardError, BoardView, Busy, EventTail, Target,
+                               Watch, agents, parse_board_name)
 from reagentlive.cli import console
 
 
@@ -39,7 +42,7 @@ def test_rows_header_and_events(fake):
         assert (fly.state, fly.strikes, fly.restarts, fly.skipped, fly.started_ms, fly.reason) == (
             'waiting', 1, 2, 3, 77, 'not ready: no world')
         header = board.header()
-        assert header.layout == 2 and header.connections == 1 and header.sessions == 2
+        assert header.layout == 3 and header.connections == 1 and header.sessions == 2
         assert (header.lua_bytes, header.lua_cap_bytes, header.tick_budget_us, header.mods, header.mod_cost_us) == (
             5 << 20, 256 << 20, 8000, 1, 120)
         assert header.live_ms > 0 and header.next == 1   # the first event's seq is 1
@@ -108,8 +111,10 @@ def test_the_board_is_mapped_read_only(fake):
 
 
 def test_agents_are_found_by_their_boards(fake):
-    assert parse_board_name('my-host-1234-board') == ('my-host', 1234)
-    assert parse_board_name('x-board') is None and parse_board_name('a-1234') is None
+    assert parse_board_name('my-host-1234-board3') == ('my-host', 1234)
+    assert parse_board_name('my-host-1234-board') == ('my-host', 1234)   # layout 2's name: still an agent
+    assert parse_board_name('x-board3') is None and parse_board_name('a-1234') is None
+    assert parse_board_name('a-1234-boardx') is None
     assert (fake.prefix, fake.pid) in agents()
     assert agents(fake.prefix) == [(fake.prefix, fake.pid)]
     assert agents(fake.prefix, pid=fake.pid + 1) == []
@@ -290,3 +295,78 @@ def test_the_cli_parses_every_console_option():
     assert (args.prefix, args.pid, args.json, args.verbose) == ('p', 7, True, True)
     args = parser().parse_args(['console'])
     assert (args.prefix, args.pid, args.json, args.verbose) == (None, None, False, False)
+
+
+# The seqlock's retry paths: a row a writer holds, a header not written, a header that never settles.
+
+def test_a_row_held_odd_reads_busy_not_free_and_whole_once_written(fake):
+    board = BoardView(fake.prefix, fake.pid)
+    try:
+        fake.board.row(2, 'scan', owner=4)
+        at = ROWS_AT + 2 * ROW_BYTES
+        lock = fake.board._lock(at)
+        fake.board._put('<I', at, lock | 1)   # a writer mid-write, held through every retry
+        assert board.row(2, tries=8) == Busy(2)
+        assert board.row(3) is None           # a free row stays None
+        assert [row.name for row in board.rows()] == [] and board.busy == 1
+        fake.board._put('<I', at, (lock | 1) + 1)
+        assert board.row(2).name == 'scan'
+        assert [row.name for row in board.rows()] == ['scan'] and board.busy == 0
+        # A lock that changes between the two reads (a write in between) is retried, then read whole.
+        reads = iter([lock + 2, lock + 4])
+        real = board._u32
+
+        def racing(offset):
+            return next(reads, None) or real(offset) if offset == at else real(offset)
+        board._u32 = racing
+        assert board.row(2).name == 'scan'
+    finally:
+        board.close()
+
+
+def test_a_header_with_magic_0_is_none_and_one_that_never_settles_gives_up(fake):
+    board = BoardView(fake.prefix, fake.pid)
+    try:
+        assert board.header() is not None
+        fake.board._put('<I', 0, 0)            # a new generation rewriting it
+        assert board.header() is None
+        fake.board._put('<I', 0, MAGIC)
+        real, flips = board._u32, iter(range(1, 1000))
+
+        def moving(offset):
+            return next(flips) if offset == 16 else real(offset)   # the generation changes on every read
+        board._u32 = moving
+        assert board.header(tries=8) is None
+        board._u32 = real
+        assert board.header().generation == 1
+    finally:
+        board.close()
+
+
+def test_a_board_of_another_layout_says_which_side_to_update(fake):
+    newer = FakeBoard(fake.prefix + '-x', fake.pid, layout=4)
+    try:
+        newer.live(fake.pid, 1, 1)
+        try:
+            BoardView(fake.prefix + '-x', fake.pid)
+            raise AssertionError('no error')
+        except BoardError as error:
+            assert 'layout 4' in str(error) and 'reads layout 3' in str(error) and 'update the client' in str(error)
+    finally:
+        newer.close()
+
+
+def test_watch_names_the_layout_a_newer_agent_writes_after_a_takeover(fake):
+    watch = Watch(fake.prefix, pid=fake.pid)
+    newer = FakeBoard(fake.prefix, fake.pid, layout=4)
+    try:
+        watch.poll()
+        # The old agent quiets its board; the newer one writes layout 4 under the same status generation.
+        fake.board._put('<I', 0, 0)
+        newer.live(fake.pid, 1, 2)
+        messages = [m for m in watch.poll() if m['type'] == 'agent']
+        assert [m['event'] for m in messages] == ['waiting']
+        assert 'layout 4' in messages[0]['why'] and 'update the client' in messages[0]['why']
+    finally:
+        newer.close()
+        watch.close()

@@ -1,12 +1,12 @@
 """The board reader: every running agent's sessions and recent events, read-only, for any frontend.
 
-The agent publishes `Local\\<prefix>-<pid>-board` beside its status section (the layout:
-docs/protocol.md, "The board"). This module maps it with read access only: no pipe, no connection, no
-call, no tick share, so reading never disturbs the agent or its clients, and never writes. It returns
+The agent publishes `Local\\<prefix>-<pid>-board<layout>` beside its status section (the layout:
+docs/protocol.md, "The board"); this reader reads layout 3 and names any other it finds. It maps the
+board with read access only: no pipe, no connection, no call, no tick share, so reading never disturbs the agent or its clients, and never writes. It returns
 plain dataclasses and dicts; frontends (`reagentlive console`, `status`, `mod_list`, a GUI later) only
 render them.
 
-- `BoardView(prefix, pid)`: one board: `header()`, `rows()`, `event(seq)`.
+- `BoardView(prefix, pid)`: one board: `header()`, `rows()`, `row(slot)`, `event(seq)`.
 - `EventTail`: follows a board's event ring, counting what it lost.
 - `agents(prefix=None)`: every (prefix, pid) with a board now (all prefixes when none is given).
 - `Watch(prefix=None, pid=None)`: follows every agent: `poll()` gives JSON-ready messages (agent found,
@@ -26,7 +26,7 @@ from .client import status as status_module
 from .client.status import FILE_MAP_READ, StatusError, StatusView
 
 MAGIC = 0x64624C52          # "RLbd"
-LAYOUT = 2
+LAYOUT = 3
 ROWS, EVENTS = 16, 256
 HEADER_BYTES, ROW_BYTES, EVENT_BYTES = 96, 328, 256
 ROWS_AT = HEADER_BYTES
@@ -38,14 +38,55 @@ _ROW = struct.Struct('<IIQQQQIIIHH64s96sQQ96s')  # lock, state, owner, calls, ti
 _EVENT = struct.Struct('<IIQQQ64s160s')          # lock, kind, seq, tick, ms, session, text
 # 5 and up: a tick mod's session (its name starts with `mod:`) shows its mod's state.
 STATES = {1: 'queued', 2: 'running', 3: 'idle', 4: 'closing',
-          5: 'starting', 6: 'running', 7: 'waiting', 8: 'paused', 9: 'stopping', 10: 'off'}
+          5: 'starting', 6: 'running', 7: 'waiting', 8: 'paused', 9: 'stopping', 10: 'off', 11: 'held'}
 KINDS = {1: 'agent', 2: 'call_failed', 3: 'session_open', 4: 'session_close', 5: 'note', 6: 'mod'}
 STUCK = 1.0   # seconds a claimed event may stay unwritten before it counts as lost
-BOARD_SUFFIX = '-board'
+BOARD_SUFFIX = '-board'   # then the layout's number (layout 2's name had none)
 
 
-def board_name(prefix: str, pid: int) -> str:
-    return f'{status_module.section_name(prefix, pid)}{BOARD_SUFFIX}'
+def board_name(prefix: str, pid: int, layout: int = LAYOUT) -> str:
+    return f'{status_module.section_name(prefix, pid)}{BOARD_SUFFIX}{layout if layout != 2 else ""}'
+
+
+def other_layouts(prefix: str, pid: int) -> list[int]:
+    """The layouts of the other boards the agent's process has under prefix (2: the unnumbered name), newest
+    first; [] when there are none or the named objects cannot be listed."""
+    try:
+        names = _named_sections()
+    except OSError:
+        return []
+    found = {parsed[2] for parsed in map(_parse, names) if parsed and parsed[:2] == (prefix, pid)}
+    found.discard(LAYOUT)
+    return sorted(found, reverse=True)
+
+
+def live_layout(prefix: str, pid: int, generation: int) -> int | None:
+    """The other layout whose board the agent of this status generation writes, or None. Every layout keeps
+    the header's first words (magic, layout, size, pid, generation), so any reader can tell."""
+    for layout in other_layouts(prefix, pid):
+        mapping = status_module._k32.OpenFileMappingW(FILE_MAP_READ, False, board_name(prefix, pid, layout))
+        if not mapping:
+            continue
+        try:
+            view = status_module._k32.MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 20)
+            if not view:
+                continue
+            try:
+                magic, _, _, _, written = struct.unpack('<5I', ctypes.string_at(view, 20))
+            finally:
+                status_module._k32.UnmapViewOfFile(view)
+        finally:
+            status_module._k32.CloseHandle(mapping)
+        if magic == MAGIC and written == generation:
+            return layout
+    return None
+
+
+def layout_message(name: str, layouts: list[int]) -> str:
+    """Why there is no board of this reader's layout, when the process has another's."""
+    newest = layouts[0]
+    side = 'the client' if newest > LAYOUT else 'the agent (re-inject one of this release)'
+    return (f'no {name}: the agent writes board layout {newest}, this reader reads layout {LAYOUT}: update {side}')
 
 
 def _text(raw: bytes) -> str:
@@ -123,6 +164,12 @@ class BoardError(StatusError):
     """No board to read, or one of another layout."""
 
 
+@dataclass(frozen=True)
+class Busy:
+    """A row a writer held through every retry: it is in use, not free; read it again on the next poll."""
+    slot: int
+
+
 class BoardView:
     """One board, mapped read-only. Holding it keeps the section alive after its process exits."""
 
@@ -131,9 +178,11 @@ class BoardView:
             raise BoardError('the board needs Windows')
         self.prefix, self.pid, self.name = prefix, pid, board_name(prefix, pid)
         self._view = None
+        self.busy = 0   # rows the last rows() found held by a writer through every retry
         self._mapping = status_module._k32.OpenFileMappingW(FILE_MAP_READ, False, self.name)
         if not self._mapping:
-            raise BoardError(f'no board {self.name}')
+            layouts = other_layouts(prefix, pid)
+            raise BoardError(layout_message(self.name, layouts) if layouts else f'no board {self.name}')
         self._view = status_module._k32.MapViewOfFile(self._mapping, FILE_MAP_READ, 0, 0, SECTION_BYTES)
         if not self._view:
             error = ctypes.get_last_error()
@@ -183,8 +232,8 @@ class BoardView:
         """The next event's seq."""
         return self._u64(40)
 
-    def row(self, slot: int, tries: int = 64) -> Row | None:
-        """One row read whole (its seqlock), or None when free."""
+    def row(self, slot: int, tries: int = 64) -> Row | Busy | None:
+        """One row read whole (its seqlock), None when free, or Busy when a writer held it through every try."""
         at = ROWS_AT + slot * ROW_BYTES
         for _ in range(tries):
             before = self._u32(at)
@@ -199,11 +248,14 @@ class BoardView:
                 return None
             return Row(slot, _text(name), STATES.get(state, str(state)), owner, calls, ticks, last_tick, last_us,
                        avg_us, max_us, _text(note), strikes, restarts, skipped, started_ms, _text(reason))
-        return None
+        return Busy(slot)
 
     def rows(self) -> list[Row]:
-        """Every named session shown, `mod:` sessions first, then by name."""
-        found = [row for row in (self.row(slot) for slot in range(ROWS)) if row is not None]
+        """Every named session shown, `mod:` sessions first, then by name. A row busy through every retry is
+        left out and counted in `busy`."""
+        read = [self.row(slot) for slot in range(ROWS)]
+        self.busy = sum(isinstance(row, Busy) for row in read)
+        found = [row for row in read if isinstance(row, Row)]
         return sorted(found, key=lambda row: (not row.name.startswith('mod:'), row.name))
 
     def event(self, seq: int) -> tuple[int, Event | None]:
@@ -352,14 +404,22 @@ def process_name(pid: int) -> str | None:
         _k32.CloseHandle(handle)
 
 
-def parse_board_name(name: str) -> tuple[str, int] | None:
-    """(prefix, pid) from '<prefix>-<pid>-board', else None."""
-    if not name.endswith(BOARD_SUFFIX):
+def _parse(name: str) -> tuple[str, int, int] | None:
+    """(prefix, pid, layout) from '<prefix>-<pid>-board<layout>' (no number: layout 2), else None."""
+    head, found, layout = name.rpartition(BOARD_SUFFIX)
+    if not found or (layout and not layout.isdigit()):
         return None
-    head, _, pid = name[:-len(BOARD_SUFFIX)].rpartition('-')
+    head, _, pid = head.rpartition('-')
     if not head or not pid.isdigit():
         return None
-    return head, int(pid)
+    return head, int(pid), int(layout) if layout else 2
+
+
+def parse_board_name(name: str) -> tuple[str, int] | None:
+    """(prefix, pid) from a board's name of any layout, else None (a board of another layout is still an
+    agent: opening it says which layout it writes)."""
+    parsed = _parse(name)
+    return parsed[:2] if parsed else None
 
 
 def agents(prefix: str | None = None, pid: int | None = None) -> list[tuple[str, int]]:
@@ -389,8 +449,9 @@ class Target:
         self.status = StatusView(prefix, pid)
         self.board = self.status.board()
         if self.board is None:
+            why = self.status.board_error or f'no board {board_name(prefix, pid)} beside its status section'
             self.status.close()
-            raise BoardError(f'no board {board_name(prefix, pid)} beside its status section')
+            raise BoardError(why)
 
     def alive(self) -> bool:
         return self.status.process_alive()
@@ -496,8 +557,11 @@ class Watch:
         if header is None or board is None:
             if followed.state != 'waiting':
                 followed.state = 'waiting'
+                # A board left quiet by a takeover: the newer agent may write another layout's.
+                other = live_layout(prefix, pid, header.generation) if header is not None else None
                 out.append({'type': 'agent', 'event': 'waiting', 'prefix': prefix, 'pid': pid,
-                            'why': 'no agent written (starting, or a takeover is writing)'})
+                            'why': layout_message(target.board.name, [other]) if other is not None
+                            else 'no agent written (starting, or a takeover is writing)'})
         else:
             if followed.generation is not None and header.generation != followed.generation:
                 out.append({'type': 'agent', 'event': 'generation', 'prefix': prefix, 'pid': pid,
@@ -543,5 +607,7 @@ class Watch:
                              tick_budget_us=board.tick_budget_us, mods=board.mods, mod_cost_us=board.mod_cost_us)
             entry['rows'] = [{**row.to_dict(), 'uptime_ms': now_ms - row.started_ms if row.started_ms else None}
                              for row in rows]
+            if target.board.busy:
+                entry['rows_busy'] = target.board.busy
             agents_now.append(entry)
         return {'type': 'snapshot', 'agents': agents_now}

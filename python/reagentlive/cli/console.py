@@ -4,7 +4,7 @@ read-only.
 It renders what `reagentlive.board.Watch` reads (each agent's status section and board): per agent its exe
 and pid, state, uptime, whether its tick is armed and its rate, the tick mods' share of the tick budget and
 its Lua memory; its named sessions, tick mods first (state, strikes and restarts, per-tick cost, uptime, the
-reason a mod waits, pauses or went off, the note); and the latest events, a session's repeated notes on one
+reason a mod waits, pauses, is held or went off, the note); and the latest events, a session's repeated notes on one
 line. --verbose adds the agent's generation, build, endpoint, engine tick age, connections and sessions, and
 each row's owner, calls, ticks and skipped ticks. It polls 4 times a second, waits for an agent when there is none, follows an agent across a
 takeover and drops it when its process exits. It never connects, calls or writes: it takes no connection

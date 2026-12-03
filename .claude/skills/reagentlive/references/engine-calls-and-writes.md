@@ -54,7 +54,9 @@ one by index, `unreal.unique(x, path)` drops repeats (each gives
 `removed, count`). Only within the array's capacity: growing one needs
 the engine's allocator, which the library never calls, so the error says
 how much room there is; a game function that adds an element can grow
-it. Arrays of strings or other memory-owning elements are refused.
+it. Arrays of strings or other memory-owning elements, and of structs
+the engine does not mark no-destructor and zero-constructed, are refused;
+a rewritten struct element keeps its unreflected bytes.
 
 ## Write traps
 

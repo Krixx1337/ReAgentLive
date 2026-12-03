@@ -482,7 +482,14 @@ def test_cli_tool_reaches_every_mcp_tool_through_one_path(fake, capsys):
     assert cli(fake, 'tool', 'lua_read', 'chunk=return ...', 'args=[1,"0x20"]') == 0
     assert json.loads(capsys.readouterr().out) == [1, 32]
     assert not fake.requests[-1].body.get('mutating')
-    assert cli(fake, 'tool', 'lua_write', 'chunk=return ...') == 0
+    # Read-only unless --write, as run: a writing tool is refused, nothing sent.
+    sent = len(fake.requests)
+    assert cli(fake, 'tool', 'lua_write', 'chunk=return ...') == 1
+    assert '--write' in error_of(capsys.readouterr().out)['message']
+    assert cli(fake, 'tool', 'mod_start', 'name=fly', 'chunk=function on_tick() end') == 1
+    assert '--write' in error_of(capsys.readouterr().out)['message']
+    assert len(fake.requests) == sent
+    assert cli(fake, 'tool', 'lua_write', 'chunk=return ...', '--write') == 0
     capsys.readouterr()
     assert fake.requests[-1].body.get('mutating') is True
 

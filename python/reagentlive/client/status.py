@@ -130,6 +130,7 @@ class StatusView:
             self.close()
             raise StatusError(f'cannot map {self.name}: error {error}')
         self._board = None
+        self.board_error: str | None = None   # why board() is None: no board, or one of another layout
         self.board()   # held from now on: with released agent handles, clients keep both names alive
 
     def board(self):
@@ -139,7 +140,9 @@ class StatusView:
             from ..board import BoardError, BoardView
             try:
                 self._board = BoardView(self.prefix, self.pid)
-            except BoardError:
+                self.board_error = None
+            except BoardError as error:
+                self.board_error = str(error)
                 return None
         return self._board
 

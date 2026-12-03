@@ -16,23 +16,27 @@ from ..client.connection import CallFailed
 
 NAME = re.compile(r'[A-Za-z0-9_.-]{1,32}')
 START_WAIT_S = 20.0   # the most `start` waits for the mod to leave `starting`
-STOP_WAIT_S = 10.0    # the most `stop` waits for on_stop to end
+STOP_WAIT_S = 12.0    # the most `stop` waits for on_stop to end: past on_stop's own 10 s cap
+# A row followed by its id: under one name rl.mods lists the oldest first, and a replaced mod stays listed
+# (stopping) until its on_stop ends, so the name alone may give the older one.
+_FOLLOW = ('local function now(row) for _, r in ipairs(rl.mods(row.name)) do '
+           'if r.id == row.id then return r end end return row end ')
 # args: name, files, chunk, opts, wait_us
-START_CHUNK = ('local name, files, chunk, opts, wait_us = ... '
+START_CHUNK = ('local name, files, chunk, opts, wait_us = ... ' + _FOLLOW +
                'local row = rl.mod_start(name, files, chunk, opts) '
                'local stop_at = rl.time_us() + wait_us '
                "while row.state == 'starting' and rl.time_us() < stop_at do "
-               'rl.yield() row = rl.mods(name)[1] or row end '
+               'rl.yield() row = now(row) end '
                'return row')
 # args: name or '*', wait_us. The rows once their on_stop ended (or the wait did).
-STOP_CHUNK = ('local name, wait_us = ... '
+STOP_CHUNK = ('local name, wait_us = ... ' + _FOLLOW +
               'local rows = rl.mod_stop(name) '
               "if name ~= '*' then rows = {rows} end "
               'local stop_at = rl.time_us() + wait_us '
               'local function stopping() for _, row in ipairs(rows) do '
               "if row.state == 'stopping' then return true end end return false end "
               'while stopping() and rl.time_us() < stop_at do rl.yield() '
-              'for index, row in ipairs(rows) do rows[index] = rl.mods(row.name)[1] or row end end '
+              'for index, row in ipairs(rows) do rows[index] = now(row) end end '
               "if name ~= '*' then return rows[1] end return rows")
 LIST_CHUNK = 'return rl.mods(...)'
 

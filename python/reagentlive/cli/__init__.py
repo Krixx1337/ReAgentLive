@@ -143,6 +143,8 @@ def parser() -> argparse.ArgumentParser:
     tool.add_argument('pairs', nargs='*', metavar='key=value', help="the tool's args")
     tool.add_argument('--json', dest='arguments', default=None, help='the args as one JSON object')
     tool.add_argument('--list', action='store_true', help='every tool: name, description and input schema')
+    tool.add_argument('--write', action='store_true',
+                      help='allow the writing tools (lua_write, mod_start, writing verbs); without it, read-only as run')
     engine_commands(70)
     ida = commands.add_parser('ida-workspace', parents=[common],
                               help="the IDA database to open for this build (shared, or --fresh)")
@@ -219,20 +221,24 @@ def tool_args(pairs: list[str], arguments: str | None, schema: dict) -> dict:
 
 
 async def call_tool(args, tools):
-    """`tool`: one MCP tool through the server's dispatch, or the list of them; an int is an exit code."""
+    """`tool`: one MCP tool through the server's dispatch, or the list of them; an int is an exit code.
+    Read-only, as `run`, unless --write: a writing tool is refused without it."""
     from ..mcp.server import Dispatch
-    dispatch = Dispatch(tools, project=args.loaded_project)
+    every = Dispatch(tools, project=args.loaded_project)
+    dispatch = every if args.write else Dispatch(tools, read_only=True, project=args.loaded_project)
     if args.list:
         print(json.dumps({'tools': [{'name': tool.name, 'description': tool.description,
                                      'input_schema': tool.input_schema,
                                      'read_only': bool(tool.annotations and tool.annotations.read_only_hint)}
-                                    for tool in dispatch.listed]},
+                                    for tool in every.listed]},
                          ensure_ascii=False, separators=(',', ':')))
         return 0
     if not args.name:
         usage('tool needs a tool name (tool --list names them)')
         return 2
     schema = dispatch.schemas.get(args.name)
+    if schema is None and args.name in every.schemas:
+        return Dispatch.refused(f'tool {args.name} writes the target: add --write (as run does)')
     if schema is None:
         usage(f'no tool {args.name!r}; tool --list names them')
         return 2

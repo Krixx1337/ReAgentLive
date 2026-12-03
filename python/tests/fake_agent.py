@@ -66,15 +66,17 @@ BOARD_EVENTS_AT = BOARD_HEADER + 16 * BOARD_ROW
 BOARD_BYTES = BOARD_EVENTS_AT + 256 * BOARD_EVENT
 # mod_*: a tick mod's session showing its mod's state.
 BOARD_STATES = {'queued': 1, 'running': 2, 'idle': 3, 'closing': 4, 'mod_starting': 5, 'mod_running': 6,
-                'mod_waiting': 7, 'mod_paused': 8, 'mod_stopping': 9, 'mod_off': 10}
+                'mod_waiting': 7, 'mod_paused': 8, 'mod_stopping': 9, 'mod_off': 10, 'mod_held': 11}
 BOARD_KINDS = {'agent': 1, 'call_failed': 2, 'session_open': 3, 'session_close': 4, 'note': 5, 'mod': 6}
 
 
 class FakeBoard:
-    """`Local\\<prefix>-<pid>-board`, written with the agent's seqlocks (docs/protocol.md, "The board")."""
+    """`Local\\<prefix>-<pid>-board<layout>`, written with the agent's seqlocks (docs/protocol.md, "The board").
+    A layout other than 3 stands for another build's board (only its header's first words are meant)."""
 
-    def __init__(self, prefix, pid):
-        self.name = f'Local\\{prefix}-{pid}-board'
+    def __init__(self, prefix, pid, layout=3):
+        self.name = f'Local\\{prefix}-{pid}-board{layout}'
+        self.layout = layout
         self.section = mmap.mmap(-1, BOARD_BYTES, tagname=self.name)
         self.next = 1
 
@@ -88,7 +90,7 @@ class FakeBoard:
         self._put('<I', 0, 0)
         for slot in range(16):
             self.free(slot)
-        self._put('<9I', 4, 2, BOARD_BYTES, pid, generation, agent_id, 0, 0, 16, 256)
+        self._put('<9I', 4, self.layout, BOARD_BYTES, pid, generation, agent_id, 0, 0, 16, 256)
         self._put('<QQQQIII', 40, self.next, int(_tick_count()), 0, lua_cap_bytes, tick_budget_us, 0, 0)
         self._put('<I', 0, BOARD_MAGIC)
 

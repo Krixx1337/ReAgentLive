@@ -218,6 +218,8 @@ class Tools:
             header = board.header() if board is not None else None
         except StatusError as error:
             return {'board': str(error)}
+        if board is None:
+            return {'board': view.board_error or 'none'}   # another layout's says which to update
         if header is None:
             return {'board': 'none written yet'}
         sessions = []

@@ -19,7 +19,7 @@ reader for field offsets and header consistency checks.
 ## The board
 
 Beside its status section the agent publishes a second section,
-`Local\\<prefix>-<pid>-board`: every named session and a ring of recent
+`Local\\<prefix>-<pid>-board3` (the layout's number last): every named session and a ring of recent
 events, for any observer (a console, a GUI, a monitor). Map it with
 `FILE_MAP_READ` only. Reading it needs no pipe, takes no connection slot,
 runs no call and costs the target nothing. Only the live agent writes it.
@@ -35,7 +35,7 @@ escape or strip control characters before showing them. The section is
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u32 | magic `0x64624C52` ("RLbd"); 0 while a new generation rewrites the header |
-| 4 | u32 | layout: 2 |
+| 4 | u32 | layout: 3 |
 | 8 | u32 | size of the whole section in bytes |
 | 12 | u32 | pid |
 | 16 | u32 | generation (the status section's, of the agent writing the rows) |
@@ -60,7 +60,7 @@ and shows its mod's state:
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u32 | lock (the row's seqlock word) |
-| 4 | u32 | state: 0 free, 1 queued, 2 running, 3 idle, 4 closing; a tick mod: 5 starting, 6 running, 7 waiting, 8 paused, 9 stopping, 10 off |
+| 4 | u32 | state: 0 free, 1 queued, 2 running, 3 idle, 4 closing; a tick mod: 5 starting, 6 running, 7 waiting (a restart too), 8 paused, 9 stopping, 10 off, 11 held (running, held back this tick: the mods' half of the tick is full) |
 | 8 | u64 | owner: the owning connection's id |
 | 16 | u64 | calls started in the session |
 | 24 | u64 | ticks a call of it ran on (a tick mod: ticks `on_tick` ran) |
@@ -74,7 +74,7 @@ and shows its mod's state:
 | 120 | 96 bytes | note (what the session last set with `rl.note`) |
 | 216 | u64 | a tick mod's ticks skipped (too little of the tick left) |
 | 224 | u64 | a tick mod's start, as `GetTickCount64`; 0 for other sessions |
-| 232 | 96 bytes | a tick mod's reason: why it waits or pauses, or its last error when off |
+| 232 | 96 bytes | a tick mod's reason: why it waits, pauses or is held, or its last error when off |
 
 **Event** at seq `s` (offset 5,344 + 256 (s mod 256), 256 bytes):
 
@@ -90,12 +90,14 @@ and shows its mod's state:
 
 **Reading a header:** read magic and generation; not the magic: no agent
 yet, retry later. Copy the fields, read magic and generation again: both
-unchanged, the copy is whole, else retry. A layout other than 2 or a size
+unchanged, the copy is whole, else retry. A layout other than 3 or a size
 below 70,880: refuse to read it.
 
 **Reading a row or an event (seqlock):** read its lock word; odd means a
 write is under way. Copy the whole entry, then read the lock again. Equal
-and even: the copy is whole. A row: else retry. A row with state 0 is free.
+and even: the copy is whole. A row: else retry; still odd after a few
+dozen tries, it is busy, not free: read it on the next poll. A row with
+state 0 is free.
 
 **Following events:** keep the next seq you want, `n`. Read the header's
 `next`. If `next - n` is above 256, the ring lapped you: count
@@ -109,14 +111,23 @@ To see only new events, start with `n` = the header's `next`; never start
 below 1 (an unwritten slot reads as seq 0).
 
 **Lifetime:** the board lives as long as the agent or any reader holds it.
-A takeover in the same process keeps the board and its ring (the seq goes
-on), clears the rows and writes the new generation; follow it by watching
-the generation. A process that exits leaves the board readable only while
+A takeover in the same process by an agent of the same layout keeps the
+board and its ring (the seq goes on), clears the rows and writes the new
+generation; follow it by watching the generation. An agent asked to stop
+sets its header's magic to 0 first, so the board reads as no agent until
+the newer one writes it; when that one writes another layout, its board
+has another name. A process that exits leaves the board readable only while
 you hold it: check the process (a `SYNCHRONIZE` handle), not the board.
 To find every board, list the session's named objects for sections whose
-names end in `-board`; the name is `<prefix>-<pid>-board`.
+names end in `-board` and a number, the layout: `<prefix>-<pid>-board3`.
 
-**Versioning:** the layout number changes with any change to this layout.
+**Versioning:** the layout number changes with any change to this layout,
+and is in the section's name, so builds of two layouts in one process each
+have their own section (a section keeps the size it was made with). Every
+layout keeps the header's first five words (magic, layout, size, pid,
+generation): a reader that finds no board of its layout lists the other
+`-board<N>` sections of the process and names the layout whose generation
+is the status section's, saying which side to update.
 The board is independent of the status section's protocol major: a client
 that ignores the board is unaffected by it.
 

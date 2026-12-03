@@ -136,8 +136,8 @@ MOD_START_TEXT = ("Starts a tick mod the agent runs until a mod_stop, whoever st
 MOD_STOP_TEXT = ("Stops a tick mod, any client's (a read-only server too): its running call killed, then on_stop() "
                  "with a full deadline, closing its session; '*' stops every mod. An off mod is only forgotten. "
                  'Answers once on_stop ended: the row, with on_stop_error when it failed.')
-MOD_LIST_TEXT = ('Every tick mod in the agent, whoever started it: state (starting, running, waiting, paused, '
-                 'stopping, off, stopped), why it waits, strikes, restarts, ticks run and skipped, uptime, '
+MOD_LIST_TEXT = ('Every tick mod in the agent, whoever started it: id (one per start), state (starting, running, '
+                 'held, waiting, paused, stopping, off, stopped), why it waits (a restart too), strikes, restarts, ticks run and skipped, uptime, '
                  'started_by, per-tick cost (cost_avg_us, cost_max_us), note, last_error, on_stop_error.')
 
 STATUS_TEXT = ('The live agent: build, generation, tick counter and rate, the last tick\'s kind and age, the '

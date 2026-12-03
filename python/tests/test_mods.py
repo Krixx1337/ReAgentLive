@@ -107,7 +107,7 @@ def test_stop_and_list_do_not_write(fake):
     assert stopped == {'name': 'fly', 'state': 'stopped'} and every['name'] == '*'
     assert listed == named == [{'name': 'fly', 'state': 'running'}]
     stops, lists = only(fake, STOP_CHUNK), only(fake, LIST_CHUNK)
-    assert [request.args for request in stops] == [['fly', 10_000_000], ['*', 10_000_000]]
+    assert [request.args for request in stops] == [['fly', 12_000_000], ['*', 12_000_000]]
     assert [request.args for request in lists] == [[], ['fly']]
     assert not any(request.body.get('mutating') for request in stops + lists)
 
