@@ -72,9 +72,10 @@ line each.
   <name> key=value` (`tool --list` shows them); read-only like `run`
   unless `--write`.
 - **Edit arrays:** `unreal.set` takes a whole array as a Lua list, and
-  `unreal.add`, `unreal.remove` and `unreal.unique` change one in place,
-  within its capacity, for elements that own no memory (structs the engine
-  marks plain) ([writes](.claude/skills/reagentlive/references/engine-calls-and-writes.md#writes)).
+  `unreal.add`, `unreal.remove` and `unreal.unique` change one, for
+  elements that own no memory (structs the engine marks plain). `set` and
+  `add` grow an object's own array past its capacity through the game's
+  own copy, no game function needed ([writes](.claude/skills/reagentlive/references/engine-calls-and-writes.md#writes)).
 
 ### Improved
 

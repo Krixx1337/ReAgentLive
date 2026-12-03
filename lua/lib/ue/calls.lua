@@ -16,10 +16,12 @@
 --   first of each equal element, returns removed, count. Arrays of plain
 --   elements only (numbers, bools, enums, names, objects, classes and
 --   structs of those the engine marks no-destructor and zero-constructed;
---   a rewritten struct keeps its unreflected bytes), and only within the
---   array's capacity: growing one
---   needs the engine's allocator, which the library never calls (a game
---   function that adds can; the error says how much room there is);
+--   a rewritten struct keeps its unreflected bytes). Within the array's
+--   capacity the elements are written in place; past it (set, add) the
+--   engine copies the whole new content in (op ue.array_set), on its own
+--   allocator, sized to exactly the count: many single adds past capacity
+--   copy as many times, so set a long list once. Only an object's own array
+--   field grows, not one inside a struct or another container;
 -- unreal.name_index(text): a name's {index, number} in the pool, or nil.
 -- x: the object (a ref, its text, an address or an exact name); a class
 -- only for a static function, which runs on its default object. fn: a function ref, or its name ('Name' or
@@ -447,8 +449,8 @@ local function as_write(err, where)
 end
 
 -- Arrays (unreal.set of a whole array, add, remove, unique): element bytes
--- packed from Lua values, then written in the array's own buffer, never
--- past its capacity. Only plain elements: nothing in them owns memory, so
+-- packed from Lua values, then written in the array's own buffer within
+-- its capacity, or copied in by the engine past it (ue.array_set). Only plain elements: nothing in them owns memory, so
 -- overwriting or dropping one frees nothing and leaks nothing. A struct is
 -- plain only when the engine says so (its property's no-destructor flag,
 -- and zero-constructed or plain old data): its reflected members alone
@@ -490,13 +492,15 @@ local function overlay(prop, piece, base, depth)
   return out
 end
 
--- The array at path on x: its property, the address of its TArray, and the
--- element size; raises naming where for anything else.
+-- The array at path on x: its property, the address of its TArray, the
+-- element size, and how it grows: {ref, name, offset} when it is the
+-- object's own field (its address the object's plus the field's offset), or
+-- nil; raises naming where for anything else.
 local function array_at(x, path, where)
   if type(path) ~= 'string' or path == '' then error(where .. ': give a field path', 3) end
-  P.instance(x)
+  local r = P.instance(x)
   local ctx = P.context()
-  local prop, at = P.resolve(x, path, ctx.memo, ctx)
+  local prop, at, holder, base = P.resolve(x, path, ctx.memo, ctx)
   if prop.type ~= 'ArrayProperty' or not prop.inner then
     error(sformat('%s: %s is no array (%s)', where, path, tostring(prop.type)), 3)
   end
@@ -506,7 +510,8 @@ local function array_at(x, path, where)
                   .. 'enums, names, objects, classes and structs the engine marks plain (no destructor, '
                   .. 'zero-constructed) are written', where, path, inner.type), 3)
   end
-  return prop, at, inner.elem_size
+  local grow = holder and prop.offset and at == base + prop.offset and {r, prop.name, prop.offset} or nil
+  return prop, at, inner.elem_size, grow
 end
 
 -- A value with its names and object names looked up (this may walk, and
@@ -537,13 +542,17 @@ local function array_now(at, size, path, where)
 end
 
 -- Writes the elements (bytes) into the array's buffer, then its count;
--- each write checks the bytes it replaces are still what was read.
-local function array_write(at, size, header, data, num, max, bytes, path, where)
+-- each write checks the bytes it replaces are still what was read. Past its
+-- capacity the engine copies them in instead (grow: array_at's).
+local function array_write(at, size, header, data, num, max, bytes, path, where, grow)
   local count = #bytes // size
   if count > max then
-    error(sformat('%s: %s has room for %d elements (its capacity) and holds %d; %d do not fit: growing an array needs '
-                  .. "the engine's allocator, which the library never calls (a game function that adds an element can)",
-                  where, path, max, num, count), 0)
+    if not grow then
+      error(sformat('%s: %s has room for %d elements (its capacity) and holds %d; %d do not fit, and only an '
+                    .. "object's own array field grows, not one inside a struct or another container",
+                    where, path, max, num, count), 0)
+    end
+    return ue.array_set(grow[1], grow[2], grow[3], bytes)
   end
   if count > 0 then
     local old = mem.read(data, #bytes)
@@ -573,7 +582,7 @@ local function set_array(x, path, value)
   local list, values = list_of(value, 'unreal.set'), {}
   for i, v in ipairs(list) do values[i] = looked(prop.inner, v, sformat('%s[%d]', path, i - 1), 'unreal.set') end
   P.atomic(function()
-    local now, at, size = array_at(x, path, 'unreal.set')
+    local now, at, size, grow = array_at(x, path, 'unreal.set')
     local inner, pieces = now.inner, {}
     local header, data, num, max, raw = array_now(at, size, path, 'unreal.set')
     for i, v in ipairs(values) do
@@ -582,7 +591,7 @@ local function set_array(x, path, value)
       if i <= num then piece = overlay(inner, piece, ssub(raw, (i - 1) * size + 1, i * size), 0) end
       pieces[i] = piece
     end
-    array_write(at, size, header, data, num, max, tconcat(pieces), path, 'unreal.set')
+    array_write(at, size, header, data, num, max, tconcat(pieces), path, 'unreal.set', grow)
   end)
   return U.get(x, path)
 end
@@ -625,10 +634,10 @@ function U.add(x, path, value)
     local prop = array_at(x, path, 'unreal.add')
     local v = looked(prop.inner, value, path, 'unreal.add')
     return P.atomic(function()
-      local now, at, size = array_at(x, path, 'unreal.add')
+      local now, at, size, grow = array_at(x, path, 'unreal.add')
       local piece = element(now.inner, v, path, 'unreal.add')
       local header, data, num, max, raw = array_now(at, size, path, 'unreal.add')
-      return array_write(at, size, header, data, num, max, raw .. piece, path, 'unreal.add')
+      return array_write(at, size, header, data, num, max, raw .. piece, path, 'unreal.add', grow)
     end)
   end)
   if not ok then error(count, 2) end

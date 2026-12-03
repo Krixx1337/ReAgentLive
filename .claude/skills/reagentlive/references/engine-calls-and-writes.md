@@ -51,10 +51,13 @@ gives its arguments). Arrays of those elements: `unreal.set(x, 'Items',
 `unreal.add(x, path, v)` appends (the new count), `unreal.remove(x, path,
 v)` drops every element equal to `v` and `unreal.remove(x, 'Items[3]')`
 one by index, `unreal.unique(x, path)` drops repeats (each gives
-`removed, count`). Only within the array's capacity: growing one needs
-the engine's allocator, which the library never calls, so the error says
-how much room there is; a game function that adds an element can grow
-it. Arrays of strings or other memory-owning elements, and of structs
+`removed, count`). Past its capacity, `set` and `add` grow an object's own
+array field: the engine copies the whole new content in (op
+`ue.array_set`), sized to exactly the count, so many single `add`s past
+capacity copy as many times: `set` a long list once. An array inside a
+struct or another container does not grow (the error says how much room
+there is), nor where the game lacks `KismetArrayLibrary`'s
+`SetArrayPropertyByName`. Arrays of strings or other memory-owning elements, and of structs
 the engine does not mark no-destructor and zero-constructed, are refused;
 a rewritten struct element keeps its unreflected bytes.
 
