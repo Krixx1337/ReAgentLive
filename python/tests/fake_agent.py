@@ -43,8 +43,7 @@ import msgpack
 HEAD = struct.Struct('<IHHII')
 FRAME_BODY = 1 << 20
 RUN, CANCEL, RESULT, CHUNK = 1, 2, 3, 4
-RUN_KEYS = {'chunk', 'files', 'args', 'session', 'close', 'mutating', 'keep_last', 'deadline', 'max_bytes',
-            'max_rows'}
+RUN_KEYS = {'chunk', 'files', 'args', 'session', 'close', 'mutating', 'keep_last', 'max_bytes', 'max_rows'}
 MAGIC = 0x32764C52
 REQUEST_BYTES = 8 << 20
 ASSEMBLING = 8
@@ -72,9 +71,9 @@ BOARD_KINDS = {'agent': 1, 'call_failed': 2, 'session_open': 3, 'session_close':
 
 class FakeBoard:
     """`Local\\<prefix>-<pid>-board<layout>`, written with the agent's seqlocks (docs/protocol.md, "The board").
-    A layout other than 3 stands for another build's board (only its header's first words are meant)."""
+    A layout other than 4 stands for another build's board (only its header's first words are meant)."""
 
-    def __init__(self, prefix, pid, layout=3):
+    def __init__(self, prefix, pid, layout=4):
         self.name = f'Local\\{prefix}-{pid}-board{layout}'
         self.layout = layout
         self.section = mmap.mmap(-1, BOARD_BYTES, tagname=self.name)
@@ -102,7 +101,7 @@ class FakeBoard:
         self._put('<II', 76, mods, mod_cost_us)
 
     def row(self, slot, name, state='idle', owner=1, calls=1, ticks=0, last_tick=0, cost=(0, 0, 0), note='',
-            strikes=0, restarts=0, skipped=0, started_ms=0, reason=''):
+            strikes=0, restarts=0, overruns=0, start_us=0, started_ms=0, reason=''):
         at = BOARD_HEADER + slot * BOARD_ROW
         lock = self._lock(at)
         self._put('<I', at, lock | 1)
@@ -110,7 +109,7 @@ class FakeBoard:
                   restarts)
         self.section[at + 56:at + 120] = name.encode()[:63].ljust(64, b'\0')
         self.section[at + 120:at + 216] = note.encode()[:95].ljust(96, b'\0')
-        self._put('<QQ', at + 216, skipped, started_ms)
+        self._put('<IIQ', at + 216, overruns, start_us, started_ms)
         self.section[at + 232:at + 328] = reason.encode()[:95].ljust(96, b'\0')
         self._put('<I', at, (lock | 1) + 1)
 

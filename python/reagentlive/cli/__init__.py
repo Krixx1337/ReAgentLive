@@ -120,7 +120,6 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument('--file', action='append', default=[], help='a file to run, in order (repeatable)')
     run.add_argument('--timeout', type=float, default=DEFAULT_TIMEOUT, help=f'seconds (default {DEFAULT_TIMEOUT:g})')
     run.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
-    run.add_argument('--deadline-us', type=int, default=0)
     run.add_argument('--max-rows', type=int, default=0)
     run.add_argument('--max-bytes', type=int, default=0)
     run.add_argument('--write', action='store_true', help='set the mutating bit (writes and engine calls run)')
@@ -171,7 +170,6 @@ def parser() -> argparse.ArgumentParser:
     verb.add_argument('name')
     verb.add_argument('pairs', nargs='*', metavar='key=value', help="the verb's args (as run's: hex, numbers, JSON or text)")
     verb.add_argument('--timeout', type=float, default=None)
-    verb.add_argument('--deadline-us', type=int, default=None, help="the most one tick holds (default: the verb's)")
     verb.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS, help='result budget (0: none)')
     engine_commands(85)
     mod = commands.add_parser('mod', help='tick mods from a terminal')
@@ -348,7 +346,7 @@ async def _command(args, tools, client) -> int:
             usage(str(error))
             return 2
         answer = await tools.host_verb(verb, project.path(verb), verb_args, timeout=args.timeout,
-                                       max_chars=args.max_chars, deadline_us=args.deadline_us)
+                                       max_chars=args.max_chars)
     elif args.command in CODE_VERBS:
         try:
             verb_args = code_args(args.pairs)
@@ -379,7 +377,7 @@ async def _command(args, tools, client) -> int:
         preamble, chunk = (args.chunk, None) if files and args.chunk is not None else (None, args.chunk)
         answer = await tools.lua('cli_run', chunk=chunk, preamble=preamble, file=files or None,
                                  args=[parse_arg(text) for text in rest], mutating=args.write,
-                                 timeout=args.timeout, max_chars=args.max_chars, deadline_us=args.deadline_us,
+                                 timeout=args.timeout, max_chars=args.max_chars,
                                  max_rows=args.max_rows, max_bytes=args.max_bytes)
     else:
         answer = await tools.describe(args.filter, examples=args.examples, max_chars=args.max_chars)

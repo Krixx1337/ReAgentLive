@@ -27,8 +27,8 @@ def test_rows_header_and_events(fake):
         header = board.header()
         assert header.generation == 1 and header.pid == fake.pid and header.rows == 16 and header.events == EVENTS
         fake.board.row(3, 'scan', owner=4, calls=2, ticks=7, cost=(5, 6, 9), note='step\x01two')
-        fake.board.row(5, 'mod:fly', state='mod_waiting', owner=0, ticks=100, strikes=1, restarts=2, skipped=3,
-                       started_ms=77, reason='not ready: no world')
+        fake.board.row(5, 'mod:fly', state='mod_waiting', owner=0, ticks=100, strikes=1, restarts=2, overruns=3,
+                       start_us=900, started_ms=77, reason='not ready: no world')
         fake.board.counts(1, 2)
         fake.board.agent(5 << 20, 1, 120)
         rows = board.rows()
@@ -36,13 +36,13 @@ def test_rows_header_and_events(fake):
         scan = rows[1].to_dict()
         assert scan == {'name': 'scan', 'state': 'idle', 'owner': 4, 'calls': 2, 'ticks': 7, 'last_tick': 0,
                         'cost_last_us': 5, 'cost_avg_us': 6, 'cost_max_us': 9, 'note': 'step two', 'strikes': 0,
-                        'restarts': 0, 'skipped': 0, 'started_ms': 0, 'reason': ''}
+                        'restarts': 0, 'overruns': 0, 'start_us': 0, 'started_ms': 0, 'reason': ''}
         fly = rows[0]
         assert fly.mod and not rows[1].mod
-        assert (fly.state, fly.strikes, fly.restarts, fly.skipped, fly.started_ms, fly.reason) == (
-            'waiting', 1, 2, 3, 77, 'not ready: no world')
+        assert (fly.state, fly.strikes, fly.restarts, fly.overruns, fly.start_us, fly.started_ms, fly.reason) == (
+            'waiting', 1, 2, 3, 900, 77, 'not ready: no world')
         header = board.header()
-        assert header.layout == 3 and header.connections == 1 and header.sessions == 2
+        assert header.layout == 4 and header.connections == 1 and header.sessions == 2
         assert (header.lua_bytes, header.lua_cap_bytes, header.tick_budget_us, header.mods, header.mod_cost_us) == (
             5 << 20, 256 << 20, 8000, 1, 120)
         assert header.live_ms > 0 and header.next == 1   # the first event's seq is 1
@@ -242,7 +242,7 @@ def _screen(fake, verbose=False):
 
 def test_console_screen(fake):
     fake.board.row(0, 'mod:fly', state='mod_paused', owner=0, ticks=40, cost=(12, 10, 30), note='speed 2',
-                   strikes=1, restarts=1, skipped=4, started_ms=1, reason='paused: no game tick')
+                   strikes=1, restarts=1, overruns=4, started_ms=1, reason='paused: no game tick')
     fake.board.row(1, 'scan', owner=3, calls=9)
     fake.board.counts(2, 2)
     fake.board.agent(3 << 20, 1, 800)
@@ -254,6 +254,7 @@ def test_console_screen(fake):
     assert 'gen 1' not in screen and 'endpoint' not in screen and 'OWNER' not in screen   # --verbose only
     fly = next(line for line in screen.splitlines() if 'mod:fly' in line)
     assert 'paused' in fly and '1/3' in fly and 'paused: no game tick' in fly and 'speed 2' in fly
+    assert 'slow: 4 overruns' in fly   # soft: a note, never a strike
     # A session's repeated notes take one line, the latest text, counted; other events stay.
     notes = [line for line in screen.splitlines() if 'note:' in line]
     assert len(notes) == 1 and 'tick 3 (x4)' in notes[0]
@@ -262,15 +263,15 @@ def test_console_screen(fake):
 
 
 def test_console_screen_verbose(fake):
-    fake.board.row(0, 'mod:fly', state='mod_running', owner=0, calls=3, ticks=40, skipped=4, started_ms=1)
+    fake.board.row(0, 'mod:fly', state='mod_running', owner=0, calls=3, ticks=40, overruns=4, started_ms=1)
     fake.board.row(1, 'scan', owner=3, calls=9)
     fake.board.counts(2, 2)
     screen = _screen(fake, verbose=True)
     head = screen.splitlines()[2]
     assert 'gen 1' in head and 'endpoint' in head and 'engine tick' in head and 'connections 2  sessions 2' in head
-    assert 'OWNER' in screen and 'CALLS' in screen and 'SKIPPED' in screen
+    assert 'OWNER' in screen and 'CALLS' in screen and 'OVERRUNS' in screen
     fly = next(line for line in screen.splitlines() if 'mod:fly' in line).split()
-    assert fly[fly.index('agent'):fly.index('agent') + 4] == ['agent', '3', '40', '4']   # owner, calls, ticks, skipped
+    assert fly[fly.index('agent'):fly.index('agent') + 4] == ['agent', '3', '40', '4']   # owner, calls, ticks, overruns
     scan = next(line for line in screen.splitlines() if line.strip().startswith('scan')).split()
     assert '3' in scan and '9' in scan
 
@@ -344,29 +345,29 @@ def test_a_header_with_magic_0_is_none_and_one_that_never_settles_gives_up(fake)
 
 
 def test_a_board_of_another_layout_says_which_side_to_update(fake):
-    newer = FakeBoard(fake.prefix + '-x', fake.pid, layout=4)
+    newer = FakeBoard(fake.prefix + '-x', fake.pid, layout=5)
     try:
         newer.live(fake.pid, 1, 1)
         try:
             BoardView(fake.prefix + '-x', fake.pid)
             raise AssertionError('no error')
         except BoardError as error:
-            assert 'layout 4' in str(error) and 'reads layout 3' in str(error) and 'update the client' in str(error)
+            assert 'layout 5' in str(error) and 'reads layout 4' in str(error) and 'update the client' in str(error)
     finally:
         newer.close()
 
 
 def test_watch_names_the_layout_a_newer_agent_writes_after_a_takeover(fake):
     watch = Watch(fake.prefix, pid=fake.pid)
-    newer = FakeBoard(fake.prefix, fake.pid, layout=4)
+    newer = FakeBoard(fake.prefix, fake.pid, layout=5)
     try:
         watch.poll()
-        # The old agent quiets its board; the newer one writes layout 4 under the same status generation.
+        # The old agent quiets its board; the newer one writes layout 5 under the same status generation.
         fake.board._put('<I', 0, 0)
         newer.live(fake.pid, 1, 2)
         messages = [m for m in watch.poll() if m['type'] == 'agent']
         assert [m['event'] for m in messages] == ['waiting']
-        assert 'layout 4' in messages[0]['why'] and 'update the client' in messages[0]['why']
+        assert 'layout 5' in messages[0]['why'] and 'update the client' in messages[0]['why']
     finally:
         newer.close()
         watch.close()

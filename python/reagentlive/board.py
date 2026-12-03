@@ -1,7 +1,7 @@
 """The board reader: every running agent's sessions and recent events, read-only, for any frontend.
 
 The agent publishes `Local\\<prefix>-<pid>-board<layout>` beside its status section (the layout:
-docs/protocol.md, "The board"); this reader reads layout 3 and names any other it finds. It maps the
+docs/protocol.md, "The board"); this reader reads layout 4 and names any other it finds. It maps the
 board with read access only: no pipe, no connection, no call, no tick share, so reading never disturbs the agent or its clients, and never writes. It returns
 plain dataclasses and dicts; frontends (`reagentlive console`, `status`, `mod_list`, a GUI later) only
 render them.
@@ -26,19 +26,19 @@ from .client import status as status_module
 from .client.status import FILE_MAP_READ, StatusError, StatusView
 
 MAGIC = 0x64624C52          # "RLbd"
-LAYOUT = 3
+LAYOUT = 4
 ROWS, EVENTS = 16, 256
 HEADER_BYTES, ROW_BYTES, EVENT_BYTES = 96, 328, 256
 ROWS_AT = HEADER_BYTES
 EVENTS_AT = HEADER_BYTES + ROWS * ROW_BYTES
 SECTION_BYTES = EVENTS_AT + EVENTS * EVENT_BYTES
 _HEADER = struct.Struct('<10IQQQQIIIIQ')       # magic .. events, next, live_ms, lua bytes and cap, budget, mods, cost
-_ROW = struct.Struct('<IIQQQQIIIHH64s96sQQ96s')  # lock, state, owner, calls, ticks, last_tick, costs, strikes,
-                                                 # restarts, name, note, skipped, started_ms, reason
+_ROW = struct.Struct('<IIQQQQIIIHH64s96sIIQ96s')  # lock, state, owner, calls, ticks, last_tick, costs, strikes,
+                                                  # restarts, name, note, overruns, start_us, started_ms, reason
 _EVENT = struct.Struct('<IIQQQ64s160s')          # lock, kind, seq, tick, ms, session, text
 # 5 and up: a tick mod's session (its name starts with `mod:`) shows its mod's state.
 STATES = {1: 'queued', 2: 'running', 3: 'idle', 4: 'closing',
-          5: 'starting', 6: 'running', 7: 'waiting', 8: 'paused', 9: 'stopping', 10: 'off', 11: 'held'}
+          5: 'starting', 6: 'running', 7: 'waiting', 8: 'paused', 9: 'stopping', 10: 'off'}
 KINDS = {1: 'agent', 2: 'call_failed', 3: 'session_open', 4: 'session_close', 5: 'note', 6: 'mod'}
 STUCK = 1.0   # seconds a claimed event may stay unwritten before it counts as lost
 BOARD_SUFFIX = '-board'   # then the layout's number (layout 2's name had none)
@@ -118,8 +118,9 @@ class BoardHeader:
 @dataclass(frozen=True)
 class Row:
     """A named session: its owner connection, calls, ticks its calls ran, per-tick cost and note. A tick
-    mod's (`mod:<name>`) also has strikes, restarts, ticks skipped, its start and a reason (why it waits or
-    pauses, or its last error when off)."""
+    mod's (`mod:<name>`) also has strikes, restarts, overruns (on_tick slices past its Lua budget: soft, no
+    strike), on_start's time (start_us, not in the costs), its start and a reason (why it waits or pauses, or
+    its last error when off)."""
     slot: int
     name: str
     state: str
@@ -133,7 +134,8 @@ class Row:
     note: str
     strikes: int = 0
     restarts: int = 0
-    skipped: int = 0
+    overruns: int = 0
+    start_us: int = 0
     started_ms: int = 0
     reason: str = ''
 
@@ -243,11 +245,11 @@ class BoardView:
             if self._u32(at) != before:
                 continue
             (_, state, owner, calls, ticks, last_tick, last_us, avg_us, max_us, strikes, restarts, name, note,
-             skipped, started_ms, reason) = _ROW.unpack(raw)
+             overruns, start_us, started_ms, reason) = _ROW.unpack(raw)
             if not state:
                 return None
             return Row(slot, _text(name), STATES.get(state, str(state)), owner, calls, ticks, last_tick, last_us,
-                       avg_us, max_us, _text(note), strikes, restarts, skipped, started_ms, _text(reason))
+                       avg_us, max_us, _text(note), strikes, restarts, overruns, start_us, started_ms, _text(reason))
         return Busy(slot)
 
     def rows(self) -> list[Row]:

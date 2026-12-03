@@ -82,12 +82,12 @@ def test_a_call_sends_the_run_request_and_returns_the_envelope(fake, tmp_path):
     lib = tmp_path / 'lib.lua'
     lib.write_text('-- a helper\nfunction twice(x) return 2 * x end\n', encoding='utf-8')
     outcome = run(one(fake, chunk='return twice(...)', file=str(lib), args=['0x7ff600001000', 5, 'name'],
-                      session='s1', mutating=False, deadline_us=1000, max_rows=7))
+                      session='s1', mutating=False, max_rows=7))
     assert outcome.ok, outcome.envelope
     assert outcome.envelope['value'] == ['0x7ff600001000', 5, 'name']   # the client sends args as given
     body = fake.requests[-1].body
     assert body['chunk'] == 'return twice(...)' and body['session'] == 's1'
-    assert body['deadline'] == 1000 and body['max_rows'] == 7 and 'mutating' not in body
+    assert 'deadline' not in body and body['max_rows'] == 7 and 'mutating' not in body
     library = library_sources()
     assert [f['name'] for f in body['files'][:len(library)]] == [source.name for source in library]
     assert body['files'][len(library):] == [{'name': outcome.sources[0].name, 'text': lib.read_text(encoding='utf-8')}]
@@ -345,17 +345,12 @@ def test_the_agents_own_errors_pass_through(fake):
     assert outcome.error_kind == 'runtime' and outcome.envelope['error']['traceback'] == 'lib.lua:2: in main chunk'
 
 
-def test_a_deadline_failure_says_to_yield_or_narrow_before_raising_the_deadline(fake):
-    async def slow(request, conn):
-        return Error('limit', 'deadline (4000 us)')
-    async def capped(request, conn):
-        return Error('limit', 'memory: the session passed its cap')
-    fake.on('slow', slow)
-    fake.on('capped', capped)
-    message = run(one(fake, chunk='slow')).envelope['error']['message']
-    assert message.startswith('deadline (4000 us); ')
-    assert message.index('rl.yield()') < message.index('deadline_us') and 'holds one frame that long' in message
-    assert run(one(fake, chunk='capped')).envelope['error']['message'] == 'memory: the session passed its cap'
+def test_a_limit_failure_comes_back_as_the_agent_said_it(fake):
+    async def hung(request, conn):
+        return Error('limit', 'hang guard: 500 ms of Lua on one tick without a yield')
+    fake.on('hung', hung)
+    message = run(one(fake, chunk='hung')).envelope['error']['message']
+    assert message == 'hang guard: 500 ms of Lua on one tick without a yield'
 
 
 def test_a_bad_request_is_answered_by_the_agent(fake):

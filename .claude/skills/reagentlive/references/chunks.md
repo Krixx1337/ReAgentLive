@@ -1,4 +1,4 @@
-# Chunks, yields and deadlines
+# Chunks, yields and the hang guard
 
 ## Inputs
 
@@ -8,8 +8,11 @@
 
 ## Ticks and yields
 
-- A chunk runs on one tick, so what it reads is consistent, under the
-  call's `deadline_us`. It leaves the tick only at a yield point:
+- A chunk runs on one tick, so what it reads is consistent, until it
+  returns or yields. Its budget (`rl.budget_us()`: the 4 ms tick budget
+  left) is soft; the one time kill is the hang guard, 500 ms of Lua on one
+  tick without a yield (time inside engine calls never counts). It leaves
+  the tick only at a yield point:
   `rl.yield()`, a posted op (`mem.search`, `mem.copy`, `mem.region`,
   `mem.regions`), or an `unreal.*` call. Every `unreal.*` entry point
   (`get`, `call_pure`, `find`, `rows`, ...) first moves to a fresh tick
@@ -21,10 +24,12 @@
   frames. Reads that must share a frame: `ue.*` and `mem.*` alone, or
   compare `rl.tick()` before and after.
 - The library yields only inside its own calls, never in your code: a
-  loop of your own runs on until its deadline unless it yields.
+  loop of your own holds the game's frame until it yields or reaches the
+  hang guard.
 - Call scans at the chunk's top level: inside a `gsub` callback, a
   `table.sort` comparator, a metamethod or a coroutine of your own they
-  cannot yield, and raise a `limit` naming why before the deadline.
+  cannot yield, and run on without yielding (the hang guard still
+  applies).
 - A long loop of your own: `if rl.budget_us() < 1000 then rl.yield() end`
   every few dozen steps. The scans (the Unreal reference) are such loops
   already.

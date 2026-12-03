@@ -9,9 +9,9 @@ view below instead. Both set the window's title to the game's name.
 --details renders what `reagentlive.board.Watch` reads (each agent's status section and board): per agent its exe
 and pid, state, uptime, whether its tick is armed and its rate, the tick mods' share of the tick budget and
 its Lua memory; its named sessions, tick mods first (state, strikes and restarts, per-tick cost, uptime, the
-reason a mod waits, pauses, is held or went off, the note); and the latest events, a session's repeated notes on one
+reason a mod waits, pauses or went off, a slow note for a mod whose on_tick overran its budget, the note); and the latest events, a session's repeated notes on one
 line. --verbose (implies --details) adds the agent's generation, build, endpoint, engine tick age, connections and sessions, and
-each row's owner, calls, ticks and skipped ticks. It polls 4 times a second, waits for an agent when there is none, follows an agent across a
+each row's owner, calls, ticks and overruns. It polls 4 times a second, waits for an agent when there is none, follows an agent across a
 takeover and drops it when its process exits. It never connects, calls or writes: it takes no connection
 slot and no tick share, and closing it changes nothing.
 
@@ -177,7 +177,7 @@ def _head(agent: dict, verbose: bool) -> str:
 
 
 COLUMNS = (('NAME', 22), ('STATE', 10), ('STRIKES', 8), ('RESTARTS', 9), ('AVG us', 8), ('MAX us', 8), ('UP', 7))
-VERBOSE_COLUMNS = (('OWNER', 7), ('CALLS', 7), ('TICKS', 9), ('SKIPPED', 8))
+VERBOSE_COLUMNS = (('OWNER', 7), ('CALLS', 7), ('TICKS', 9), ('OVERRUNS', 9))
 
 
 def row_cells(row: dict, verbose: bool) -> list:
@@ -186,14 +186,20 @@ def row_cells(row: dict, verbose: bool) -> list:
     cells = [row['name'], row['state'], f"{row['strikes']}/3" if mod else None, row['restarts'] if mod else None,
              row['cost_avg_us'], row['cost_max_us'], words.span(row.get('uptime_ms'))]
     if verbose:
-        cells += [row['owner'] or 'agent', row['calls'], row['ticks'], row['skipped'] if mod else None]
+        cells += [row['owner'] or 'agent', row['calls'], row['ticks'], row['overruns'] if mod else None]
     return cells
+
+
+def slow_note(row: dict) -> str:
+    """A mod whose on_tick ran past its Lua budget (soft: no strike): 'slow: N overruns', else ''."""
+    count = row.get('overruns') or 0
+    return f"slow: {count} overrun{'s' if count != 1 else ''}" if row['name'].startswith('mod:') and count else ''
 
 
 def _row(row: dict, verbose: bool) -> str:
     columns = COLUMNS + (VERBOSE_COLUMNS if verbose else ())
     text = ''.join(_cell(cell, width) for cell, (_, width) in zip(row_cells(row, verbose), columns))
-    tail = [part for part in (row.get('reason'), row['note']) if part]
+    tail = [part for part in (row.get('reason'), slow_note(row), row['note']) if part]
     return '  ' + text + '  '.join(tail)
 
 
@@ -206,7 +212,7 @@ def render(snapshot: dict, events, *, prefix: str | None, pid: int | None, verbo
            footer: list[str] | None = None) -> str:
     """The screen: a header line per agent, its sessions (tick mods first), then the latest events.
     verbose adds the agent's prefix, generation, build, endpoint, engine tick age, connections and sessions,
-    and each row's owner, calls, ticks and skipped ticks. footer: the closing lines of a console that
+    and each row's owner, calls, ticks and overruns. footer: the closing lines of a console that
     closes with its game."""
     out = [title(prefix, pid), '']
     agents = snapshot['agents']

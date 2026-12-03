@@ -2,7 +2,7 @@
 (console.player_lines) styled. screen (--details): the plain screen's content (console.py) with colour. Per
 agent a panel: a header (exe, pid, connected/waiting/gone, uptime, tick armed and its rate, the mods' share of
 the tick, Lua used/cap) and its sessions as a table, the state coloured (running
-green; waiting, paused, held yellow; off, stopping red; starting cyan); then the latest events, errors red and
+green; waiting, paused yellow; off, stopping red; starting cyan; a mod's overruns a yellow note); then the latest events, errors red and
 warnings yellow, a session's repeated notes folded ("x12"); and the footer of a console closing with its game.
 
 Text from the target (names, notes, reasons, events) is untrusted: it only ever goes into Text objects, never
@@ -20,7 +20,7 @@ from rich.text import Text
 from . import console
 from . import console_words as words
 
-STATE_STYLES = {'running': 'green', 'starting': 'cyan', 'waiting': 'yellow', 'paused': 'yellow', 'held': 'yellow',
+STATE_STYLES = {'running': 'green', 'starting': 'cyan', 'waiting': 'yellow', 'paused': 'yellow',
                 'off': 'bold red', 'stopping': 'red', 'stopped': 'red', 'queued': 'dim', 'idle': 'dim',
                 'closing': 'dim'}
 AGENT_STYLES = {'live': 'green', 'waiting': 'yellow', 'unreadable': 'red', 'gone': 'red'}
@@ -85,6 +85,8 @@ def sessions(rows: list[dict], verbose: bool) -> Table:
         tail = Text()
         if row.get('reason'):
             tail.append(row['reason'], style='red' if row['state'] == 'off' else 'yellow')
+        if slow := console.slow_note(row):
+            tail.append(('  ' if tail else '') + slow, style='yellow')
         if row['note']:
             tail.append(('  ' if tail else '') + row['note'])
         table.add_row(*cells, tail)

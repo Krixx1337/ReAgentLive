@@ -31,7 +31,7 @@ from ..budget import DEFAULT_OPTIONS, display
 from ..client.connection import CallFailed
 from ..client.snapshot import build_key
 from .export import (EXPORT_MAX_BYTES, MODULE_KEY_CHUNK, SDK_PAGE_RETRIES, SDK_TICK_CHUNK, SDK_TICK_WAIT,
-                     _check_outcome, _deadline_killed, _no_tick, _write_atomic)
+                     _check_outcome, _hang_killed, _no_tick, _write_atomic)
 from ..paths import under
 from ..engines import ref_text
 
@@ -133,10 +133,10 @@ def _error_text(outcome) -> str:
 
 
 async def _call(client, chunk: str, args: list, timeout: float):
-    """One chunk call, again (up to SDK_PAGE_RETRIES) when its tick's deadline killed it: the outcome."""
+    """One chunk call, again (up to SDK_PAGE_RETRIES) when the hang guard killed it: the outcome."""
     for _ in range(SDK_PAGE_RETRIES + 1):
         outcome = await client.run(chunk=chunk, args=args, timeout=timeout, max_bytes=EXPORT_MAX_BYTES)
-        if not _deadline_killed(outcome):
+        if not _hang_killed(outcome):
             return outcome
     return outcome
 

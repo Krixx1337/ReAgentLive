@@ -41,7 +41,7 @@ DEFAULT_SDK_TIMEOUT = 120.0   # seconds per page
 SDK_PAGE_ROWS = 4000          # rows (owners, fields, enums) a page holds, whole owners only
 SDK_TICK_WAIT = 10.0          # how long the dump waits for a game-thread tick
 SDK_UNREADABLE_SHOWN = 20     # unreadable owners named in the result (all are counted)
-SDK_PAGE_RETRIES = 3          # times a page killed at its tick deadline is read again (pages are pure reads)
+SDK_PAGE_RETRIES = 3          # times a page killed by the hang guard is read again (pages are pure reads)
 SDK_GLOBALS_PATH = '/globals'  # the path of the SDK's one globals row
 SDK_GLOBAL_NAMES = ('GObjects', 'GNames', 'GWorld', 'GEngine', 'ProcessEvent')
 SDK_FUNCTIONS = True          # dump_sdk's default: each class's own functions with their parameters
@@ -813,11 +813,11 @@ def _no_tick(probe, waited: float):
     return CallFailed(error.get('kind', 'agent'), message)
 
 
-def _deadline_killed(outcome) -> bool:
-    """Whether a page call died at its tick deadline (a stall in the game, not the walk); other limits stand."""
+def _hang_killed(outcome) -> bool:
+    """Whether a page call died at the hang guard (a stall in the game, not the walk); other limits stand."""
     error = outcome.envelope.get('error') or {}
     return (not outcome.ok and error.get('kind') == 'limit'
-            and str(error.get('message', '')).startswith('deadline ('))
+            and str(error.get('message', '')).startswith('hang guard:'))
 
 
 async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: int = SDK_PAGE_ROWS,
@@ -848,7 +848,7 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
     while after is not None:
         outcome = await client.run(chunk=SDK_PAGE_CHUNK, args=[after, page_rows, bool(functions)], timeout=timeout,
                                    max_bytes=EXPORT_MAX_BYTES)
-        if _deadline_killed(outcome) and tries < SDK_PAGE_RETRIES:
+        if _hang_killed(outcome) and tries < SDK_PAGE_RETRIES:
             tries += 1                  # a random stall at the wrong moment: read the same page again
             retried += 1
             continue
@@ -877,7 +877,7 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
     tries = 0
     while True:
         outcome = await client.run(chunk=SDK_GLOBALS_CHUNK, timeout=timeout)
-        if _deadline_killed(outcome) and tries < SDK_PAGE_RETRIES:
+        if _hang_killed(outcome) and tries < SDK_PAGE_RETRIES:
             tries += 1
             retried += 1
             continue

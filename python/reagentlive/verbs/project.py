@@ -10,10 +10,7 @@
 A host verb runs project Lua files in order (a project library first, say; the shipped library goes along,
 as with every call) with the arguments its
 `args` maps from the tool's own. It is a plain chunk call: the same budget, log, errors and sessions as
-lua_read, and lua_write's mutating bit when the verb says it changes the target. Its deadline is the verb's
-own (`HOST_DEADLINE_US` unless it sets one), not the tick budget a bare chunk gets: a verb's first call
-on a cold session reads type chains that one 4 ms tick does not hold, and its caller cannot fix the chunk.
-A call's `deadline_us` overrides it. verbs.py imports only
+lua_read, and lua_write's mutating bit when the verb says it changes the target. verbs.py imports only
 this module; it runs in the server's process, so it is the project's own code, never the target's.
 """
 from __future__ import annotations
@@ -27,19 +24,11 @@ from .. import names as names_module
 from .. import scripts
 from .targets import TARGET
 
-# The most a host verb's call holds one tick unless the verb or the call says otherwise (the agent's cap,
-# 50 ms by default, bounds it). A ceiling for one step no yield can split; the scripts still yield as the
-# tick's budget runs low.
-HOST_DEADLINE_US = 30000
-
 # Arguments every host verb takes, beside its own.
 COMMON = {'target': TARGET,
           'session': {'type': 'string', 'description': 'Keeps globals and `last` between calls.'},
           'timeout': {'type': 'number', 'exclusiveMinimum': 0},
-          'max_chars': {'type': 'integer', 'minimum': 0},
-          'deadline_us': {'type': 'integer', 'minimum': 1,
-                          'description': f'The most the call holds one tick (default {HOST_DEADLINE_US}; at most the '
-                                         "agent's cap, 50000 by default)."}}
+          'max_chars': {'type': 'integer', 'minimum': 0}}
 
 
 @dataclass(frozen=True)
@@ -51,7 +40,6 @@ class HostVerb:
     required: tuple = ()
     args: Callable[[dict], list] | None = None       # its arguments as the chunk's `...` (default: none)
     mutating: bool = False        # writes the target or calls into it (lua_write's bit)
-    deadline_us: int = HOST_DEADLINE_US   # the most one call holds one tick, unless the call gives its own
 
     def schema(self) -> dict:
         return {'type': 'object', 'additionalProperties': False, 'required': list(self.required),
@@ -128,4 +116,4 @@ def load(folder: str, reserved: frozenset = frozenset()) -> Project:
     return Project(folder, verbs, names, targets)
 
 
-__all__ = ['COMMON', 'HOST_DEADLINE_US', 'HostVerb', 'Project', 'ProjectError', 'load']
+__all__ = ['COMMON', 'HostVerb', 'Project', 'ProjectError', 'load']

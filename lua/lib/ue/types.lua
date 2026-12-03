@@ -46,7 +46,7 @@ check.namespace(U, 'unreal')
 
 local ue, rl = ue, rl
 local type, ipairs, pairs, error, pcall, tostring, getmetatable = type, ipairs, pairs, error, pcall, tostring, getmetatable
-local mtype, mmin, mmax = math.type, math.min, math.max
+local mtype, mmin = math.type, math.min
 local sformat, slower, sfind = string.format, string.lower, string.find
 local tconcat, tinsert = table.concat, table.insert
 
@@ -706,27 +706,24 @@ end
 -- yielded (the caller revalidates what it read before). It yields when less
 -- is left than the margin or than twice the dearest step seen on this tick
 -- (the time between two of its calls), so a step dearer than the margin
--- (an unoptimized build, a slow frame, a big batch) still ends in time.
--- Where rl.yield cannot yield (a script-made coroutine, a C call such as a
--- table.sort comparator) it does nothing and the chunk runs on under its
--- deadline, as before.
+-- (an unoptimized build, a slow frame, a big batch) still ends near the
+-- budget. The budget is soft: this pacing keeps frames smooth, nothing is
+-- killed past it. Where rl.yield cannot yield (a script-made coroutine, a C
+-- call such as a table.sort comparator) it does nothing and the chunk runs
+-- on (only the hang guard, half a second of Lua on one tick, stops it).
 P.Margin = 1500
 P.EnterMargin = 1000
 local last_tick, last_us, dearest = -1, 0, 0
--- What this tick still holds for the call: its fair share (rl.budget_us),
--- never more than its own deadline (rl.deadline_us): a call whose deadline
--- is below its share (a tick mod's) would otherwise run past it.
-local function room()
-  local share, own = rl.budget_us(), rl.deadline_us()
-  return share < own and share or own
-end
+-- What this tick still holds for the call (rl.budget_us: the tick's budget
+-- left, at most the call's own, a tick mod's 2 ms).
+local room = rl.budget_us
 P.room = room
 local function try_yield()
   return (pcall(rl.yield))
 end
 -- Atomic work (a proxy's read or call, P.atomic) never yields: breathe and
--- enter do nothing on a thread inside it, so the work runs on one tick
--- under the deadline. Keyed by thread, so a killed call leaves nothing set.
+-- enter do nothing on a thread inside it, so the work runs on one tick.
+-- Keyed by thread, so a killed call leaves nothing set.
 local atomic_depth = setmetatable({}, {__mode = 'k'})
 local running = coroutine.running
 local function leave_atomic(co, depth, ok, ...)
@@ -769,26 +766,13 @@ function P.breathe()
       last_tick, last_us, dearest = rl.tick(), rl.time_us(), 0
       return true
     end
-    P.cannot_yield(dearest)
   end
   return false
 end
--- A scan that must yield and cannot (called inside a C call or a coroutine
--- of the chunk's own): it runs on under the call's deadline, and just before
--- that kills it, raises a limit error saying why and what to pass.
-function P.cannot_yield(dearest)
-  if rl.deadline_us() >= mmax(P.Margin, 2 * (dearest or 0)) then return end
-  local _, why = pcall(rl.yield)
-  why = tostring(why):gsub('^rl%.yield: ', ''):gsub('; the chunk runs on under its deadline$', '')
-  rl.limit('unreal: this scan spans ticks but cannot yield here (' .. why
-           .. '): call it at the chunk\'s top level, not inside a gsub callback, a table.sort comparator, a metamethod '
-           .. 'or a coroutine of your own (a whole-table scan takes many ticks); a narrow one may fit one tick with a larger '
-           .. 'deadline_us on the lua_read call (the most one tick holds, such as deadline_us = 50000)', 0)
-end
 -- A library entry point's first step: when less than margin (EnterMargin)
 -- is left of this tick's budget it yields once, so a call that starts late
--- in a tick (right after a walk, say) runs on a fresh one instead of at
--- its deadline; it also starts the step timing breathe uses. Values a
+-- in a tick (right after a walk, say) runs on a fresh one instead of past
+-- the budget; it also starts the step timing breathe uses. Values a
 -- chunk read before the call may be from an earlier frame then. It yields
 -- at most once a call, so a call always makes progress.
 function P.enter(margin)

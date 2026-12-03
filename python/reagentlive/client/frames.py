@@ -54,7 +54,6 @@ def frames(frame_type: int, request_id: int, body: bytes) -> bytes:
 
 def run_body(*, chunk: str | None = None, files: list[tuple[str, str]] | None = None, args: list | None = None,
              session: str | None = None, close: bool = False, mutating: bool = False, keep_last: bool = False,
-             deadline_us: int = 0,
              max_bytes: int = 0, max_rows: int = 0) -> dict:
     """The run request as a map: only the keys that say something."""
     if chunk is None and not files:
@@ -74,8 +73,6 @@ def run_body(*, chunk: str | None = None, files: list[tuple[str, str]] | None = 
         body['mutating'] = True
     if keep_last:
         body['keep_last'] = True
-    if deadline_us:
-        body['deadline'] = deadline_us
     if max_bytes:
         body['max_bytes'] = max_bytes
     if max_rows:

@@ -79,8 +79,9 @@ line each.
 ### Improved
 
 - **`mod_list` shows every mod** in the agent, whoever started it: id,
-  state (`held` when the tick has no room for it, `waiting` during a
-  restart), why it waits, strikes, restarts, ticks, cost and uptime.
+  state (`waiting` during a restart), why it waits, strikes, restarts,
+  ticks, `overruns`, cost (`on_tick` only; `on_start`'s time is
+  `start_us`) and uptime.
 - **`status` lists every session** on the agent, from any client, with its
   owner, cost and note.
 - **Cheaper mods:** proxy field reads cost 2 to 5 times less, and
@@ -99,13 +100,20 @@ line each.
   `Skill_2_<GUID>` in `unreal.field`, `unreal.get` paths, proxies and
   struct keys of `unreal.set` and calls; a name miss lists close names, not
   every field; two members with one short name are reported as ambiguous.
-- **No more deadline overruns from library helpers** such as
-  `unreal.player_controller()` when a call's deadline is under its share of
-  the tick: they yield in time.
+- **Slow engine calls no longer kill a chunk or strike a mod:** time inside
+  the game's code never counts. A chunk's tick budget is soft; only 500 ms
+  of Lua on one tick without a yield is killed (the hang guard). A mod's
+  `on_tick` past its 2 ms is counted as an overrun (a yellow note in the
+  console), never a strike.
+- **A session stuck over its memory cap closes:** a call with `close`
+  always runs, and the session collects its garbage after a cap kill.
+- **Every mod runs when the tick is busy:** calls take turns starting
+  first once the tick budget is spent, instead of the newest mods
+  waiting.
 - **`unreal.set` errors** name `unreal.set`, not `unreal.call`.
 - **No more frame hitch on a new session:** its first call compiled the
   whole shipped library in one frame (about 5 ms) before running; it now
-  compiles over a couple of frames within its share of the tick budget,
+  compiles over a couple of frames within the tick budget,
   so other calls and mods still run meanwhile.
 
 ### Breaking
@@ -134,6 +142,16 @@ line each.
   is armed a new mod shows `paused` with why (`paused`: `arming: ...` or
   `tick not armed: ...`) instead of running off the game thread; arm it
   (`game_thread`) and it starts. On the core DLL, which has no game tick, mods stay paused.
+- **No `deadline_us`:** remove it from `lua_read`, `lua_write`, host verbs
+  and `run --deadline-us`, and `rl.deadline_us()` from chunks; pace loops
+  with `rl.budget_us()`. A `deadline (N us)` kill is now
+  `hang guard: 500 ms of Lua on one tick without a yield`.
+- **`rl.dict_get` and `rl.dict_keys` on a dict that is not loaded return
+  nothing, and `rl.dict_search` returns `{}, false`,** instead of raising:
+  check `rl.dict_size` to tell a missing dict from a missing key.
+- **Board layout 4:** a mod row has `overruns` and `start_us` instead of
+  ticks skipped, and no `held` state: update board readers
+  ([protocol](docs/protocol.md)).
 - **`unreal.alive`** rechecks a held object with the engine every 250 ms,
   not on every call; a pending-kill answer stays false.
 

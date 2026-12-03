@@ -88,6 +88,8 @@ def test_a_live_start_reads_as_four_lines():
     # mod supervisor
     ('mod', 'started by connection 3', 'mod:fly', 'Starting fly...'),
     ('mod', 'ready', 'mod:fly', 'fly is running'),
+    ('mod', 'slow: on_tick ran 2600 us of Lua (budget 2000 us)', 'mod:fly',
+     'fly is slow at times: it can make the game stutter'),
     ('mod', 'waiting', 'mod:fly', 'fly is waiting'),
     ('mod', 'waiting: no pawn yet', 'mod:fly', 'fly is waiting: no pawn yet'),
     ('mod', 'paused: no game tick', 'mod:fly', 'fly is waiting: the game is loading'),
@@ -180,7 +182,8 @@ def test_notes_fold_and_the_symbols_and_levels_ride_along():
     ('runtime: mod: the mod defines no on_tick()', 0, 'stopped: the mod has no on_tick function. ' + words.CHECK_HINT),
     ('limit: mod: on_start ran past its 10000 ms cap', 0,
      'stopped: the mod took too long to start (over 10 s). ' + words.CHECK_HINT),
-    ('limit: deadline (2000 us) passed', 0, "stopped: the mod was too slow for the game's frame. " + words.CHECK_HINT),
+    ('limit: hang guard: 500 ms of Lua on one tick without a yield', 0,
+     'stopped: the mod froze the game (it ran half a second in one frame). ' + words.CHECK_HINT),
     ("limit: agent memory: no room to queue the mod's call", 0, 'stopped: out of memory. Remove a mod, then re-inject.'),
     ('fault: something odd', 0, 'stopped: fault: something odd. ' + words.ASK_HINT),
 ])
@@ -200,7 +203,7 @@ def test_errors_say_what_to_do(raw, strikes, expected):
     ({'state': 'waiting', 'reason': 'not ready'}, ('wait', 'waiting: not ready yet', 'warn')),
     ({'state': 'waiting', 'strikes': 2, 'reason': 'restarting: boom'},
      ('wait', 'had a problem, restarting (2 of 3)', 'warn')),
-    ({'state': 'held'}, ('wait', 'slowed down: mods are using a lot of the frame', 'warn')),
+    ({'state': 'running', 'overruns': 3}, ('ok', 'running · 14s, slow at times (it can make the game stutter)', 'warn')),
     ({'state': 'off', 'strikes': 3, 'reason': 'runtime: m.lua:12: boom'},
      ('error', 'stopped after 3 errors: line 12: boom. ' + words.CHECK_HINT, 'error')),
     ({'state': 'stopping'}, ('idle', 'stopping...', '')),

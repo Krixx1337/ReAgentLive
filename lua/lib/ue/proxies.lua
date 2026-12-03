@@ -4,10 +4,8 @@
 --   read or call itself on one tick; a miss raises with the closest names.
 --
 -- unreal.obj(unreal.pawn()) with no pawn raises naming the step that failed.
--- A proxy's read or call runs whole on one tick: none starts with less
--- than P.ProxyMargin left of this call's own deadline (rl.deadline_us; it
--- raises limit: rl.yield() first; what was read before may change then).
--- Before it (not part of it), a type or function list met for the
+-- A proxy's read or call runs whole on one tick (it never yields; its time
+-- inside the engine is not the chunk's Lua time). Before it (not part of it), a type or function list met for the
 -- first time and a call's name or object-name inputs are looked up, and
 -- those walks may yield (kept for the session after). A gone object raises
 -- stale_ref. The proxy is the same table while one is held.
@@ -45,7 +43,6 @@ local tconcat = table.concat
 local Native, Pure, Const = 0x400, 0x10000000, 0x40000000
 local ReturnParm = 0x400
 local TypeCacheMax = 256
-P.ProxyMargin = 500  -- us of the tick's budget a proxy read or call needs to start
 
 local Objects = {
   ObjectProperty = true, ObjectPtrProperty = true, ClassProperty = true, ClassPtrProperty = true,
@@ -70,19 +67,6 @@ local function raise(err)
   local text = bare(err)
   if smatch(text, '^ue[%.:]') or smatch(text, '^mem%.') or smatch(text, '^rl%.') then error(err, 0) end
   error(text, 3)
-end
-
--- What this call may still run before its own deadline, not its fair share
--- of the tick (rl.budget_us), which many calls on one tick make small.
-local function budget()
-  local left = rl.deadline_us()
-  if left < P.ProxyMargin then
-    -- level 3: budget, the metamethod, the caller.
-    rl.limit(sformat("unreal.obj: %d us left of this call's deadline on this tick, under the %d us a proxy read or call "
-                     .. 'needs to finish on one tick: rl.yield() first, then read again (values read before it may have '
-                     .. "changed); a call whose deadline_us is under %d us never has room: raise it", left,
-                     P.ProxyMargin, P.ProxyMargin), 3)
-  end
 end
 
 -- Frozen copies: an empty table whose metatable keeps the data (__encode,
@@ -178,8 +162,7 @@ end
 -- use) its functions, kept per session in two generations of TypeCacheMax
 -- types: a full one becomes the old one, and a type used from the old one
 -- moves back, so the types in use stay. Built outside P.atomic (the type
--- chain breathes), so a cold type may yield but never meets the deadline
--- inside a read.
+-- chain breathes), so a cold type may yield, but never inside a read.
 local types, old_types, typed = {}, {}, 0
 local function type_of(t)
   local key = tostring(t)
@@ -387,7 +370,6 @@ local function bind(self, f, key)
     -- part: those walks may yield, the pack and call may not.
     local ready, args = pcall(prepare, f, a)
     if not ready then raise(args) end
-    budget()
     local ok, value, outs = pcall(P.atomic, invoke, meta.__encode, f, args)
     if not ok then raise(value) end
     if outs then return value, outs end
@@ -467,7 +449,6 @@ local function proxy_index(self, key)
     p = field
     meta.__fields[key] = p
   end
-  budget()
   local ok, v = pcall(P.atomic, read_field, meta, p)
   if not ok then raise(v) end
   return v

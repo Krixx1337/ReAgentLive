@@ -6,33 +6,31 @@ A mod is Lua that runs every game tick, kept running by the agent until a
 
 - **Lifecycle:** `mod_start{name, chunk|file, replace}` sends the Lua,
   which defines `on_tick()` and optionally `on_start()` and `on_stop()`;
-  the agent loads it into session `mod:<name>`, runs `on_start()` (full
-  deadline), then `on_tick()` once a game tick. It answers once the mod
+  the agent loads it into session `mod:<name>`, runs `on_start()` (the
+  call's usual budget), then `on_tick()` once a game tick. It answers once the mod
   left `starting` (after a first second of ticks): its row (`running`,
   `waiting` or `paused`), or the error that turned it off. A running name
   is refused unless `replace: true` (stop, then start). The first
   exact-name lookup builds the session's name index (one walk, about
   0.15 s at 50,000 objects); later ones are cheap. `mod_stop{name}` (or
-  `'*'`: every mod) kills the running call, runs `on_stop()` with a full
-  deadline and closes the session; it answers once `on_stop()` ended
+  `'*'`: every mod) kills the running call, runs `on_stop()` and closes the session; it answers once `on_stop()` ended
   (`on_stop_error` when it failed). `mod_list`: `id` (one per start),
-  state (`starting`, `running`, `held`, `waiting`, `paused`, `stopping`,
+  state (`starting`, `running`, `waiting`, `paused`, `stopping`,
   `off`, `stopped`), `waiting` (why; `restarting: <error>` during a
-  restart), `paused` (why), strikes, restarts, ticks run and skipped, uptime, `started_by`,
+  restart), `paused` (why), strikes, restarts, ticks run, `overruns` (and
+  `overrun_last_us`), `start_us` (`on_start()`'s time, not in the cost), uptime, `started_by`,
   per-tick cost (`cost_avg_us`, `cost_max_us`), note, `last_error`. At
   most 4 run at once.
-- **Budget:** `on_tick()` runs only when the tick's share
-  (`rl.budget_us()`) is at least 500 us and at least what the last
-  `on_tick()` took, else the tick is skipped: a costly mod gives way while
-  the agent's own calls wait. The mods together keep about half the tick
-  at most: once their last costs pass that, the newer mods skip the tick
-  (shown `held`).
-  Each tick `on_tick()` may run 2 ms at most (its call's deadline, fresh
-  each tick); past that the VM kills it (a strike). A yield is no strike:
-  `on_tick()` goes on next tick with a fresh 2 ms, and the next
-  `on_tick()` waits for it. Library helpers yield on their own before the
-  deadline, so a walk in `on_tick()` spreads over ticks instead of
-  overrunning, but the mod then runs that much less often.
+- **Budget:** `on_tick()` has 2 ms of Lua a tick, soft: past it the
+  row counts an `overrun` (the first one a `slow:` board event), never a
+  strike. Time inside engine calls never counts. The one time kill is the
+  hang guard: 500 ms of Lua on one tick without a yield (a strike). A
+  yield is no strike: `on_tick()` goes on next tick, and the next
+  `on_tick()` waits for it. `rl.budget_us()` is what is left of the 2 ms
+  and of the tick; library helpers yield on their own when it runs low,
+  so a walk in `on_tick()` spreads over ticks, but the mod then runs that
+  much less often. Once the tick's budget is spent no further call starts
+  that tick; the calls take turns starting first, so every mod still runs.
 - **Cost:** warm, a proxy's number, bool or enum field costs about 1.5 us,
   an object field about 4 us, a struct or array copy 12-15 us (plus its
   garbage); a raw `mem.read` about 1 us; `unreal.alive` about 1.5 us (a
@@ -43,13 +41,13 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   proxies from `on_start()` (`unreal.obj` once, not each tick).
 - **Find in `on_start()`, read in `on_tick()`:** library helpers that walk
   or yield (`unreal.pawn()`, `player_controller()`, `world()`, `find`,
-  `unreal.obj` by name) belong in `on_start()` (full deadline, may yield).
+  `unreal.obj` by name) belong in `on_start()` (may yield).
   Keep the refs as proxies there, and read each field and index each
   function once (a first meet looks names up and may yield). `on_tick()`
   then only does proxy reads and calls (`unreal.obj(x).Field`: one tick,
   never yields). `unreal.pawn()` yields even when warm and takes several
   ticks cold: in `on_tick()` the mod skips those ticks.
-- **Strikes:** an error or a deadline overrun is a strike and restarts the mod:
+- **Strikes:** an error or a hang guard kill is a strike and restarts the mod:
   `on_stop()` (best effort: a failing one doesn't stop the restart), then
   its text and `on_start()` again, after 0.5 s. A `stale_ref` (a map
   change) or an `agent` error restarts it free, backing off like a wait
@@ -97,7 +95,7 @@ A mod is Lua that runs every game tick, kept running by the agent until a
 -- mod_start{name = 'fly', chunk = <this>}: F toggles flying
 local function mode(move) return string.match(move.MovementMode.name, '[^:]*$') end
 local F = {Key = {KeyName = 'F'}}
-function on_start()                              -- full deadline: walks and lookups go here
+function on_start()                              -- may yield: walks and lookups go here
   local pawn = unreal.pawn()
   if not pawn then return 'not_ready', 'no pawn' end   -- loading or a menu: wait, no strike
   pc = unreal.obj(unreal.player_controller())

@@ -94,7 +94,7 @@ keeps resetting); a one-off write is `lua_write`. Find objects in
 |---|---|
 | install, check or update a prebuilt release | [setup](../../../docs/agents/setup.md), [update](../../../docs/agents/update.md) |
 | start an investigation, plan more than a few calls, or a reading shows no change | [references/method.md](references/method.md) |
-| write a chunk: `args`, ticks, yields, the deadline, a long loop, a script file | [references/chunks.md](references/chunks.md) |
+| write a chunk: `args`, ticks, yields, the hang guard, a long loop, a script file | [references/chunks.md](references/chunks.md) |
 | shape a result, hand a ref on, get a digest or `truncated`, or keep state in a session | [references/results-and-sessions.md](references/results-and-sessions.md) |
 | read Unreal objects, fields, FText, functions, an object's interfaces, DataTable or CurveTable rows (`unreal.rows`), find which class has a field or what an obfuscated one means, which virtuals a class overrides, or run a scan (`field_find`, `census`, `name_find`, `refs`, `owner`, `route`, `exec_entries`), or dump or grep the SDK (`sdk_dump`) or assets (`assets_export`) | [references/unreal.md](references/unreal.md) |
 | ask about tags (from a native tag to the code using it), attributes, "why can't I do X", replication, a native interface getter, Blueprint or anim logic, or which Blueprints call a function | [references/unreal-systems.md](references/unreal-systems.md) |

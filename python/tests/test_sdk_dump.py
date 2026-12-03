@@ -315,7 +315,7 @@ def test_one_state_dumps_to_one_file_and_a_failed_write_leaves_the_old_one(fake,
     assert sorted(os.listdir(home / 'sdk')) == [os.path.basename(path)]   # the temp file is gone
 
 
-def test_a_page_killed_at_its_deadline_is_read_again_a_bounded_number_of_times(fake, home):
+def test_a_page_killed_by_the_hang_guard_is_read_again_a_bounded_number_of_times(fake, home):
     types, enums = _world()
     pages = _serve(fake, types, enums)
     serve_page = fake.handlers[export.SDK_PAGE_CHUNK]
@@ -326,7 +326,7 @@ def test_a_page_killed_at_its_deadline_is_read_again_a_bounded_number_of_times(f
         if kills.get(after):
             kills[after] -= 1
             pages.append((after, None))
-            return Error('limit', 'deadline (4000 us)')
+            return Error('limit', 'hang guard: 500 ms of Lua on one tick without a yield')
         return await serve_page(request, conn)
     fake.on(export.SDK_PAGE_CHUNK, stalls)
     summary = _dump(fake)
@@ -334,7 +334,7 @@ def test_a_page_killed_at_its_deadline_is_read_again_a_bounded_number_of_times(f
     assert [after for after, _ in pages] == [0, 2, 2, 2, 4]
 
     kills[2] = export.SDK_PAGE_RETRIES + 1   # one more than the retries: the error stands
-    with pytest.raises(CallFailed, match=r'deadline \(4000 us\)') as info:
+    with pytest.raises(CallFailed, match=r'hang guard: 500 ms') as info:
         _dump(fake)
     assert info.value.kind == 'limit'
 
@@ -345,7 +345,7 @@ def test_a_page_killed_at_its_deadline_is_read_again_a_bounded_number_of_times(f
     del pages[:]
     with pytest.raises(CallFailed, match='max_bytes'):
         _dump(fake)
-    assert pages == [(0, 'big')]   # only a deadline kill is retried
+    assert pages == [(0, 'big')]   # only a hang guard kill is retried
 
 
 def test_no_game_thread_tick_is_a_clear_error(fake, home):
@@ -419,13 +419,13 @@ def test_the_globals_row_is_replaced_whole_by_a_rerun_and_kept_when_the_call_fai
     assert third['globals_error'] == 'runtime: mem.search: boom; the file keeps its old globals row'
     assert _rows(path)[0] == rows[0]
 
-    # A deadline kill is read again, as a page is.
+    # A hang guard kill is read again, as a page is.
     kills = [2]
 
     async def stalls(request, conn):
         if kills[0]:
             kills[0] -= 1
-            return Error('limit', 'deadline (4000 us)')
+            return Error('limit', 'hang guard: 500 ms of Lua on one tick without a yield')
         return _globals(world=0x5a0030)
     fake.on(export.SDK_GLOBALS_CHUNK, stalls)
     fourth = _dump(fake)

@@ -19,7 +19,7 @@ reader for field offsets and header consistency checks.
 ## The board
 
 Beside its status section the agent publishes a second section,
-`Local\\<prefix>-<pid>-board3` (the layout's number last): every named session and a ring of recent
+`Local\\<prefix>-<pid>-board4` (the layout's number last): every named session and a ring of recent
 events, for any observer (a console, a GUI, a monitor). Map it with
 `FILE_MAP_READ` only. Reading it needs no pipe, takes no connection slot,
 runs no call and costs the target nothing. Only the live agent writes it.
@@ -35,7 +35,7 @@ escape or strip control characters before showing them. The section is
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u32 | magic `0x64624C52` ("RLbd"); 0 while a new generation rewrites the header |
-| 4 | u32 | layout: 3 |
+| 4 | u32 | layout: 4 |
 | 8 | u32 | size of the whole section in bytes |
 | 12 | u32 | pid |
 | 16 | u32 | generation (the status section's, of the agent writing the rows) |
@@ -60,28 +60,29 @@ and shows its mod's state:
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u32 | lock (the row's seqlock word) |
-| 4 | u32 | state: 0 free, 1 queued, 2 running, 3 idle, 4 closing; a tick mod: 5 starting, 6 running, 7 waiting (a restart too), 8 paused (no game tick, a starting mod too), 9 stopping, 10 off, 11 held (running, held back this tick: the mods' half of the tick is full) |
+| 4 | u32 | state: 0 free, 1 queued, 2 running, 3 idle, 4 closing; a tick mod: 5 starting, 6 running, 7 waiting (a restart too), 8 paused (no game tick, a starting mod too), 9 stopping, 10 off |
 | 8 | u64 | owner: the owning connection's id |
 | 16 | u64 | calls started in the session |
 | 24 | u64 | ticks a call of it ran on (a tick mod: ticks `on_tick` ran) |
 | 32 | u64 | the agent tick it last ran on |
-| 40 | u32 | cost of its last tick, microseconds |
+| 40 | u32 | cost of its last tick, microseconds (a tick mod: its `on_tick` slices only, never `on_start`) |
 | 44 | u32 | average cost per tick over its last 2 to 4 seconds of running |
 | 48 | u32 | the most one tick cost over the same time |
 | 52 | u16 | a tick mod's strikes (3 turn it off) |
 | 54 | u16 | a tick mod's restarts |
 | 56 | 64 bytes | session name |
 | 120 | 96 bytes | note (what the session last set with `rl.note`) |
-| 216 | u64 | a tick mod's ticks skipped (too little of the tick left) |
+| 216 | u32 | a tick mod's overruns: `on_tick` slices that ran past its Lua budget (soft: no strike) |
+| 220 | u32 | a tick mod's `on_start` time, microseconds (not in the costs) |
 | 224 | u64 | a tick mod's start, as `GetTickCount64`; 0 for other sessions |
-| 232 | 96 bytes | a tick mod's reason: why it waits, pauses or is held, or its last error when off |
+| 232 | 96 bytes | a tick mod's reason: why it waits or pauses, or its last error when off |
 
 **Event** at seq `s` (offset 5,344 + 256 (s mod 256), 256 bytes):
 
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u32 | lock (the event's seqlock word) |
-| 4 | u32 | kind: 1 agent (an event, a failed check, or a host line such as `autoload: ...`), 2 call failed, 3 session open, 4 session close, 5 note, 6 tick mod (started, running, waiting, ready, paused, resumed, restart, off, stopping, stopped) |
+| 4 | u32 | kind: 1 agent (an event, a failed check, or a host line such as `autoload: ...`), 2 call failed, 3 session open, 4 session close, 5 note, 6 tick mod (started, running, waiting, ready, slow (its first overrun), paused, resumed, restart, off, stopping, stopped) |
 | 8 | u64 | seq: which event the slot holds |
 | 16 | u64 | the agent tick it happened on |
 | 24 | u64 | when, as `GetTickCount64` |
@@ -90,7 +91,7 @@ and shows its mod's state:
 
 **Reading a header:** read magic and generation; not the magic: no agent
 yet, retry later. Copy the fields, read magic and generation again: both
-unchanged, the copy is whole, else retry. A layout other than 3 or a size
+unchanged, the copy is whole, else retry. A layout other than 4 or a size
 below 70,880: refuse to read it.
 
 **Reading a row or an event (seqlock):** read its lock word; odd means a
@@ -119,7 +120,7 @@ the newer one writes it; when that one writes another layout, its board
 has another name. A process that exits leaves the board readable only while
 you hold it: check the process (a `SYNCHRONIZE` handle), not the board.
 To find every board, list the session's named objects for sections whose
-names end in `-board` and a number, the layout: `<prefix>-<pid>-board3`.
+names end in `-board` and a number, the layout: `<prefix>-<pid>-board4`.
 
 **Versioning:** the layout number changes with any change to this layout,
 and is in the section's name, so builds of two layouts in one process each

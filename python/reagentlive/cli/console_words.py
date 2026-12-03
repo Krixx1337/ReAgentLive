@@ -69,9 +69,9 @@ def mods_folder(agent: dict) -> str:
 
 # Problems: a mod's error (its `off` event, its row's reason `<kind>: <message>`, a restart's message) as
 # (verb, what, hint). Raw texts: the Lua compiler's and runtime's `<file>:<line>: <message>`, the supervisor's
-# `mod: ...` and `deadline (...)`, `agent memory...`, and the autoload host's `autoload: <file> <why>`.
+# `mod: ...` and `hang guard: ...`, `agent memory...`, and the autoload host's `autoload: <file> <why>`.
 ERROR_KINDS = ('compile', 'runtime', 'stale_ref', 'fault', 'unavailable', 'limit', 'agent', 'helper')
-HINTS = ('; if the target is not ready', '; on_tick ran past its deadline')   # the supervisor's, cut off
+HINTS = ('; if the target is not ready',)   # the supervisor's, cut off
 AT_LINE = re.compile(r'^([^:\s]+):(\d+): (.*)$')
 SYNTAX = re.compile(r" near (?:'.*'|<eof>)$")   # the Lua parser ends every syntax error so
 STEPS = {'its text': 'load', 'on_start': 'start', 'on_tick': 'run a frame', 'on_stop': 'stop'}
@@ -115,8 +115,8 @@ def explain(raw: str, strikes: int = 0) -> tuple[str, str, str]:
     found = re.match(r'^mod: (its text|on_start|on_tick|on_stop) ran past its (\d+) ms cap', text)
     if found:
         return 'stopped', f'the mod took too long to {STEPS[found[1]]} (over {int(found[2]) / 1000:g} s)', CHECK_HINT
-    if text.startswith('deadline ('):
-        return 'stopped', "the mod was too slow for the game's frame", CHECK_HINT
+    if text.startswith('hang guard: '):
+        return 'stopped', 'the mod froze the game (it ran half a second in one frame)', CHECK_HINT
     if text.startswith('agent memory'):
         return 'stopped', 'out of memory', 'Remove a mod, then re-inject.'
     found = AT_LINE.match(text)
@@ -174,7 +174,10 @@ def mod_status(row: dict, symbols: dict) -> tuple[str, str, str]:
     again = f' (restarted {restarts} time{"s" if restarts != 1 else ""})' if restarts else ''
     if state == 'running':
         up = span(row.get('uptime_ms'))
-        return 'ok', 'running' + (f' {symbols["dot"]} {up}' if up else '') + again, 'ok'
+        text = 'running' + (f' {symbols["dot"]} {up}' if up else '') + again
+        if row.get('overruns'):   # soft: never a strike, a note
+            return 'ok', text + ', slow at times (it can make the game stutter)', 'warn'
+        return 'ok', text, 'ok'
     if state == 'starting':
         return 'idle', 'starting...', ''
     if state == 'paused':
@@ -184,8 +187,6 @@ def mod_status(row: dict, symbols: dict) -> tuple[str, str, str]:
         if reason.startswith('restarting'):
             return 'wait', f'had a problem, restarting ({row.get("strikes") or 0} of {MAX_STRIKES})', 'warn'
         return 'wait', 'waiting: ' + ('not ready yet' if reason in ('', 'not ready') else reason) + again, 'warn'
-    if state == 'held':
-        return 'wait', 'slowed down: mods are using a lot of the frame', 'warn'
     if state == 'off':
         return 'error', problem(reason, row.get('strikes') or 0) if reason else 'stopped', 'error'
     if state == 'stopping':
@@ -204,7 +205,7 @@ def mod_rows(agent: dict) -> list[dict]:
 
 def impact(agent: dict) -> tuple[str, str] | None:
     """(text, level) for the mods' share of a 60 fps frame, or None when no mod runs."""
-    if not any(row['state'] in ('running', 'held') for row in mod_rows(agent)):
+    if not any(row['state'] == 'running' for row in mod_rows(agent)):
         return None
     share = 100 * (agent.get('mod_cost_us') or 0) / FRAME_US
     if share < 1:
@@ -387,7 +388,7 @@ class PlayerEvents:
         return False
 
     def _mod(self, game, session: str, name: str, text: str, level: str):
-        """A mod supervisor line: started by ..., running, ready, waiting[: R], paused: R, resumed,
+        """A mod supervisor line: started by ..., running, ready, slow: ..., waiting[: R], paused: R, resumed,
         restart strikes=N: E, off: E, stopping, stopped[; on_stop failed: E]."""
         key = (game, session)
         if text == 'started by the host':
@@ -397,6 +398,8 @@ class PlayerEvents:
         if text in ('running', 'ready'):
             self.strikes.pop(key, None)
             return 'ok', f'{name} is running', 'ok'
+        if text.startswith('slow: '):
+            return 'wait', f'{name} is slow at times: it can make the game stutter', 'warn'
         if text == 'waiting' or text.startswith('waiting: '):
             reason = text.partition(': ')[2]
             return 'wait', f'{name} is waiting' + (f': {reason}' if reason else ''), 'warn'

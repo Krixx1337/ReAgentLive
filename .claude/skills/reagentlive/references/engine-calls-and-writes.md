@@ -58,8 +58,8 @@ it. Arrays of strings or other memory-owning elements, and of structs
 the engine does not mark no-destructor and zero-constructed, are refused;
 a rewritten struct element keeps its unreflected bytes.
 
-A known-slow engine call (a save) overruns the default `deadline_us`,
-which is the 4 ms tick budget: pass a larger one (up to 50 ms).
+A known-slow engine call (a save) needs nothing: time inside engine
+calls never counts against a budget or the hang guard.
 
 ## Write traps
 

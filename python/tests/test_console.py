@@ -27,7 +27,7 @@ def agent(rows=(), **fields):
 
 def row(name, state, **fields):
     out = {'name': name, 'state': state, 'strikes': 0, 'restarts': 0, 'cost_avg_us': 12, 'cost_max_us': 30,
-           'uptime_ms': 5000, 'reason': '', 'note': '', 'owner': 0, 'calls': 3, 'ticks': 40, 'skipped': 4}
+           'uptime_ms': 5000, 'reason': '', 'note': '', 'owner': 0, 'calls': 3, 'ticks': 40, 'overruns': 0}
     out.update(fields)
     return out
 
@@ -61,12 +61,12 @@ def test_the_rich_screen_shows_the_header_the_mod_table_and_the_events():
 
 
 def test_the_rich_screen_verbose_columns_and_header():
-    snapshot = {'agents': [agent([row('mod:fly', 'running'), row('scan', 'idle', owner=3, calls=9)])]}
+    snapshot = {'agents': [agent([row('mod:fly', 'running', overruns=4), row('scan', 'idle', owner=3, calls=9)])]}
     out = recording()
     out.print(console_rich.screen(snapshot, console.Events(), prefix=None, pid=None, verbose=True))
     text = out.export_text()
     assert 'every prefix' in text and 'gen 1' in text and 'endpoint e' in text and 'connections 1' in text
-    for title in ('OWNER', 'CALLS', 'TICKS', 'SKIPPED'):
+    for title in ('OWNER', 'CALLS', 'TICKS', 'OVERRUNS'):
         assert title in text
     fly = next(line for line in text.splitlines() if 'mod:fly' in line).split()
     assert fly[fly.index('agent'):fly.index('agent') + 4] == ['agent', '3', '40', '4']
@@ -74,9 +74,9 @@ def test_the_rich_screen_verbose_columns_and_header():
 
 def test_states_and_errors_are_coloured():
     table = console_rich.sessions([row('mod:a', 'running'), row('mod:b', 'paused'), row('mod:c', 'off', strikes=3),
-                                   row('mod:d', 'starting'), row('mod:e', 'held'), row('mod:f', 'waiting')], False)
+                                   row('mod:d', 'starting'), row('mod:f', 'waiting')], False)
     states = table.columns[1]._cells
-    assert [cell.spans[0].style for cell in states] == ['green', 'yellow', 'bold red', 'cyan', 'yellow', 'yellow']
+    assert [cell.spans[0].style for cell in states] == ['green', 'yellow', 'bold red', 'cyan', 'yellow']
     assert table.columns[2]._cells[2].spans[0].style == 'red'   # 3 strikes
     events = console.Events()
     events.add(event('call_failed', 'runtime: boom', 'mod:a'), 0)

@@ -35,7 +35,7 @@ local function two_pages(a, what)
 end
 
 -- The ue library's yield (unreal._.breathe): it yields before a step could
--- outrun the deadline and waits for the game thread; a stand-in run with
+-- outrun the tick's budget and waits for the game thread; a stand-in run with
 -- no library (a test's fake engine) yields on a plain margin.
 local breathe = unreal and unreal._ and unreal._.breathe or function()
   if rl.budget_us() < 1500 then rl.yield() end

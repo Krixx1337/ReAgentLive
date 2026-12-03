@@ -78,6 +78,8 @@ your mods work:
 | Not connected to the game | Re-inject. If it keeps happening, the game may not be supported yet. |
 | waiting: the game is loading | Nothing: the mod goes on when the game runs again. |
 | had a problem, restarting (1 of 3) | Nothing yet: the mod restarts on its own; after 3 errors it stops. |
+| slow at times (it can make the game stutter) | The mod does a lot in one frame. It keeps running; ask your AI to spread its work over frames. |
+| the mod froze the game | The mod ran half a second in one frame and was restarted. Check it or ask your AI to fix it. |
 | anything else | Ask your AI to look at it. |
 
 ### Turn the window off or on

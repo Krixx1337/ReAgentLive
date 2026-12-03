@@ -89,19 +89,6 @@ def failed(request_id: int, kind: str, message: str) -> dict:
     return {'request_id': request_id, 'ok': False, 'error': {'kind': kind, 'message': message}}
 
 
-DEADLINE_HINT = ('; the chunk held one tick that long: yield in a long loop (if rl.budget_us() < 1000 then '
-                 'rl.yield() end) or narrow it (fewer rows or objects a call) before raising deadline_us, since a '
-                 'chunk that does not yield then holds one frame that long')
-
-
-def deadline_hint(envelope: dict):
-    """A deadline failure's message, with what to try first appended (the agent's own text kept in front)."""
-    error = envelope.get('error')
-    if (not envelope.get('ok') and isinstance(error, dict) and error.get('kind') == 'limit'
-            and str(error.get('message', '')).startswith('deadline (') and DEADLINE_HINT not in error['message']):
-        error['message'] += DEADLINE_HINT
-
-
 def text_hash(text: str) -> str:
     return hashlib.sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()[:16]
 
@@ -346,7 +333,7 @@ class Client:
     # Calls
     async def run(self, *, chunk: str | None = None, file=None, args=None, session: str | None = None,
                   close: bool = False, mutating: bool = False, keep_last: bool = False, timeout: float | None = None,
-                  deadline_us: int = 0, max_bytes: int = 0, max_rows: int = 0,
+                  max_bytes: int = 0, max_rows: int = 0,
                   sources: list[Source] | None = None, preamble: str | None = None) -> Outcome:
         """Runs one call to its end. Never raises for the call's own failure: the outcome's envelope says it.
         `args` go as they are (frontends convert hex text with `convert_args`); `keep_last` leaves a named
@@ -372,7 +359,7 @@ class Client:
                 library = library + [Source('names', 'names', prelude.text, text_hash(prelude.text))]
             body = run_body(chunk=chunk, files=[(source.name, source.text) for source in library + outcome.sources],
                             args=list(args or []), session=session or None, close=close, mutating=mutating,
-                            keep_last=keep_last, deadline_us=deadline_us, max_bytes=max_bytes, max_rows=max_rows)
+                            keep_last=keep_last, max_bytes=max_bytes, max_rows=max_rows)
             try:
                 encoded = encode(body)
             except (TypeError, ValueError, OverflowError) as error:
@@ -415,7 +402,6 @@ class Client:
                     outcome.notices.append(f"loaded the host's names map into the agent ({total} bytes; it stays "
                                            'there for later calls)')
             outcome.envelope, outcome.bytes = envelope, size
-            deadline_hint(envelope)
             if session and library and envelope.get('ok') and self.connection is connection:
                 self.library_loaded[session] = library_hash
         except CallFailed as error:

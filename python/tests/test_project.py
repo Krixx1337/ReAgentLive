@@ -127,8 +127,7 @@ def test_the_server_starts_with_a_project_and_no_agent(project):
     assert answer.is_error and error_of(answer.content[0].text)['kind'] == 'agent'
 
 
-def test_a_host_verb_runs_under_its_deadline_unless_the_call_gives_one(fake, project):
-    from reagentlive.verbs.project import HOST_DEADLINE_US
+def test_a_host_verb_takes_no_deadline(fake, project):
     loaded = load(str(project), reserved())
 
     async def go():
@@ -136,11 +135,11 @@ def test_a_host_verb_runs_under_its_deadline_unless_the_call_gives_one(fake, pro
         server = build(Pool.of(Tools(client, CallLog('', client='mcp'))), project=loaded)
         try:
             async with McpClient(server) as mcp:
+                tools = {tool.name: tool for tool in (await mcp.list_tools()).tools}
                 await mcp.call_tool('where', {})
-                await mcp.call_tool('where', {'deadline_us': 12000})
-                return await mcp.call_tool('where', {'deadline_us': 0})
+                return tools['where']
         finally:
             await client.close()
-    refused = asyncio.run(go())
-    assert [request.body.get('deadline') for request in fake.requests] == [HOST_DEADLINE_US, 12000]
-    assert refused.is_error and 'deadline_us must be at least 1' in refused.content[0].text
+    where = asyncio.run(go())
+    assert 'deadline_us' not in where.input_schema.get('properties', {})
+    assert [request.body.get('deadline') for request in fake.requests] == [None]

@@ -55,10 +55,6 @@ misses; take the suggestion, or `describe` / `unreal.fields` /
 - `unreal.obj: Location is a frozen copy of a Vector struct`: a read value
   is a copy; write with `unreal.set` (lua_write). `a proxy reads only`:
   the same for `p.Field = v`.
-- `limit` `unreal.obj: N us left of this call's deadline on this tick`:
-  the chunk spent its deadline on this tick before the read; `rl.yield()`
-  then read again (values read before may differ), or read less per chunk.
-  A call whose `deadline_us` is under 500 never has room: raise it.
 
 ## Error kinds
 
@@ -71,14 +67,14 @@ The same refusal three times: stop and fix the call, never retry it again.
 | `stale_ref` | The object is gone or replaced: find it again |
 | `fault` | Unreadable memory: check the address. A backstop fault closed the session (the next call says so); its message names the op it hit in (or the last op entered), its traceback the chunk's line, and "inside the agent's own code" means the agent faulted, not your chunk's logic: report it, don't rework the chunk |
 | `unavailable` | Not on the game thread (no engine tick yet, or none for a while: `game_thread` `action="find"`, then `action="arm"` when the host allows; a loading screen pauses it, so call again first), the module not ready, or a layout group off: wait, use core reads, or report the group's reason |
-| `limit` | The deadline, a memory cap, the result's caps or the timeout: narrow the chunk or yield first; raise the limit last |
+| `limit` | The hang guard, a memory cap, the result's caps or the timeout: narrow the chunk or yield first; raise the limit last |
 | `agent` | Replaced, stalled or gone: rerun. `no agent: inject the DLL`: the target has no agent; injecting it is the user's step, so ask. `agents are live` or `names 2 agents`: pick one from the list as `target`. `the target process N exited`: the game closed or crashed; once the user starts it again with the agent, the next call connects (a notice says so). `reloading`: the server restarted its Python during the call, which may have run: check before rerunning a write. `failed to load`: the server's Python has an error (the message quotes it); after the fix the next call retries |
 | `helper` | The code helper crashed or timed out; it restarts on the next call: rerun, or narrow the call |
 
-`deadline (N us)`: the chunk held one tick that long. Yield in your own
-loop (`if rl.budget_us() < 1000 then rl.yield() end`) or ask for less a
-call (`n`, `max`, fewer objects) before raising `deadline_us`: a chunk
-that does not yield then holds one frame of the game that long.
+`hang guard: 500 ms of Lua on one tick without a yield`: the chunk held
+one frame of the game that long. Yield in your own loop
+(`if rl.budget_us() < 1000 then rl.yield() end`) or ask for less a call
+(`n`, `max`, fewer objects). There is no limit to raise.
 
 ## Tick mods
 
@@ -94,7 +90,7 @@ that does not yield then holds one frame of the game that long.
 - `mod: sessions belong to the agent's tick mods`: a call into a `mod:`
   session; use `mod_list`, `mod_stop` or `rl.note` from the mod.
 - `mod_list` `state: off` with `strikes: 3`: its `last_error` is the third
-  error or overrun (`deadline (N us)`: `on_tick` did too much in a tick);
+  error (`hang guard: ...`: `on_tick` ran half a second without a yield);
   fix the mod and `mod_start` it again (an off row gives way). A mod that stays `paused`: no game-thread tick (the tick
   is disarmed, or a loading screen); it resumes with the ticks.
 - `on_stop_error`: `on_stop` failed, so its undo may not have run: check

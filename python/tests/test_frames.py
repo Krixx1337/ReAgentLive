@@ -37,9 +37,9 @@ def test_a_long_request_splits_into_chunk_frames():
 def test_run_body_keeps_only_what_says_something():
     assert run_body(chunk='c') == {'chunk': 'c'}
     full = run_body(files=[('a.lua', 'x=1')], chunk='c', args=[1], session='s', close=True, mutating=True,
-                    deadline_us=10, max_bytes=20, max_rows=30)
+                    max_bytes=20, max_rows=30)
     assert full['files'] == [{'name': 'a.lua', 'text': 'x=1'}]
-    assert full['deadline'] == 10 and full['max_rows'] == 30
+    assert 'deadline' not in full and full['max_rows'] == 30
     with pytest.raises(ValueError):
         run_body()
 

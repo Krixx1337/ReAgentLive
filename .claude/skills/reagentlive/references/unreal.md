@@ -157,8 +157,7 @@ return {hp = pawn.Health, x = loc.X, team = pawn.PlayerState.TeamId}
   4 us, a struct or array copy in 12-15 us; an engine call costs far more
   (the tick mods reference has the numbers).
 - Reads are live, never cached, and never split: a read or call runs on
-  one tick, and one starting with too little of this call's deadline left
-  raises `limit` (`rl.yield()`, then read again). Before it, a type or
+  one tick. Before it, a type or
   function met first and a name or object-name input (`Tag = 'Hero'`) are
   looked up, which may yield; `unreal.obj` by name may too (a table walk).
 - `unreal.ref(p)` gives the ref for `ue.*` primitives; every `unreal.*`

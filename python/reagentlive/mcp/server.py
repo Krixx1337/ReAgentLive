@@ -46,7 +46,7 @@ CHEAT_SHEET = """Run Lua 5.5 in the target process; the result comes back as one
 - chunk: Lua text; `...` are `args` (pass addresses as args, never spliced into code; "0x..." text in args arrives as an integer, "'0x..." as that text). file: a .lua path or a list of them, run in order before chunk; tracebacks name file:line.
 - Return a value, or rl.emit(row) rows (false once the result is full). session: a name keeps globals and `last` (the last call's whole value: refine a cut result with another chunk over it) between calls; omit for a one-off; close ends it. Parallel agents use distinct session names.
 - mem: read(a,n) -> bytes (string.unpack('<I4', s)); u8 u16 u32 u64 i8 i16 i32 i64 f32 f64 (a); ptr(a) (nil if no pointer); cstr(a[,max]) wstr(a[,max]); readable(a[,n]); region(a) (one a tick); regions{from,to,max} -> regions, next (a walk: loop on next); modules() -> [{name, base, size}]; sections(module) -> {base, size, sections = [{name, addr, size, writable, executable}]}; search{pattern (raw bytes: '\\x48\\x8b' or string.pack('<I8', p)) or text = 'abc', from, to, align, max} -> {hits, done, next, scanned, note} (done false: go on from next). An unreadable read raises fault: pcall it or check readable.
-- rl: emit(row) yield() budget_us() deadline_us() tick() time_us() on_game_thread() bin(s) limit(message, level) describe(filter). A chunk runs on one tick under its deadline; a long loop: if rl.budget_us() < 200 then rl.yield() end (rl.yield continues next tick).
+- rl: emit(row) yield() budget_us() tick() time_us() on_game_thread() bin(s) limit(message, level) describe(filter). A long loop: if rl.budget_us() < 200 then rl.yield() end (continues next tick). 500 ms of Lua on one tick without a yield is killed; engine calls never count.
 - No io, os, debug or require. describe lists every op with its signature, including module ops (ue.* when loaded).
 - Library (in every chunk): the typed tools are unreal.find{...}, unreal.get(x, path), unreal.each{...} (no bare find or get; find and each return the rows list first, then more and note, not the tools' {rows} wrapping); also unreal.*, native.*, shape.*, diff.*: describe (filter "unreal") lists them.
 - Errors: compile/runtime (fix the chunk), stale_ref (find it again), fault (check the address), unavailable (wait, or core ops), limit (narrow it, or raise the limit; the message names which), agent (rerun: replaced, stalled or gone).
@@ -132,21 +132,22 @@ IDA_WORKSPACE_TEXT = ("The IDA database to open for the target build: mode share
 MOD_START_TEXT = ("Starts a tick mod the agent runs until a mod_stop, whoever started it, across this server's "
                   'restarts: Lua (chunk and/or file) defining on_tick(), and optionally on_start() and on_stop(), '
                   'in its own session mod:<name> through the writing path (it may write: announce it as for '
-                  'lua_write, once; the mod then runs unasked). on_tick() runs once a game tick while the tick has '
-                  'room, at most 2 ms a tick (a yield is no strike, but skips ticks): find objects (unreal.pawn(), '
+                  'lua_write, once; the mod then runs unasked). on_tick() runs once a game tick with a 2 ms budget of Lua '
+                  'time (soft: an overrun is counted on its row, never a strike; engine calls do not count): find objects (unreal.pawn(), '
                   "world(), find()) in on_start() and only read or call them through proxies in on_tick(). Return "
-                  "'not_ready' from either to wait without a strike. An error or a deadline overrun is a strike and "
+                  "'not_ready' from either to wait without a strike. An error (or 500 ms of Lua on one tick, the hang guard) is a strike and "
                   'restarts it (on_stop(), then its text and on_start() again), 3 strikes turn it off; a failure in '
                   'the first second turns it off at once. It runs on game ticks only: before the tick is armed or with '
                   'none (a loading screen) it pauses, saying why. At most 4 '
                   'run at once; replace: true stops one running under the name first. Answers once it left '
                   'starting: its row (running, waiting or paused), or the error that turned it off.')
-MOD_STOP_TEXT = ("Stops a tick mod, any client's (a read-only server too): its running call killed, then on_stop() "
-                 "with a full deadline, closing its session; '*' stops every mod. An off mod is only forgotten. "
+MOD_STOP_TEXT = ("Stops a tick mod, any client's (a read-only server too): its running call killed, then on_stop(), "
+                 "closing its session; '*' stops every mod. An off mod is only forgotten. "
                  'Answers once on_stop ended: the row, with on_stop_error when it failed.')
 MOD_LIST_TEXT = ('Every tick mod in the agent, whoever started it: id (one per start), state (starting, running, '
-                 'held, waiting, paused, stopping, off, stopped), why it waits (a restart too) or pauses, strikes, restarts, ticks run and skipped, uptime, '
-                 'started_by, per-tick cost (cost_avg_us, cost_max_us), note, last_error, on_stop_error.')
+                 'waiting, paused, stopping, off, stopped), why it waits (a restart too) or pauses, strikes, restarts, ticks run, '
+                 'overruns (on_tick past its 2 ms budget: soft) and overrun_last_us, uptime, started_by, per-tick cost '
+                 '(cost_avg_us, cost_max_us: on_tick only), start_us (on_start), note, last_error, on_stop_error.')
 
 TARGETS_TEXT = ('Every live agent on this machine, from its status section and board (no call): name (the exe '
                 'without .exe), pid, prefix, state, build, armed (a game tick in the last 2 s), mods (tick mods '
@@ -172,7 +173,6 @@ def chunk_schema() -> dict:
                                                          f'{MAX_TIMEOUT:g}); past it the call is cancelled.'},
             'max_chars': {'type': 'integer', 'minimum': 0, 'description': f'Result budget (default {DEFAULT_MAX_CHARS}; 0 none); '
                                                             'past it a digest stands for the value.'},
-            'deadline_us': {'type': 'integer', 'minimum': 0, 'description': 'The most the call holds one tick.'},
             'max_rows': {'type': 'integer', 'minimum': 0},
             'max_bytes': {'type': 'integer', 'minimum': 0},
         },
@@ -437,8 +437,7 @@ class Dispatch:
                 served, here = ', '.join(self.project.targets), tools.target.label if tools.target else 'no agent'
                 return self.refused(f'{name_} is a host verb for {served}, not {here}: '
                                     'name one of those as target')
-            return await tools.host_verb(verb, self.project.path(verb), arguments,
-                                         deadline_us=arguments.get('deadline_us'), **_call(arguments))
+            return await tools.host_verb(verb, self.project.path(verb), arguments, **_call(arguments))
         if name_ in CODE_TEXT:
             call = {key: arguments.pop(key) for key in ('live', 'timeout', 'max_chars') if key in arguments}
             return await tools.code_verb(name_.replace('_', '-'), arguments, **call)

@@ -126,24 +126,21 @@ class Tools:
 
     async def lua(self, tool: str, *, chunk: str | None = None, file=None, args=None, session: str | None = None,
                   close: bool = False, mutating: bool = False, timeout: float | None = None,
-                  max_chars: int | None = None, deadline_us: int = 0, max_rows: int = 0, max_bytes: int = 0,
+                  max_chars: int | None = None, max_rows: int = 0, max_bytes: int = 0,
                   preamble: str | None = None) -> Answer:
         outcome = await self.client.run(chunk=chunk, file=file, args=convert_args(list(args or [])),
                                         session=session, close=close, preamble=preamble,
-                                        mutating=mutating, timeout=timeout, deadline_us=deadline_us,
+                                        mutating=mutating, timeout=timeout,
                                         max_rows=max_rows, max_bytes=max_bytes)
         return self.answer(tool, outcome, session=session or None, kept=bool(session) and not close,
                             max_chars=max_chars, rename=True)
 
     async def host_verb(self, verb, paths: list[str], arguments: dict, *, session: str | None = None,
-                        timeout: float | None = None, max_chars: int | None = None,
-                        deadline_us: int | None = None) -> Answer:
-        """A project's verb (verbs/project.py HostVerb): its files with its mapped args, logged under its name,
-        under the verb's deadline unless the call gives one."""
+                        timeout: float | None = None, max_chars: int | None = None) -> Answer:
+        """A project's verb (verbs/project.py HostVerb): its files with its mapped args, logged under its name."""
         args = verb.args(arguments) if verb.args else []
         outcome = await self.client.run(file=list(paths), args=convert_args(list(args)), session=session,
-                                        mutating=verb.mutating, timeout=timeout,
-                                        deadline_us=deadline_us or verb.deadline_us)
+                                        mutating=verb.mutating, timeout=timeout)
         return self.answer(verb.name, outcome, session=session or None, kept=bool(session), max_chars=max_chars,
                             rename=True)
 
