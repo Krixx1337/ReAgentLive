@@ -75,6 +75,6 @@ def test_mcp_server_reconnects_to_the_next_target(prefix, targets):
         second = targets(prefix)
         ok, text = server.call('lua_read', {'chunk': 'return ...', 'args': [3]})
         assert ok and f'process {second.pid}' in text
-        assert server.call('lua_read', {'chunk': 'return ...', 'args': [4]}) == (True, '[4]')
+        assert server.value('lua_read', {'chunk': 'return ...', 'args': [4]}) == (True, '[4]')
     finally:
         server.kill()

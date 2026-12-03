@@ -25,6 +25,12 @@ line each.
 
 ### New
 
+- **One MCP server for every game:** the `reagentlive` server reaches every
+  agent on the machine, whatever DLL or prefix; a new game needs no config
+  change. `targets` lists them; every other tool takes `target` (exe name,
+  pid or `prefix:pid`), which may be left out with one agent live; each
+  answer names its target. A project's `verbs.py` may set `TARGETS` to
+  serve its own game only ([extensions](docs/extensions.md)).
 - **Mods keep running:** the agent runs tick mods itself, so a mod goes on
   after the AI session, MCP server or terminal that started it ends, until
   any client stops it (`mod_stop`, a read-only server too). Up to 4 at
@@ -96,6 +102,12 @@ line each.
 
 ### Breaking
 
+- **The MCP entry takes no `--prefix`:** remove the old `reagentlive` entry
+  and run setup again (or delete `--prefix <name>` from its args). With
+  several agents live, a call without `target` fails and lists them.
+- **`read` and `peek` take `at`**, not `target`, for the address or object.
+- **CLI:** `--prefix` and `--pid` only filter; pick an agent with
+  `--target`. `status` with several agents lists them in short.
 - **Re-inject the agent** built from this release: the console, live
   `mod_list` and `status` sessions read its board, which older agents
   lack.

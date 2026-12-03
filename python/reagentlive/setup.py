@@ -255,8 +255,8 @@ def console_settings(python: Path, on: bool | None = None) -> tuple[Path, dict]:
     return path, {**current, 'console': value, 'command': f'"{python}" -I -m reagentlive console'}
 
 
-def server_for(project: Path, release: Release, python: Path, profile: Profile, approval: str) -> dict:
-    args = ['-I', '-m', 'reagentlive', 'mcp', '--prefix', profile.prefix, '--project', str(project)]
+def server_for(project: Path, release: Release, python: Path, approval: str) -> dict:
+    args = ['-I', '-m', 'reagentlive', 'mcp', '--project', str(project)]   # every agent: no prefix
     if approval == 'read-only':
         args.append('--read-only')
     return {'type': 'stdio', 'command': str(python), 'args': args,
@@ -267,10 +267,8 @@ def managed_server(entry: dict, project: Path) -> bool:
     # Match our launcher and workspace before replacing a same-named entry.
     args = entry.get('args')
     command = entry.get('command')
-    return (isinstance(args, list) and len(args) >= 8
-            and args[:5] == ['-I', '-m', 'reagentlive', 'mcp', '--prefix']
-            and isinstance(args[5], str) and args[5] in PREFIXES
-            and args[6:8] == ['--project', str(project)]
+    return (isinstance(args, list) and len(args) >= 6
+            and args[:6] == ['-I', '-m', 'reagentlive', 'mcp', '--project', str(project)]
             and isinstance(command, str)
             and Path(command).is_absolute()
             and Path(command).is_relative_to(project / '.reagentlive/venvs'))
@@ -510,7 +508,7 @@ def run(args: argparse.Namespace) -> dict:
     record = {**current, 'runtime_dir': str(release.root), 'release_version': release.version,
               'profile': profile.name, 'prefix': profile.prefix, 'python': str(python),
               'loader': loader, 'approval': approval, 'client': client}
-    server = server_for(project, release, python, profile, approval)
+    server = server_for(project, release, python, approval)
     result = {'project': str(project), 'record': str(path), 'release': release.version,
               'profile': profile.name, 'prefix': profile.prefix,
               'dll': str(release.root / profile.dll), 'loader': loader, 'client': client,
@@ -544,8 +542,7 @@ def run(args: argparse.Namespace) -> dict:
         if args.command == 'update' or (current.get('profile') and current.get('profile') != profile.name):
             result['restart'] = 'Restart the MCP client and any target using the old DLL before loading this DLL.'
         if current.get('client') == 'manual' and any(record[key] != current.get(key)
-                                                     for key in ('client', 'python', 'runtime_dir', 'approval',
-                                                                 'profile', 'prefix')):
+                                                     for key in ('client', 'python', 'runtime_dir', 'approval')):
             result['manual_cleanup'] = ('Remove the previous manual registration when switching clients. '
                                         'If continuing to use it, replace its configuration with mcp.server.')
     return result

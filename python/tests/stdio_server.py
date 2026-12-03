@@ -36,6 +36,21 @@ def env(**extra) -> dict:
     return out
 
 
+def untargeted(answer: tuple[bool, str]) -> tuple[bool, str]:
+    """An answer's (ok, text) with the `target` key the server heads it with taken out."""
+    ok, text = answer
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return answer
+    if isinstance(doc, dict) and 'target' in doc:
+        del doc['target']
+        if list(doc) == ['result']:
+            doc = doc['result']
+        text = json.dumps(doc, ensure_ascii=False, separators=(',', ':'))
+    return ok, text
+
+
 def command(*args) -> list[str]:
     return [sys.executable, '-m', 'reagentlive', 'mcp', *args]
 
@@ -132,6 +147,10 @@ class Server:
 
     def call(self, name: str, arguments: dict | None = None, timeout: float = 20.0) -> tuple[bool, str]:
         return self.text_of(self.rpc('tools/call', {'name': name, 'arguments': arguments or {}}, timeout))
+
+    def value(self, name: str, arguments: dict | None = None, timeout: float = 20.0) -> tuple[bool, str]:
+        """call's answer without the `target` that heads it: the value's own JSON text."""
+        return untargeted(self.call(name, arguments, timeout))
 
     def tools(self) -> list[str]:
         return [tool['name'] for tool in self.rpc('tools/list')['result']['tools']]

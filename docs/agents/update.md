@@ -56,7 +56,7 @@ old bundles only once nothing uses them.
 - Restart or reload the MCP client.
 - IDA: run `python -I <checkout or bundle>\ida\ida_setup.py`; on `stale`
   rerun it with `--install`. In an open IDA, `rl.reload()` or restart it.
-- Check: `status --prefix <prefix>` (checkout), or `setup.ps1 -Action
+- Check: `status` (checkout), or `setup.ps1 -Action
   Check` from the new bundle, with `-Live` once the user loaded the DLL.
 
 ## Report

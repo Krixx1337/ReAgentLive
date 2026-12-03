@@ -17,8 +17,9 @@
     python -m reagentlive mcp [--read-only]
     python -m reagentlive <engine command> ...             each engine module's own (engines.py)
 
-Every command takes --pid (else the one process with a live agent) and
---prefix (the host's status-section prefix), and --project (a host's verbs and scripts folder). A CLI run is its own connection,
+Every command takes --target (the agent: its exe name without .exe, its pid or prefix:pid; may be left
+out with one agent live; verbs/targets.py), --prefix and --pid (filters: only agents under that prefix or in
+that process count), and --project (a host's verbs and scripts folder). A CLI run is its own connection,
 so it names no session: nothing outlives it. A code verb takes the verb's args as
 key=value (save.file=x.jsonl nests; values are hex, numbers, JSON or text, as
 run's args) and runs in the code helper on the cache's snapshots. Every command prints one JSON
@@ -40,12 +41,15 @@ from pathlib import Path
 
 from ..budget import DEFAULT_MAX_CHARS
 from ..budget.result import refusal
-from ..client.client import DROPPED, DEFAULT_PREFIX, DEFAULT_STALL, DEFAULT_TIMEOUT, Client, convert_args
+from ..client.client import DROPPED, DEFAULT_STALL, DEFAULT_TIMEOUT, Client, convert_args
+from ..client.snapshot import SnapshotCache
 from ..code import VERBS as CODE_VERBS
+from ..code.helper import Helper
 from .. import engines, identity, runtime
 from ..log import CallLog
 from ..runtime import ParentWatch
 from ..verbs import Tools
+from ..verbs.targets import Pool, TargetError
 from . import console
 
 
@@ -95,8 +99,10 @@ class Parser(argparse.ArgumentParser):
 
 def parser() -> argparse.ArgumentParser:
     common = Parser(add_help=False)
-    common.add_argument('--pid', type=int, help='the target process (default: the one with a live agent)')
-    common.add_argument('--prefix', default=DEFAULT_PREFIX, help=f'the status-section prefix (default {DEFAULT_PREFIX})')
+    common.add_argument('--target', default=None,
+                        help='the agent: exe name without .exe, pid or prefix:pid (default: the one live agent)')
+    common.add_argument('--pid', type=int, help='only agents in this process count')
+    common.add_argument('--prefix', default=None, help='only agents under this status-section prefix count')
     common.add_argument('--stall', type=float, default=DEFAULT_STALL,
                         help=f'seconds without a tick before a waiting call fails (default {DEFAULT_STALL:g})')
     common.add_argument('--project', default=None, help="a host's folder: its verbs.py and lua/ scripts")
@@ -226,12 +232,13 @@ def tool_args(pairs: list[str], arguments: str | None, schema: dict) -> dict:
     return out
 
 
-async def call_tool(args, tools):
+async def call_tool(args, pool):
     """`tool`: one MCP tool through the server's dispatch, or the list of them; an int is an exit code.
-    Read-only, as `run`, unless --write: a writing tool is refused without it."""
+    Read-only, as `run`, unless --write: a writing tool is refused without it. --target stands for the
+    tool's target when its args name none."""
     from ..mcp.server import Dispatch
-    every = Dispatch(tools, project=args.loaded_project)
-    dispatch = every if args.write else Dispatch(tools, read_only=True, project=args.loaded_project)
+    every = Dispatch(pool, project=args.loaded_project)
+    dispatch = every if args.write else Dispatch(pool, read_only=True, project=args.loaded_project)
     if args.list:
         print(json.dumps({'tools': [{'name': tool.name, 'description': tool.description,
                                      'input_schema': tool.input_schema,
@@ -253,6 +260,8 @@ async def call_tool(args, tools):
     except ValueError as error:
         usage(f'tool {args.name}: {error}')
         return 2
+    if args.target is not None and 'target' in schema['properties']:
+        arguments.setdefault('target', args.target)
     return await dispatch.call(args.name, arguments)
 
 
@@ -274,15 +283,46 @@ def load_project(args):
         raise SystemExit(2)
 
 
+def tools_maker(args, log: CallLog):
+    """make(prefix, pid) for a Pool: a Tools per agent, every one sharing one code helper and snapshot cache."""
+    helper, cache = Helper(), SnapshotCache()
+
+    def make(prefix: str, pid: int | None) -> Tools:
+        return Tools(Client(prefix, pid, stall=args.stall), log, helper=helper, cache=cache)
+    return make
+
+
+def pool_of(args, log: CallLog, project, *, named: bool = False) -> Pool:
+    """The agents this run sees (--prefix and --pid filter them), with the project's names where it serves."""
+    pool = Pool(tools_maker(args, log), prefix=args.prefix, pid=args.pid, named=named)
+    if project is not None:
+        pool.names, pool.serves = project.names, project.serves
+    return pool
+
+
 async def command(args) -> int:
-    async with Client(args.prefix, args.pid, stall=args.stall) as client:
-        tools = Tools(client, CallLog(args.log, client='cli'))
-        project = getattr(args, 'loaded_project', None)
-        tools.use_names(project.names if project else None)
+    project = getattr(args, 'loaded_project', None)
+    pool = pool_of(args, CallLog(args.log, client='cli'), project)
+    try:
+        if args.command in ('tool', 'status'):
+            from ..mcp.server import Dispatch
+            answer = (await call_tool(args, pool) if args.command == 'tool' else
+                      await Dispatch(pool, project=project).call('status', {'target': args.target}))
+            if isinstance(answer, int):
+                return answer
+            print(answer.text)
+            return 0 if answer.ok else 1
         try:
-            return await _command(args, tools, client)
-        finally:
-            await tools.close()
+            tools = await pool.resolve(args.target)
+        except TargetError as error:
+            if args.command == 'ida-workspace' and args.save and args.target is None and not await pool.agents():
+                tools = pool.detached_tools()   # a save alone needs no agent
+            else:
+                print(refusal('agent', str(error)))
+                return 1
+        return await _command(args, tools, tools.client)
+    finally:
+        await pool.close()
 
 
 async def _command(args, tools, client) -> int:
@@ -298,6 +338,10 @@ async def _command(args, tools, client) -> int:
             known = ', '.join(project.verbs) if project and project.verbs else 'none (give --project)'
             usage(f'no host verb {args.name!r}; verbs: {known}')
             return 2
+        if not project.serves(tools.target):
+            print(refusal('runtime', f'{args.name} is a host verb for {", ".join(project.targets)}, not '
+                                     f'{tools.target.label}: name one of those with --target'))
+            return 1
         try:
             verb_args = code_args(args.pairs)
         except ValueError as error:
@@ -319,10 +363,6 @@ async def _command(args, tools, client) -> int:
         answer = await tools.mod_stop('*' if args.all else args.name)
     elif args.command == 'mod':
         answer = await tools.mod_list(args.name)
-    elif args.command == 'tool':
-        answer = await call_tool(args, tools)
-        if isinstance(answer, int):
-            return answer
     elif args.command == 'ida-workspace':
         answer = await tools.ida_workspace(mode='fresh' if args.fresh else 'shared',
                                            seed=args.seed if args.fresh else None, addr=args.addr, save=args.save,
@@ -341,10 +381,8 @@ async def _command(args, tools, client) -> int:
                                  args=[parse_arg(text) for text in rest], mutating=args.write,
                                  timeout=args.timeout, max_chars=args.max_chars, deadline_us=args.deadline_us,
                                  max_rows=args.max_rows, max_bytes=args.max_bytes)
-    elif args.command == 'describe':
-        answer = await tools.describe(args.filter, examples=args.examples, max_chars=args.max_chars)
     else:
-        answer = await tools.status()
+        answer = await tools.describe(args.filter, examples=args.examples, max_chars=args.max_chars)
     print(answer.text)
     return 0 if answer.ok else 1
 
@@ -359,12 +397,12 @@ def utf8_output():
             stream.reconfigure(encoding='utf-8', errors='backslashreplace')
 
 
-def lost_sessions(client: Client):
-    """A worker the front restarted: the sessions its client named before (REAGENTLIVE_LOST_SESSIONS), so the
+def lost_sessions(pool: Pool):
+    """A worker the front restarted: the sessions its clients named before (REAGENTLIVE_LOST_SESSIONS), so the
     first call naming one says it is new and why."""
     try:
         lost = json.loads(os.environ.get('REAGENTLIVE_LOST_SESSIONS') or '{}')
-        client.lost_sessions.update(dict.fromkeys(lost.get('sessions') or [], str(lost.get('why') or DROPPED)))
+        pool.lost.update(dict.fromkeys(lost.get('sessions') or [], str(lost.get('why') or DROPPED)))
     except (ValueError, AttributeError, TypeError):
         pass
 
@@ -373,6 +411,9 @@ def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
     args = parser().parse_args(argv)
     if args.command == 'mcp':
+        if args.target is not None:
+            usage('mcp: --target is per call (each tool takes target); --prefix and --pid filter the agents')
+            return 2
         project = load_project(args)
         if not args.worker and not args.no_reload:
             from ..mcp import front
@@ -382,14 +423,12 @@ def main(argv=None) -> int:
         import anyio
 
         from ..mcp import build, serve
-        client = Client(args.prefix, args.pid, stall=args.stall)
+        pool = pool_of(args, CallLog(args.log, client='mcp'), project, named=True)
         if args.worker:
-            lost_sessions(client)
-        tools = Tools(client, CallLog(args.log, client='mcp'))
-        tools.loaded, tools.reload = identity.Loaded(args.project), 'auto' if args.worker else 'off'
-        tools.use_names(project.names if project else None)
-        server = build(tools, read_only=args.read_only, name=args.name, project=project, worker=args.worker)
-        anyio.run(functools.partial(serve, server, tools, ParentWatch(), worker=args.worker),
+            lost_sessions(pool)
+        pool.loaded, pool.reload = identity.Loaded(args.project), 'auto' if args.worker else 'off'
+        server = build(pool, read_only=args.read_only, name=args.name, project=project, worker=args.worker)
+        anyio.run(functools.partial(serve, server, pool, ParentWatch(), worker=args.worker),
                   backend_options={'loop_factory': runtime.Loop})
         return 0
     utf8_output()

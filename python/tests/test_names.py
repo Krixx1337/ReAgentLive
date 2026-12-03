@@ -19,7 +19,9 @@ from reagentlive.ue.export import readable_row
 from reagentlive.ue.verbs import GET_CHUNK, NATIVE_MEMBER_CHUNK
 from reagentlive.verbs import Tools
 from reagentlive.verbs.project import ProjectError, load as load_project
+from reagentlive.verbs.targets import Pool
 
+from conftest import result_of
 from fake_agent import Error
 
 
@@ -130,7 +132,7 @@ def mcp_session(fake, host, body):
         client = Client(fake.prefix, fake.pid, stall=5.0)
         tools = Tools(client, CallLog('', client='mcp'))
         tools.use_names(host)
-        server = build(tools)
+        server = build(Pool.of(tools))
         try:
             async with McpClient(server) as mcp:
                 return await body(mcp)
@@ -161,7 +163,7 @@ def test_the_server_sends_the_prelude_renames_results_and_appends_members(fake, 
     files = list(seen[0])
     assert files[-1] == 'names' and all(name.startswith('lib/') for name in files[:-1])
     assert 'P.names_use("names:' in seen[0]['names'] and '_aaa' not in seen[0]['names']   # the map stays out
-    assert json.loads(got.content[0].text) == {'names': {'Health': '_aaa'}, 'Health': 75, 'Plain': 1}
+    assert result_of(got.content[0].text) == {'names': {'Health': '_aaa'}, 'Health': 75, 'Plain': 1}
     assert not placed.is_error and json.loads(placed.content[0].text)['line'] == 'Pawn 0x548 u8 Phase 5f3a0000'
     host.native.fresh()
     assert [m.name for m in host.native.members] == ['Start', 'Phase']

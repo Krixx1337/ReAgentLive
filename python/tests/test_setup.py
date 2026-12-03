@@ -258,7 +258,7 @@ def test_profiles_select_matching_dll_prefix_and_live_check(workspace, tmp_path,
     assert result['profile'] == name
     assert result['prefix'] == prefix
     assert result['dll'] == str(release / dll)
-    assert result['mcp']['server']['args'][:6] == ['-I', '-m', 'reagentlive', 'mcp', '--prefix', prefix]
+    assert result['mcp']['server']['args'][:6] == ['-I', '-m', 'reagentlive', 'mcp', '--project', str(workspace)]
     record = json.loads((workspace / setup.RECORD).read_bytes())
     assert (record['profile'], record['prefix']) == (name, prefix)
 
@@ -285,21 +285,21 @@ def test_profile_is_preserved_across_updates_and_can_switch(workspace, tmp_path)
     assert switched['dll'] == str(new / 'bin/reagentlive-core.dll')
     assert switched['restart']
     mcp = json.loads((workspace / '.mcp.json').read_bytes())
-    assert mcp['mcpServers']['reagentlive']['args'][5] == 'reagentlive'
+    assert '--prefix' not in mcp['mcpServers']['reagentlive']['args']   # one server for every agent
 
     moved = command('update', workspace, old, '--profile', 'unreal', '--client', 'cursor')
     assert moved['profile'] == 'unreal'
     assert json.loads((workspace / '.mcp.json').read_bytes()) == {'mcpServers': {}}
     cursor = json.loads((workspace / '.cursor/mcp.json').read_bytes())
-    assert cursor['mcpServers']['reagentlive']['args'][5] == 'reagentlive-ue'
+    assert '--prefix' not in cursor['mcpServers']['reagentlive']['args']
 
 
-def test_manual_profile_change_reports_cleanup_and_record_tampering_fails_check(workspace, tmp_path):
+def test_manual_profile_change_needs_no_cleanup_and_record_tampering_fails_check(workspace, tmp_path):
     release = bundle(tmp_path / 'Release 1', '0.8.0')
     command('setup', workspace, release, '--profile', 'core')
     changed = command('setup', workspace, release, '--profile', 'unreal')
     assert changed['restart']
-    assert changed['manual_cleanup']
+    assert 'manual_cleanup' not in changed   # the server serves every agent: a profile picks only the DLL
 
     record_path = workspace / setup.RECORD
     record = json.loads(record_path.read_bytes())
@@ -314,8 +314,8 @@ def test_manual_profile_change_reports_cleanup_and_record_tampering_fails_check(
         command('check', workspace)
 
     assert not setup.managed_server({'command': str(workspace / '.reagentlive/venvs/x/Scripts/python.exe'),
-                                     'args': ['-I', '-m', 'reagentlive', 'mcp', '--prefix', ['bad'],
-                                              '--project', str(workspace)]}, workspace)
+                                     'args': ['-I', '-m', 'reagentlive', 'mcp', '--project',
+                                              str(workspace / 'elsewhere')]}, workspace)
 
 
 def test_setup_and_update_write_console_json_keeping_the_switch(workspace, tmp_path):

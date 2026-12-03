@@ -16,6 +16,7 @@ from reagentlive.mcp import build
 from reagentlive.mcp.server import tool_list
 from reagentlive.verbs import Tools
 from reagentlive.verbs.project import ProjectError, load
+from reagentlive.verbs.targets import Pool
 
 VERBS = '''
 from reagentlive.verbs.project import HostVerb
@@ -69,7 +70,7 @@ def test_host_verbs_are_tools_that_run_their_file(fake, project):
 
     async def go(read_only):
         client = Client(fake.prefix, fake.pid, stall=5.0)
-        server = build(Tools(client, CallLog('', client='mcp')), read_only=read_only, project=loaded)
+        server = build(Pool.of(Tools(client, CallLog('', client='mcp'))), read_only=read_only, project=loaded)
         try:
             async with McpClient(server) as mcp:
                 listed = {tool.name: tool for tool in (await mcp.list_tools()).tools}
@@ -112,7 +113,7 @@ def test_the_server_starts_with_a_project_and_no_agent(project):
 
     async def go():
         client = Client('nobody-here', None, stall=1.0)
-        server = build(Tools(client, CallLog('', client='mcp')), project=loaded)
+        server = build(Pool.of(Tools(client, CallLog('', client='mcp'))), project=loaded)
         try:
             async with McpClient(server) as mcp:
                 tools = (await mcp.list_tools()).tools
@@ -132,7 +133,7 @@ def test_a_host_verb_runs_under_its_deadline_unless_the_call_gives_one(fake, pro
 
     async def go():
         client = Client(fake.prefix, fake.pid, stall=5.0)
-        server = build(Tools(client, CallLog('', client='mcp')), project=loaded)
+        server = build(Pool.of(Tools(client, CallLog('', client='mcp'))), project=loaded)
         try:
             async with McpClient(server) as mcp:
                 await mcp.call_tool('where', {})

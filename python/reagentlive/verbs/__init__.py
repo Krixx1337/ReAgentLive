@@ -5,6 +5,9 @@
     answer = await tools.lua('lua_read', chunk='return mem.modules()[1]')
     answer.text, answer.ok
 
+A server or CLI run holds one Tools per live agent in a pool (verbs/targets.py), which resolves each call's
+`target`; a pooled Tools names its agent (`target`) in every answer's `target` key.
+
 An engine module's verbs are functions of a Tools in its own package (engines.py), answering
 through `answer` and `local_answer`. The code verbs (`code`: disasm, xrefs and the rest)
 run in the code helper on image snapshots (reagentlive.code). A host's own verbs come from its `--project`
@@ -43,12 +46,35 @@ class Answer:
     record: dict | None = None
 
 
+def code_report(loaded: identity.Loaded | None, reload: str) -> dict | None:
+    """Which code runs: version, hashes of the loaded Python and of the Lua library the next call sends, and
+    whether the Python on disk differs (stale) with what happens about it."""
+    if loaded is None:
+        return None
+    out = loaded.report()
+    out['reload'] = reload
+    if out['stale']:
+        if reload == 'off':
+            out['note'] = 'restart the MCP server to load the changed Python (it runs with --no-reload)'
+        else:
+            out['note'] = 'reloads once no call runs (or call reload)'
+    front = os.environ.get('REAGENTLIVE_FRONT')
+    if reload == 'auto' and front and front != identity.digest(identity.snapshot(
+            [identity.PACKAGE / name for name in identity.FRONT_FILES])):
+        out['front_stale'] = True
+        out['front_note'] = "the server's front process changed: restart the MCP client to load it"
+    return out
+
+
 class Tools:
     def __init__(self, client: Client, log: CallLog | None = None, *, max_chars: int = DEFAULT_MAX_CHARS,
-                 options: Options = DEFAULT_OPTIONS):
+                 options: Options = DEFAULT_OPTIONS, helper=None, cache=None):
+        """`helper` and `cache`: the code helper and snapshot cache, shared by a pool's Tools (else this one's)."""
         self.client, self.log = client, log or CallLog(path='')
         self.max_chars, self.options = max_chars, options
-        self.code = CodeTools(client, self.log, max_chars=max_chars, options=options)
+        self.code = CodeTools(client, self.log, max_chars=max_chars, options=options, helper=helper, cache=cache)
+        self.target = None                           # the pool's targets.Agent
+        self.named = False                           # name the target in every answer (the MCP server's pool)
         self.mods = Mods(client)
         self.loaded: identity.Loaded | None = None   # the Python this process loaded (status's `code`)
         self.reload = 'off'                          # 'auto' under the reloading front (mcp/front.py)
@@ -65,21 +91,16 @@ class Tools:
     def code_report(self) -> dict | None:
         """Which code runs: version, hashes of the loaded Python and of the Lua library the next call sends, and
         whether the Python on disk differs (stale) with what happens about it."""
-        if self.loaded is None:
-            return None
-        out = self.loaded.report()
-        out['reload'] = self.reload
-        if out['stale']:
-            if self.reload == 'off':
-                out['note'] = 'restart the MCP server to load the changed Python (it runs with --no-reload)'
-            else:
-                out['note'] = 'reloads once no call runs (or call reload)'
-        front = os.environ.get('REAGENTLIVE_FRONT')
-        if self.reload == 'auto' and front and front != identity.digest(identity.snapshot(
-                [identity.PACKAGE / name for name in identity.FRONT_FILES])):
-            out['front_stale'] = True
-            out['front_note'] = "the server's front process changed: restart the MCP client to load it"
-        return out
+        return code_report(self.loaded, self.reload)
+
+    @property
+    def label(self) -> str | None:
+        return self.target.label if self.named and self.target is not None else None
+
+    def serve(self, agent, named: bool):
+        """The pool's agent (targets.Agent) this Tools serves; `named`: every answer names it."""
+        self.target, self.named = agent, named
+        self.code.target = self.label
 
     def worker_state(self) -> Answer:
         """The front's `__state`: the code identity."""
@@ -96,7 +117,7 @@ class Tools:
             error['message'], _ = self.names.rename_text(error['message'])
         rendered = render(outcome.envelope, max_chars=self.max_chars if max_chars is None else max_chars,
                           session=session if kept else None, options=self.options if options is None else options,
-                          notices=outcome.notices, names=names, more=more)
+                          notices=outcome.notices, names=names, more=more, target=self.label)
         record = self.log.record(tool, outcome, rendered, session=session, target=self._target(), **extra)
         return Answer(rendered.text, rendered.ok, record)
 
@@ -286,4 +307,6 @@ class Tools:
             report['names'] = self.names.status()
         report = {key: value for key, value in report.items() if value is not None}
         text = json.dumps(report, sort_keys=True, ensure_ascii=False, separators=(',', ':'), default=repr)
+        if self.label is not None:   # named first, as every answer's head
+            text = '{"target":' + json.dumps(self.label, ensure_ascii=False) + ',' + text[1:]
         return Answer(text, True)

@@ -86,7 +86,7 @@ def typed_schemas() -> dict:
     common = {'session': {'type': 'string', 'description': 'Keeps globals and `last` between calls.'},
               'timeout': {'type': 'number', 'exclusiveMinimum': 0},
               'max_chars': {'type': 'integer', 'minimum': 0}}
-    target = {'anyOf': [{'type': 'string'}, {'type': 'integer'}, {'type': 'object'}], 'description': REF_TEXT}
+    ref = {'anyOf': [{'type': 'string'}, {'type': 'integer'}, {'type': 'object'}], 'description': REF_TEXT}
 
     def schema(properties: dict, required: list, session: bool = True) -> dict:
         kept = common if session else {key: item for key, item in common.items() if key != 'session'}
@@ -95,19 +95,19 @@ def typed_schemas() -> dict:
     paths = {'anyOf': [{'type': 'string'}, {'type': 'array', 'items': {'type': 'string'}}]}
     number = {'anyOf': [{'type': 'integer'}, {'type': 'string'}], 'description': 'A number or "0x..." text.'}
     return {
-        'find': (FIND_TEXT, schema({'name': {'type': 'string'}, 'class': {'type': 'string'}, 'outer': target,
+        'find': (FIND_TEXT, schema({'name': {'type': 'string'}, 'class': {'type': 'string'}, 'outer': ref,
                                     'exact': {'type': 'boolean'}, 'live': {'type': 'boolean'},
                                     'max': {'type': 'integer', 'minimum': 1}}, [])),
-        'get': (GET_TEXT, schema({'object': target, 'paths': paths, 'elements': {'type': 'integer', 'minimum': 1},
+        'get': (GET_TEXT, schema({'object': ref, 'paths': paths, 'elements': {'type': 'integer', 'minimum': 1},
                                   'nonzero': {'type': 'boolean'}}, ['object'])),
         'each': (EACH_TEXT, schema({'class': {'type': 'string'}, 'fields': {'type': 'array', 'items': {'type': 'string'}},
-                                    'outer': target, 'live': {'type': 'boolean'},
+                                    'outer': ref, 'live': {'type': 'boolean'},
                                     'max': {'type': 'integer', 'minimum': 1}}, ['class'])),
-        'read': (READ_TEXT, schema({'target': target, 'n': number, 'offset': number, 'layout': {'type': 'string'}},
-                                   ['target'])),
-        'peek': (PEEK_TEXT, schema({'target': target, 'n': number, 'offset': number, 'owner': {'type': 'boolean'},
-                                    'regions': {'type': 'boolean'}}, ['target'])),
-        'script': (SCRIPT_TEXT, schema({'object': target, 'function': {'type': 'string'}, 'raw': {'type': 'boolean'},
+        'read': (READ_TEXT, schema({'at': ref, 'n': number, 'offset': number, 'layout': {'type': 'string'}},
+                                   ['at'])),
+        'peek': (PEEK_TEXT, schema({'at': ref, 'n': number, 'offset': number, 'owner': {'type': 'boolean'},
+                                    'regions': {'type': 'boolean'}}, ['at'])),
+        'script': (SCRIPT_TEXT, schema({'object': ref, 'function': {'type': 'string'}, 'raw': {'type': 'boolean'},
                                         'entry': {'type': 'integer', 'minimum': 0},
                                         'to': {'type': 'integer', 'minimum': 0}, 'match': {'type': 'string'}},
                                        ['object'], session=False)),   # decoded here: no session keeps it
@@ -210,9 +210,9 @@ TYPED = {
                                       nonzero=a.get('nonzero', False), **_call(a)),
     'each': lambda tools, a: verbs.each(tools, cls=a['class'], fields=a.get('fields'), outer=a.get('outer'),
                                         live=a.get('live', True), max=a.get('max'), **_call(a)),
-    'read': lambda tools, a: verbs.read(tools, a['target'], a.get('n'), offset=a.get('offset', 0),
+    'read': lambda tools, a: verbs.read(tools, a['at'], a.get('n'), offset=a.get('offset', 0),
                                         layout=a.get('layout'), **_call(a)),
-    'peek': lambda tools, a: verbs.peek(tools, a['target'], a.get('n'), offset=a.get('offset', 0),
+    'peek': lambda tools, a: verbs.peek(tools, a['at'], a.get('n'), offset=a.get('offset', 0),
                                         owner=a.get('owner', False), regions=a.get('regions', True), **_call(a)),
     'script': lambda tools, a: verbs.script(tools, a['object'], a.get('function'), raw=a.get('raw', False),
                                             entry=a.get('entry'), to=a.get('to'), match=a.get('match'),

@@ -9,6 +9,7 @@ from mcp import Client as McpClient
 
 from conftest import error_of, result_of
 from fake_agent import Error, wait_until
+from stdio_server import untargeted
 from reagentlive.cli import main as cli_main
 from reagentlive.cli import parse_arg
 from reagentlive.client import Client
@@ -17,6 +18,7 @@ from reagentlive.mcp import CHEAT_SHEET, build
 from reagentlive.ue.verbs import (EACH_CHUNK, FIND_CHUNK, GAME_THREAD_CHUNK, GET_CHUNK, READ_CHUNK, SCRIPT_CHUNK,
                                   SYMBOLS_CHUNK)
 from reagentlive.verbs import Tools
+from reagentlive.verbs.targets import Pool
 
 
 def mcp_session(fake, body, log_path=None, read_only=False, **client_options):
@@ -24,7 +26,7 @@ def mcp_session(fake, body, log_path=None, read_only=False, **client_options):
 
     async def go():
         client = Client(fake.prefix, fake.pid, **client_options)
-        server = build(Tools(client, CallLog(log_path or '', client='mcp')), read_only=read_only)
+        server = build(Pool.of(Tools(client, CallLog(log_path or '', client='mcp'))), read_only=read_only)
         try:
             async with McpClient(server) as mcp:
                 return await body(mcp)
@@ -34,7 +36,8 @@ def mcp_session(fake, body, log_path=None, read_only=False, **client_options):
 
 
 def text(result):
-    return result.content[0].text
+    """A tool's answer without the `target` key the server names first (test_targets checks it)."""
+    return untargeted((True, result.content[0].text))[1]
 
 
 def test_the_tool_list_and_the_read_only_server(fake):
@@ -46,7 +49,7 @@ def test_the_tool_list_and_the_read_only_server(fake):
             'labels_check'}
     exports = {'export_labels', 'export_layout', 'sdk_dump', 'assets_export', 'ida_workspace'}
     mods = {'mod_start', 'mod_stop', 'mod_list'}
-    assert set(full) == {'lua_read', 'lua_write', 'describe', 'game_thread', 'status'} | typed | code | exports | mods
+    assert set(full) == {'lua_read', 'lua_write', 'describe', 'game_thread', 'status', 'targets'} | typed | code | exports | mods
     assert full['mod_start'].annotations.destructive_hint and full['mod_list'].annotations.read_only_hint
     assert all(full[name].annotations.read_only_hint for name in typed | code - {'labels_sign', 'labels_port'})
     # Labels, export and game_thread tools stay available in read-only mode (lua_write stays blocked).
@@ -58,7 +61,7 @@ def test_the_tool_list_and_the_read_only_server(fake):
     assert full['lua_read'].annotations.read_only_hint and full['lua_write'].annotations.destructive_hint
     assert full['lua_read'].input_schema['additionalProperties'] is False
     assert set(mcp_session(fake, tools, read_only=True)) == (
-        {'lua_read', 'describe', 'game_thread', 'status', 'mod_stop', 'mod_list'} | typed | code | exports)
+        {'lua_read', 'describe', 'game_thread', 'status', 'targets', 'mod_stop', 'mod_list'} | typed | code | exports)
 
     async def sneaky(mcp):
         return await mcp.call_tool('lua_write', {'chunk': 'return 1'})
@@ -104,7 +107,7 @@ def test_the_typed_reads_call_the_library_with_converted_args(fake):
         return [await mcp.call_tool('find', {'class': 'Actor', 'live': True, 'max': 5}),
                 await mcp.call_tool('get', {'object': 'ue:Actor@0x7ff600001000#12', 'paths': ['Health', 'Stats.Armor']}),
                 await mcp.call_tool('each', {'class': 'Actor', 'fields': ['Health']}),
-                await mcp.call_tool('read', {'target': '0x7ff600001000', 'n': 8}),
+                await mcp.call_tool('read', {'at': '0x7ff600001000', 'n': 8}),
                 await mcp.call_tool('get', {})]
     find, get, each, read, missing = mcp_session(fake, body)
     assert not find.is_error and text(find) == '[{"name":"Actor_0","ref":"ue:Actor@0x7ff600001000#12"}]'
@@ -397,7 +400,7 @@ def test_cli_prints_text_the_console_code_page_cannot_hold(fake, monkeypatch):
 
 def test_cli_without_an_agent_exits_1(capsys):
     assert cli_main(['run', '--prefix', 'rltest-nobody', '--log', '', '-e', 'return 1']) == 1
-    assert 'no agent found' in capsys.readouterr().out
+    assert 'no agent: inject the DLL' in capsys.readouterr().out
 
 
 def test_cancelling_the_mcp_tool_call_cancels_the_agent_call(fake):

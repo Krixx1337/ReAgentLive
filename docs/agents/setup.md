@@ -12,9 +12,9 @@ missing in **one message**:
 
 1. **Workspace folder:** an existing project or a new folder for notes and
    scripts. Never ask for private source or C++ tools.
-2. **Profile:** `core` (default: any Windows x64 process;
-   `bin/reagentlive-core.dll`, prefix `reagentlive`) or `unreal` (an Unreal
-   Engine game; `bin/reagentlive-unreal.dll`, prefix `reagentlive-ue`).
+2. **Profile:** which DLL to inject: `core` (default: any Windows x64
+   process; `bin/reagentlive-core.dll`) or `unreal` (an Unreal Engine game;
+   `bin/reagentlive-unreal.dll`). The MCP server does not depend on it.
 3. **Approval mode:**
 
    | Answer | Mode | Behaviour |
@@ -56,8 +56,7 @@ Register the MCP server, keeping every other entry in the file:
     "reagentlive": {
       "type": "stdio",
       "command": "C:\\reversing\\my-target\\.reagentlive\\venv\\Scripts\\python.exe",
-      "args": ["-I", "-m", "reagentlive", "mcp", "--prefix", "reagentlive",
-               "--project", "C:\\reversing\\my-target"],
+      "args": ["-I", "-m", "reagentlive", "mcp", "--project", "C:\\reversing\\my-target"],
       "env": {"REAGENTLIVE_CODE": "C:\\reagentlive\\bin\\reagentlive-code.exe"}
     }
   }
@@ -65,7 +64,7 @@ Register the MCP server, keeping every other entry in the file:
 ```
 
 - **Claude Code, Copilot, Cursor:** merge it into the workspace's MCP file.
-- **Codex:** `codex mcp add reagentlive --env REAGENTLIVE_CODE=<helper> -- <python> -I -m reagentlive mcp --prefix reagentlive --project <workspace>`.
+- **Codex:** `codex mcp add reagentlive --env REAGENTLIVE_CODE=<helper> -- <python> -I -m reagentlive mcp --project <workspace>`.
 - **Antigravity:** merge it without `"type"` into the user-wide
   `%USERPROFILE%\.gemini\config\mcp_config.json`. If another workspace
   already uses `reagentlive`, pick another key and pass `--name`. Reload
@@ -80,8 +79,8 @@ on/off switch. Ask nothing; tell the user how to turn it off:
 C:\reversing\my-target\.reagentlive\venv\Scripts\python.exe -I -m reagentlive.setup console
 ```
 
-For `unreal` use `--prefix reagentlive-ue`; for `read-only` add
-`"--read-only"`. Add `.reagentlive/` to `.gitignore`. In the workspace's
+One entry serves every agent on the machine, whatever game or profile: a
+new game needs no config change. For `read-only` add `"--read-only"`. Add `.reagentlive/` to `.gitignore`. In the workspace's
 `AGENTS.md`, without replacing what the user wrote, point at
 `C:\reagentlive\.claude\skills\reagentlive\SKILL.md` and record the
 approval mode with its behaviour from the table. Use a trusted workspace:
@@ -159,14 +158,14 @@ The user starts their offline target and loads the profile's DLL. Reload
 the MCP client if needed, then check (read-only):
 
 ```powershell
-# Checkout (--prefix reagentlive-ue for unreal):
-C:\reversing\my-target\.reagentlive\venv\Scripts\python.exe -I -m reagentlive status --prefix reagentlive
+# Checkout:
+C:\reversing\my-target\.reagentlive\venv\Scripts\python.exe -I -m reagentlive status
 # Release bundle:
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\reagentlive\release\setup.ps1 -Action Check -Project C:\reversing\my-target -Live
 ```
 
-With several agents running, add `--pid <pid>` (`-Pid <pid>` for
-`setup.ps1`). This proves the connection only. On `unreal`, reflection
+With several agents running, `status` lists them in short; add
+`--target <exe name or pid>` for one (`-Pid <pid>` for `setup.ps1`). This proves the connection only. On `unreal`, reflection
 reads need the game-thread tick armed: the skill's loop, step 1, says how.
 
 ## 6. Optional IDA integration

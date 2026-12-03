@@ -9,7 +9,7 @@ def wire(value):
     return msgpack.unpackb(msgpack.packb(value, use_bin_type=True), raw=False, strict_map_key=False)
 
 
-META = ('status', 'notices')
+META = ('target', 'status', 'notices')
 
 
 def result_of(text: str):

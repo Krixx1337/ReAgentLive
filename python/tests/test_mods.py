@@ -9,12 +9,14 @@ import json
 from mcp import Client as McpClient
 
 from conftest import error_of
+from stdio_server import untargeted
 from reagentlive.cli import main as cli_main
 from reagentlive.client import Client
 from reagentlive.log import CallLog
 from reagentlive.mcp import build
 from reagentlive.names import Prelude
 from reagentlive.verbs import Tools
+from reagentlive.verbs.targets import Pool
 from reagentlive.verbs.mods import LIST_CHUNK, START_CHUNK, STOP_CHUNK
 
 MOD = 'function on_tick() end'
@@ -27,7 +29,7 @@ def session(fake, body, read_only=False, prelude=None):
             client.prelude = lambda: prelude
         tools = Tools(client, CallLog('', client='mcp'))
         try:
-            async with McpClient(build(tools, read_only=read_only)) as mcp:
+            async with McpClient(build(Pool.of(tools), read_only=read_only)) as mcp:
                 return await body(mcp)
         finally:
             await tools.close()
@@ -43,7 +45,7 @@ def answering(fake, chunk, value):
 
 
 def doc(result):
-    return json.loads(result.content[0].text)
+    return json.loads(untargeted((True, result.content[0].text))[1])
 
 
 def only(fake, chunk):

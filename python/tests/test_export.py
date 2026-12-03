@@ -14,6 +14,7 @@ from reagentlive.log import CallLog
 from reagentlive.mcp import build
 from reagentlive.ue import export
 from reagentlive.verbs import Tools
+from reagentlive.verbs.targets import Pool
 
 IDA_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', 'ida'))
 if IDA_ROOT not in sys.path:
@@ -24,7 +25,7 @@ import reagentlive_ida as rl_ida  # noqa: E402
 def _run_mcp(fake, body, read_only=False):
     async def go():
         client = Client(fake.prefix, fake.pid, stall=5.0)
-        server = build(Tools(client, CallLog('', client='mcp')), read_only=read_only)
+        server = build(Pool.of(Tools(client, CallLog('', client='mcp'))), read_only=read_only)
         try:
             async with McpClient(server) as mcp:
                 return await body(mcp)

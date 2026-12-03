@@ -591,6 +591,7 @@ class CodeTools:
         # xrefs' kinds.pointer, a count of pointer hits, under a key that names an address.
         self.max_chars, self.options = max_chars, replace(options, address_keys=frozenset(), address_suffixes=(),
                                                           address_list_keys=frozenset())
+        self.target: str | None = None   # the agent each answer names (verbs.Tools.serve)
         self.labels: list[str] = []      # the host's labels files (names.HostNames.labels), when names are on
         self.checked: dict[tuple, dict[int, tuple[str, str]]] = {}   # (file, version, build) -> {rva: (name, kind)}
         self.last_snapshots: list = []   # the snapshots the last request read
@@ -911,7 +912,7 @@ class CodeTools:
         outcome = Outcome(envelope, 0, self.client.connection.generation if self.client.connection else None,
                           duration_ms=round((time.monotonic() - started) * 1000, 1), notices=notices)
         rendered = render(envelope, max_chars=self.max_chars if max_chars is None else max_chars, options=self.options,
-                          notices=notices, more=HINTS.get(verb, HINT))
+                          notices=notices, more=HINTS.get(verb, HINT), target=self.target)
         text = rendered.text
         target = self.client.view.pid if self.client.view is not None else self.client.pid
         record = self.log.record(verb.replace('-', '_'), outcome, rendered, target=target)

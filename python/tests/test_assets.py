@@ -18,6 +18,7 @@ from reagentlive.mcp import build
 from reagentlive.ue import assets, export
 from reagentlive.ue.verbs import PEEK_CHUNK
 from reagentlive.verbs import Tools
+from reagentlive.verbs.targets import Pool
 
 KEY = {'module': 'Game.exe', 'base': 0x140000000, 'size': 0x10000, 'timestamp': 42}
 
@@ -186,7 +187,7 @@ def session(fake, body, host=None):
         tools = Tools(client, CallLog('', client='mcp'))
         tools.use_names(host)
         try:
-            async with McpClient(build(tools)) as mcp:
+            async with McpClient(build(Pool.of(tools))) as mcp:
                 return await body(mcp)
         finally:
             await client.close()
@@ -220,8 +221,8 @@ def test_the_tools_answer_a_summary_and_peek_rows(fake, home, tmp_path):
     async def body(mcp):
         listed = {tool.name: tool for tool in (await mcp.list_tools()).tools}
         return (listed, await mcp.call_tool('assets_export', {'classes': ['CurveFloat']}),
-                await mcp.call_tool('peek', {'target': '0x1000', 'n': 3}),
-                await mcp.call_tool('peek', {'target': '0x1000', 'n': 65}))
+                await mcp.call_tool('peek', {'at': '0x1000', 'n': 3}),
+                await mcp.call_tool('peek', {'at': '0x1000', 'n': 65}))
     listed, exported, got, refused = session(fake, body, names.load(str(tmp_path)))
     assert not listed['assets_export'].annotations.read_only_hint
     assert not listed['assets_export'].annotations.destructive_hint

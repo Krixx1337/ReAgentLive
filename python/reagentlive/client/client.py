@@ -248,7 +248,7 @@ class Client:
             if self.connection is not None:
                 self.connection.abort(why)
             if self.pid is not None:
-                raise CallFailed('agent', f'{why} (this client is pinned to it: --pid)')
+                raise CallFailed('agent', f'{why}, so its agent, sessions and mods are gone')
         if self.view is None:
             try:
                 self.view = status_module.find(self.prefix, self.pid)

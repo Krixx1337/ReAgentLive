@@ -26,6 +26,10 @@ VERBS = [HostVerb(
 return unreal.find{class = 'Pawn', max = 20}
 ```
 
+A project for one game sets `TARGETS = ['MyGame']` (exe names without
+`.exe`): its verbs then run only on those targets, and its host names apply
+only there; without it they serve every target.
+
 `HostVerb`'s fields (arguments, `mutating`, deadline) are documented in
 [`python/reagentlive/verbs/project.py`](../python/reagentlive/verbs/project.py); check `describe` for library signatures. A
 verb that changes the target sets `mutating=True` and is hidden under

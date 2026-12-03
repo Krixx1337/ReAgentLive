@@ -40,7 +40,7 @@ from collections.abc import Callable
 from ctypes import wintypes
 
 from ..board import Watch
-from ..client.status import tick_count_ms
+from ..client.status import ARMED_MS, tick_count_ms
 from . import console_words as words
 
 POLL = 0.25          # seconds between reads
@@ -145,7 +145,6 @@ def _mib(count: int) -> str:
     return f'{count / (1 << 20):.1f}'
 
 
-ARMED_MS = 2000   # an engine tick this recent: the tick is armed
 AGENT_STATES = {'live': 'connected', 'waiting': 'waiting', 'unreadable': 'gone'}
 
 

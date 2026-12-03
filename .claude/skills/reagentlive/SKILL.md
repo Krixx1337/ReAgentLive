@@ -6,16 +6,19 @@ description: Read and change a running game or app through a ReAgentLive agent -
 # ReAgentLive
 
 A ReAgentLive agent runs Lua 5.5 chunks inside the target on the host's tick.
-Tools: `lua_read` (its description is the Lua cheat-sheet), `lua_write` (the
-same with writes and changing engine calls allowed), `describe`, `status`,
-the typed reads `find`, `get`, `each`, `read`, `peek` (what a few qwords
-hold) and `script` (a function's bytecode, decoded), the code tools on
-snapshots, `export_labels` / `export_layout` and `ida_workspace` for IDA, `sdk_dump` (every
-loaded type into a per-build SDK file to grep), `assets_export` (live
-objects of some classes as files), tick mods (`mod_start`, `mod_stop`, `mod_list`) and
-`reload` (the server's Python, after a change: `status` `code`). A host started with `--project` adds its own verbs as
-tools (their descriptions say what each does); prefer one over a chunk when it
-answers. The project's host notes win over this skill.
+One server reaches every agent on the machine; `targets` lists them. Every
+other tool takes `target` (exe name without `.exe`, pid or `prefix:pid`):
+leave it out with one agent live; with several, name it on every call
+(nothing is sticky). Each answer names its target first: check it before a
+write. Tools: `lua_read` (its description is the Lua cheat-sheet),
+`lua_write` (the same with writes and changing engine calls allowed),
+`describe`, `status`, the typed reads `find`, `get`, `each`, `read`, `peek`
+(what a few qwords hold) and `script` (bytecode, decoded), the code tools,
+`export_labels` / `export_layout` / `ida_workspace` for IDA, `sdk_dump` (a
+per-build SDK file to grep), `assets_export` (live objects as files), tick
+mods and `reload` (the server's Python after a change: `status` `code`). A
+host's `--project` adds its own verbs (maybe for its own game only); prefer
+one over a chunk when it answers. The host notes win over this skill.
 
 ## Rules
 
@@ -81,11 +84,8 @@ raw keys; a decoded struct also reads by display name): compare through
 ## Tick mods
 
 Use one when a change must hold every tick (a toggle, a value the game
-keeps resetting); a one-off write is `lua_write`. `mod_start` runs Lua
-defining `on_tick()` (optional `on_start()`, `on_stop()`) each game tick
-until any client's `mod_stop`; errors restart it, 3 turn it off. Find
-objects (`unreal.pawn()`, `find`) in `on_start()`; `on_tick()` only reads
-and calls them through proxies. Read
+keeps resetting); a one-off write is `lua_write`. Find objects in
+`on_start()`; `on_tick()` only reads and calls them through proxies. Read
 [references/tick-mods.md](references/tick-mods.md) first.
 
 ## Read this when

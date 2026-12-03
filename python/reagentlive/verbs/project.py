@@ -1,7 +1,9 @@
 """A host project's own verbs and scripts (`--project DIR` on the MCP server and the CLI).
 
     DIR/verbs.py   VERBS: a list of HostVerb, each one MCP tool and one CLI command
-                   (`python -m reagentlive verb <name> key=value ...`)
+                   (`python -m reagentlive verb <name> key=value ...`); TARGETS (optional): the games the
+                   verbs serve, by exe name without .exe (any case); a verb called on another target is
+                   refused, and the host's names apply only there. Without TARGETS, every target.
     DIR/lua/       the project's scripts: `describe` lists them beside the shipped ones
     reagentlive.json  in DIR or the nearest folder above it: its `names` section (names.py), when on
 
@@ -23,6 +25,7 @@ from typing import Callable
 
 from .. import names as names_module
 from .. import scripts
+from .targets import TARGET
 
 # The most a host verb's call holds one tick unless the verb or the call says otherwise (the agent's cap,
 # 50 ms by default, bounds it). A ceiling for one step no yield can split; the scripts still yield as the
@@ -30,7 +33,8 @@ from .. import scripts
 HOST_DEADLINE_US = 30000
 
 # Arguments every host verb takes, beside its own.
-COMMON = {'session': {'type': 'string', 'description': 'Keeps globals and `last` between calls.'},
+COMMON = {'target': TARGET,
+          'session': {'type': 'string', 'description': 'Keeps globals and `last` between calls.'},
           'timeout': {'type': 'number', 'exclusiveMinimum': 0},
           'max_chars': {'type': 'integer', 'minimum': 0},
           'deadline_us': {'type': 'integer', 'minimum': 1,
@@ -63,6 +67,11 @@ class Project:
     folder: str
     verbs: dict[str, HostVerb]
     names: names_module.HostNames | None = None   # the host config's names, when on (names.py)
+    targets: tuple[str, ...] = ()   # the exe names (lower case, no .exe) its verbs serve; () every target
+
+    def serves(self, agent) -> bool:
+        """Its verbs and names apply to this agent (targets.Agent; None: a call with no agent)."""
+        return not self.targets or (agent is not None and (agent.name or '').lower() in self.targets)
 
     def path(self, verb: HostVerb) -> list[str]:
         return [os.path.join(self.folder, name) for name in files_of(verb)]
@@ -103,6 +112,12 @@ def load(folder: str, reserved: frozenset = frozenset()) -> Project:
                 if not os.path.isfile(os.path.join(folder, name)):
                     raise ProjectError(f'{source}: verb {verb.name!r} runs {name}, which is missing')
             verbs[verb.name] = verb
+        targets = getattr(module, 'TARGETS', [])
+        if not isinstance(targets, (list, tuple)) or not all(isinstance(name, str) and name for name in targets):
+            raise ProjectError(f'{source}: TARGETS is a list of exe names, not {targets!r}')
+        targets = tuple(name[:-4].lower() if name.lower().endswith('.exe') else name.lower() for name in targets)
+    else:
+        targets = ()
     lua = os.path.join(folder, 'lua')
     if os.path.isdir(lua):
         scripts.add_folder(lua)
@@ -110,7 +125,7 @@ def load(folder: str, reserved: frozenset = frozenset()) -> Project:
         names = names_module.load(folder)
     except names_module.NamesError as error:
         raise ProjectError(str(error)) from None
-    return Project(folder, verbs, names)
+    return Project(folder, verbs, names, targets)
 
 
 __all__ = ['COMMON', 'HOST_DEADLINE_US', 'HostVerb', 'Project', 'ProjectError', 'load']

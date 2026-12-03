@@ -9,7 +9,7 @@ import time
 import pytest
 
 from reagentlive.verbs.mods import START_CHUNK
-from stdio_server import Server
+from stdio_server import Server, untargeted
 
 VERBS = '''\
 from reagentlive.verbs.project import HostVerb
@@ -58,11 +58,11 @@ def test_a_change_reaches_the_next_call_and_list_changed_is_sent(server_of, fake
     server = server_of('--prefix', fake.prefix, '--project', str(project))
     front = server.process.pid
     assert 'reload' in server.tools() and 'added' not in server.tools()
-    assert server.call('probe') == (True, '["first"]')
+    assert server.value('probe') == (True, '["first"]')
     write_verbs(project, 'second', extra=True)
     assert server.wait_notification('notifications/tools/list_changed')
     assert 'added' in server.tools()
-    assert server.call('probe') == (True, '["second"]')
+    assert server.value('probe') == (True, '["second"]')
     assert server.process.pid == front and server.process.poll() is None
     ok, text = server.call('status')
     assert ok and json.loads(text)['code']['stale'] is False
@@ -82,7 +82,7 @@ def test_a_call_cut_by_reload_fails_clearly_and_one_during_it_waits(server_of, f
     assert not ok and 'reloading' in json.loads(text)['error']['message']
     ok, text = server.text_of(server.answer(reload))
     assert ok and json.loads(text)['reloaded'] is True
-    assert server.text_of(server.answer(waits)) == (True, '[7]')
+    assert untargeted(server.text_of(server.answer(waits))) == (True, '[7]')
 
 
 def test_sessions_after_reload_say_they_are_new(server_of, fake):
@@ -105,7 +105,7 @@ def test_a_reload_leaves_tick_mods_to_the_agent(server_of, fake, project):
     assert ok and json.loads(text)['state'] == 'running', text
     sent = len(fake.requests)
     write_verbs(project, 'second')
-    assert wait_for(lambda: server.call('probe') == (True, '["second"]'), 10)   # reloaded unasked
+    assert wait_for(lambda: server.value('probe') == (True, '["second"]'), 10)   # reloaded unasked
     assert not any('mod_stop' in (request.chunk or '') for request in fake.requests[sent:])
 
 
@@ -117,7 +117,7 @@ def test_a_worker_that_fails_to_load_says_why_and_recovers(server_of, fake, proj
     ok, text = server.call('lua_read', {'chunk': 'return 1'})
     assert not ok and 'failed to load' in text
     write_verbs(project, 'third')
-    assert server.call('probe', timeout=30) == (True, '["third"]')
+    assert server.value('probe', timeout=30) == (True, '["third"]')
 
 
 def test_no_reload_serves_in_one_process(server_of, fake):
@@ -149,12 +149,12 @@ def test_a_broken_project_at_start_still_stops_the_server(project, broken):
 @pytest.mark.parametrize('envelope', [False, True], ids=['handshake', 'envelope'])
 def test_an_edit_reloads_within_seconds_with_no_call_running(server_of, fake, project, envelope):
     server = server_of('--prefix', fake.prefix, '--project', str(project), envelope=envelope)
-    assert server.call('probe') == (True, '["first"]')
+    assert server.value('probe') == (True, '["first"]')
     write_verbs(project, 'second')
     time.sleep(4.0)   # idle: only the front's watch can reload
     ok, text = server.call('status')
     assert json.loads(text)['code']['stale'] is False, text
-    assert server.call('probe') == (True, '["second"]')
+    assert server.value('probe') == (True, '["second"]')
 
 
 def test_an_edit_to_the_host_config_reloads_too(server_of, fake, project):
@@ -170,16 +170,16 @@ def test_an_edit_to_the_host_config_reloads_too(server_of, fake, project):
 def test_an_envelope_client_keeps_its_era_through_reloads(server_of, fake, project):
     server = server_of('--prefix', fake.prefix, '--project', str(project), envelope=True)
     assert 'reload' in server.tools()
-    assert server.call('lua_read', {'chunk': 'return ...', 'args': [1]}) == (True, '[1]')
+    assert server.value('lua_read', {'chunk': 'return ...', 'args': [1]}) == (True, '[1]')
     ok, text = server.call('reload')
     assert ok and json.loads(text)['code']['stale'] is False, text
-    assert server.call('lua_read', {'chunk': 'return ...', 'args': [2]}) == (True, '[2]')
+    assert server.value('lua_read', {'chunk': 'return ...', 'args': [2]}) == (True, '[2]')
     write_verbs(project, 'second', extra=True)
     deadline = time.monotonic() + 15
     while 'added' not in server.tools() and time.monotonic() < deadline:
         time.sleep(0.5)
     assert 'added' in server.tools()
-    assert server.call('probe') == (True, '["second"]')
+    assert server.value('probe') == (True, '["second"]')
     assert not any(note.get('method') == 'notifications/tools/list_changed' for note in server.notifications)
 
 
@@ -195,7 +195,7 @@ def test_an_envelope_client_is_told_when_its_tool_list_went_stale(server_of, fak
     assert changed and changed['added'] == ['added'] and changed['removed'] == [], changed
     assert 'reconnect' in changed['note']
     assert told()   # every status says it
-    ok, text = server.call('probe')   # another call: said once per change, and status already said it
+    ok, text = server.value('probe')   # another call: said once per change, and status already said it
     assert ok and text == '["second"]'
     assert 'added' in server.tools()   # the client listed again: nothing more to say
     assert told() is None
