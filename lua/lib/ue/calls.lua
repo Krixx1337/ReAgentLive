@@ -493,12 +493,12 @@ local function overlay(prop, piece, base, depth)
 end
 
 -- The array at path on x: its property, the address of its TArray, the
--- element size, and how it grows: {ref, name, offset} when it is the
--- object's own field (its address the object's plus the field's offset), or
--- nil; raises naming where for anything else.
+-- element size, and how it grows: {ref, name, offset} when it is the own
+-- field of the object holding it (x, or the object a pointer on the path
+-- leads to; its address that object's plus the field's offset), or nil;
+-- raises naming where for anything else.
 local function array_at(x, path, where)
   if type(path) ~= 'string' or path == '' then error(where .. ': give a field path', 3) end
-  local r = P.instance(x)
   local ctx = P.context()
   local prop, at, holder, base = P.resolve(x, path, ctx.memo, ctx)
   if prop.type ~= 'ArrayProperty' or not prop.inner then
@@ -510,7 +510,7 @@ local function array_at(x, path, where)
                   .. 'enums, names, objects, classes and structs the engine marks plain (no destructor, '
                   .. 'zero-constructed) are written', where, path, inner.type), 3)
   end
-  local grow = holder and prop.offset and at == base + prop.offset and {r, prop.name, prop.offset} or nil
+  local grow = holder and prop.offset and at == base + prop.offset and {holder, prop.name, prop.offset} or nil
   return prop, at, inner.elem_size, grow
 end
 

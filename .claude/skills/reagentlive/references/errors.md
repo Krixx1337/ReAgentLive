@@ -75,6 +75,9 @@ The same refusal three times: stop and fix the call, never retry it again.
 one frame of the game that long. Yield in your own loop
 (`if rl.budget_us() < 1000 then rl.yield() end`) or ask for less a call
 (`n`, `max`, fewer objects). There is no limit to raise.
+`wall guard: 5000 ms on one tick without a yield, engine calls included`:
+the same with engine calls counted (a loop of slow ones): `rl.yield()`
+between them.
 
 ## Tick mods
 

@@ -103,9 +103,10 @@ line each.
   every field; two members with one short name are reported as ambiguous.
 - **Slow engine calls no longer kill a chunk or strike a mod:** time inside
   the game's code never counts. A chunk's tick budget is soft; only 500 ms
-  of Lua on one tick without a yield is killed (the hang guard). A mod's
-  `on_tick` past its 2 ms is counted as an overrun (a yellow note in the
-  console), never a strike.
+  of Lua on one tick without a yield is killed (the hang guard), or 5 s on
+  one tick counting engine calls (the wall guard: a loop of slow engine
+  calls). A mod's `on_tick` past its 2 ms is counted as an overrun (a
+  yellow note in the console), never a strike.
 - **A session stuck over its memory cap closes:** a call with `close`
   always runs, and the session collects its garbage after a cap kill.
 - **Every mod runs when the tick is busy:** calls take turns starting

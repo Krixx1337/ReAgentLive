@@ -184,6 +184,8 @@ def test_notes_fold_and_the_symbols_and_levels_ride_along():
      'stopped: the mod took too long to start (over 10 s). ' + words.CHECK_HINT),
     ('limit: hang guard: 500 ms of Lua on one tick without a yield', 0,
      'stopped: the mod froze the game (it ran half a second in one frame). ' + words.CHECK_HINT),
+    ('limit: wall guard: 5000 ms on one tick without a yield, engine calls included (between slow engine calls: '
+     'rl.yield())', 0, 'stopped: the mod froze the game (it held one frame for 5 seconds). ' + words.CHECK_HINT),
     ("limit: agent memory: no room to queue the mod's call", 0, 'stopped: out of memory. Remove a mod, then re-inject.'),
     ('fault: something odd', 0, 'stopped: fault: something odd. ' + words.ASK_HINT),
 ])

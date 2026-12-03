@@ -69,7 +69,7 @@ def mods_folder(agent: dict) -> str:
 
 # Problems: a mod's error (its `off` event, its row's reason `<kind>: <message>`, a restart's message) as
 # (verb, what, hint). Raw texts: the Lua compiler's and runtime's `<file>:<line>: <message>`, the supervisor's
-# `mod: ...` and `hang guard: ...`, `agent memory...`, and the autoload host's `autoload: <file> <why>`.
+# `mod: ...`, `hang guard: ...` and `wall guard: ...`, `agent memory...`, and the autoload host's `autoload: <file> <why>`.
 ERROR_KINDS = ('compile', 'runtime', 'stale_ref', 'fault', 'unavailable', 'limit', 'agent', 'helper')
 HINTS = ('; if the target is not ready',)   # the supervisor's, cut off
 AT_LINE = re.compile(r'^([^:\s]+):(\d+): (.*)$')
@@ -117,6 +117,8 @@ def explain(raw: str, strikes: int = 0) -> tuple[str, str, str]:
         return 'stopped', f'the mod took too long to {STEPS[found[1]]} (over {int(found[2]) / 1000:g} s)', CHECK_HINT
     if text.startswith('hang guard: '):
         return 'stopped', 'the mod froze the game (it ran half a second in one frame)', CHECK_HINT
+    if text.startswith('wall guard: '):
+        return 'stopped', 'the mod froze the game (it held one frame for 5 seconds)', CHECK_HINT
     if text.startswith('agent memory'):
         return 'stopped', 'out of memory', 'Remove a mod, then re-inject.'
     found = AT_LINE.match(text)

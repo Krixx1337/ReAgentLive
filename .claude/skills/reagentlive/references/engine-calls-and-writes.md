@@ -59,10 +59,13 @@ struct or another container does not grow (the error says how much room
 there is), nor where the game lacks `KismetArrayLibrary`'s
 `SetArrayPropertyByName`. Arrays of strings or other memory-owning elements, and of structs
 the engine does not mark no-destructor and zero-constructed, are refused;
-a rewritten struct element keeps its unreflected bytes.
+a rewritten struct element keeps its unreflected bytes. Only reflected
+members are checked: unreflected bytes (kept ones, or any given to
+`ue.array_set` raw) are copied unchecked, as `mem.write` writes.
 
 A known-slow engine call (a save) needs nothing: time inside engine
-calls never counts against a budget or the hang guard.
+calls never counts against a budget or the hang guard. A loop of them
+without a yield ends at the wall guard (5 s on one tick).
 
 ## Write traps
 
