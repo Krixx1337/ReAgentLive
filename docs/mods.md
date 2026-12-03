@@ -24,5 +24,22 @@ time you load ReAgentLive into that game: no AI and no terminal needed.
   load skips them once and the console says so. Fix the mod or rename it
   to `.off`, then load again.
 
+## The status window
+
+Loading the Unreal DLL opens a console window (`reagentlive console`) that
+shows the game, your mods and their errors live. It closes on its own a
+few seconds after the game exits. If the game crashed, a mod went `off`
+or an error just happened, it stays open with the reason until you press
+Enter. Loading again into the same game reuses the open window.
+
+- **Turn it off or on:** set `"console"` to `false` or `true` in
+  `%USERPROFILE%\.reagentlive\console.json` (`<REAGENTLIVE_HOME>\console.json`
+  when that is set). Setup writes this file; `"command"` is the Python
+  that runs the window (an update rewrites it).
+- **No window?** The console's event list (`python -m reagentlive
+  console`, started by hand) says why: no `console.json` (run setup), an
+  invalid file, a command that failed to start, or a game whose launcher
+  does not let child windows outlive it.
+
 How to write a mod: the skill's
 [tick mods](../.claude/skills/reagentlive/references/tick-mods.md).

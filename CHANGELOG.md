@@ -35,9 +35,16 @@ line each.
   running agent (exe, uptime, tick armed, the mods' share of the tick, Lua
   memory), its sessions and tick mods (state, why one waits or went off,
   strikes, restarts, cost, uptime), and a live tail of errors, restarts and
-  notes, a mod's repeated notes on one line. Read-only: it never connects
+  notes, a mod's repeated notes on one line, in colour (mod states, errors
+  red; Rich is now installed with ReAgentLive). Read-only: it never connects
   or slows the game; `--verbose` adds owners, calls and the endpoint,
   `--json` streams every field for other tools.
+- **A status window on every load:** the Unreal DLL opens the console
+  when it loads, so you see your mods start and fail without a terminal.
+  It closes a few seconds after the game exits, or stays open with the
+  reason after a crash or an error. Setup turns it on; set `"console":
+  false` in `console.json` to turn it off
+  ([mods](docs/mods.md#the-status-window)).
 - **The agent's board:** any program can read the same live view from a
   shared section, no connection needed ([protocol](docs/protocol.md#the-board)).
 - **`rl.note(text [, event])`:** a session's own status line on the board.

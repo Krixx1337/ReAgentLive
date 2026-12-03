@@ -34,6 +34,7 @@ def bundle(root: Path, version: str):
 def workspace(tmp_path, monkeypatch):
     project = tmp_path / 'Workspace With Spaces'
     project.mkdir()
+    monkeypatch.setenv('REAGENTLIVE_HOME', str(tmp_path / 'home'))   # console.json lands here, never in ~
     monkeypatch.setattr(setup, 'sysconfig', SimpleNamespace(get_platform=lambda: 'win-amd64'))
 
     def install(python, release):
@@ -315,3 +316,34 @@ def test_manual_profile_change_reports_cleanup_and_record_tampering_fails_check(
     assert not setup.managed_server({'command': str(workspace / '.reagentlive/venvs/x/Scripts/python.exe'),
                                      'args': ['-I', '-m', 'reagentlive', 'mcp', '--prefix', ['bad'],
                                               '--project', str(workspace)]}, workspace)
+
+
+def test_setup_and_update_write_console_json_keeping_the_switch(workspace, tmp_path):
+    release = bundle(tmp_path / 'Release 1', '0.8.0')
+    result = command('setup', workspace, release)
+    path = tmp_path / 'home' / 'console.json'
+    first = json.loads(path.read_bytes())
+    python = json.loads((workspace / setup.RECORD).read_bytes())['python']
+    assert first == {'console': True, 'command': f'"{python}" -I -m reagentlive console'}
+    assert result['console'] == {'file': str(path), 'console': True} and str(path) in result['written']
+    # The user turned it off (a BOM from PowerShell, another key of theirs): an update keeps both and
+    # rewrites the command for the new venv.
+    path.write_bytes(b'\xef\xbb\xbf' + json.dumps({'console': False, 'command': 'old', 'mine': 1}).encode())
+    newer = bundle(tmp_path / 'Release 2', '0.8.1')
+    command('update', workspace, newer)
+    second = json.loads(path.read_bytes())
+    python = json.loads((workspace / setup.RECORD).read_bytes())['python']
+    assert second == {'console': False, 'command': f'"{python}" -I -m reagentlive console', 'mine': 1}
+
+
+def test_the_console_command_writes_console_json_for_a_checkout(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv('REAGENTLIVE_HOME', str(tmp_path / 'home'))
+    python = tmp_path / 'venv' / 'Scripts' / 'python.exe'
+    assert setup.main(['console', '--python', str(python)]) == 0
+    path = tmp_path / 'home' / 'console.json'
+    assert json.loads(path.read_bytes()) == {'console': True, 'command': f'"{python}" -I -m reagentlive console'}
+    assert json.loads(capsys.readouterr().out)['ok']
+    assert setup.main(['console', '--python', str(python), '--console', 'off']) == 0
+    assert json.loads(path.read_bytes())['console'] is False
+    assert setup.main(['console', '--python', str(python)]) == 0   # kept off
+    assert json.loads(path.read_bytes())['console'] is False

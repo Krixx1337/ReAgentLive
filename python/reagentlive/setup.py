@@ -52,6 +52,7 @@ MCP_FILES = {
 CLIENTS = (*MCP_FILES, 'manual')
 APPROVALS = ('read-only', 'auto', 'bypass')
 DEFAULT_APPROVAL = 'auto'
+CONSOLE_FILE = 'console.json'
 
 
 class SetupError(Exception):
@@ -231,6 +232,27 @@ def emit_changes(changes: dict[Path, bytes]):
                 atomic_write(path, previous[path])
         raise
     return [str(path) for path in written]
+
+
+def home_folder() -> Path:
+    """ReAgentLive's per-user folder: REAGENTLIVE_HOME, else ~/.reagentlive (as reagentlive.paths says)."""
+    return Path(os.environ.get('REAGENTLIVE_HOME') or Path(os.path.expanduser('~')) / '.reagentlive')
+
+
+def console_settings(python: Path, on: bool | None = None) -> tuple[Path, dict]:
+    """console.json, which a host reads on inject to open the status window: the command runs this python's
+    `reagentlive console` (the host appends --prefix, --pid and --close-with-game). `console` keeps its value
+    (true when there is none) unless on is given; other keys are kept."""
+    path = home_folder() / CONSOLE_FILE
+    try:
+        current = json.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError):
+        current = {}
+    if not isinstance(current, dict):
+        current = {}
+    kept = current.get('console')
+    value = on if on is not None else kept if isinstance(kept, bool) else True
+    return path, {**current, 'console': value, 'command': f'"{python}" -I -m reagentlive console'}
 
 
 def server_for(project: Path, release: Release, python: Path, profile: Profile, approval: str) -> dict:
@@ -515,7 +537,10 @@ def run(args: argparse.Namespace) -> dict:
                 raise SetupError(f'{path} changed during setup. Run the command again.')
             record['python'] = server['command'] = str(ready)
             changes = workspace_changes(project, release, current, record, server)
+            console_path, console = console_settings(ready)
+            changes[console_path] = json_bytes(console)
             result['written'] = emit_changes(changes)
+            result['console'] = {'file': str(console_path), 'console': console['console']}
         if args.command == 'update' or (current.get('profile') and current.get('profile') != profile.name):
             result['restart'] = 'Restart the MCP client and any target using the old DLL before loading this DLL.'
         if current.get('client') == 'manual' and any(record[key] != current.get(key)
@@ -528,7 +553,10 @@ def run(args: argparse.Namespace) -> dict:
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = Parser(description='Set up, check, or update a workspace from a local ReAgentLive release')
-    commands = parser.add_subparsers(dest='command', required=True, metavar='{setup,check,update}')
+    commands = parser.add_subparsers(dest='command', required=True, metavar='{setup,check,update,console}')
+    console = commands.add_parser('console')   # console.json for a checkout install (docs/agents/setup.md)
+    console.add_argument('--python', type=Path, default=Path(sys.executable))
+    console.add_argument('--console', choices=('on', 'off'))
     for name in ('setup', 'check', 'update'):
         command = commands.add_parser(name)
         command.add_argument('--project', type=Path, default=Path.cwd())
@@ -564,7 +592,13 @@ def main(argv: list[str] | None = None) -> int:
             args = parser.parse_args(argv[1:])
             result = verify_runtime(args.release_dir, args.version, args.wheel_sha256, args.prefix, args.live, args.pid)
         else:
-            result = run(parse_args(argv))
+            args = parse_args(argv)
+            if args.command == 'console':
+                path, console = console_settings(args.python.absolute(), None if args.console is None else args.console == 'on')
+                atomic_write(path, json_bytes(console))
+                result = {'file': str(path), **console}
+            else:
+                result = run(args)
     except (SetupError, OSError, ValueError, ImportError, subprocess.SubprocessError) as error:
         print(json.dumps({'ok': False, 'error': str(error)}))
         return 1

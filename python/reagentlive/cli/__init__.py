@@ -5,7 +5,8 @@
     python -m reagentlive tool <name> [key=value...] [--json OBJ]   any MCP tool by name (tool --list: all)
     python -m reagentlive describe [filter] [--examples]
     python -m reagentlive status
-    python -m reagentlive console [--prefix P] [--pid N] [--json] [--verbose]   watch every agent read-only (console.py)
+    python -m reagentlive console [--prefix P] [--pid N] [--json] [--verbose] [--close-with-game]
+                                                     watch every agent read-only (console.py)
     python -m reagentlive <code verb> [key=value...] [--live A:N]   disasm, xrefs, touches, disp-scan, vcalls,
                                                      sig-check, sig-bytes, labels-sign, labels-port, labels-check
     python -m reagentlive ida-workspace [--fresh] [--seed] [--addr A] [--save F] [--module M]   the IDA database to open
@@ -130,6 +131,8 @@ def parser() -> argparse.ArgumentParser:
     watch.add_argument('--pid', type=int, default=None, help='only the agent in this process')
     watch.add_argument('--json', action='store_true', help='one JSON object per line instead of the screen')
     watch.add_argument('--verbose', action='store_true', help='also owner, calls, ticks, endpoint and generation')
+    watch.add_argument('--close-with-game', action='store_true',
+                       help='with --prefix and --pid: close when that process exits cleanly (a host opens it so)')
     engine_commands(50)
     for verb in CODE_VERBS:
         code = commands.add_parser(verb, parents=[common], help=f'{verb} in the code helper')
@@ -388,7 +391,11 @@ def main(argv=None) -> int:
         return 0
     utf8_output()
     if args.command == 'console':
-        return console.run(args.prefix, args.pid, as_json=args.json, verbose=args.verbose)
+        if args.close_with_game and (args.prefix is None or args.pid is None):
+            usage('console: --close-with-game needs --prefix and --pid')
+            return 2
+        return console.run(args.prefix, args.pid, as_json=args.json, verbose=args.verbose,
+                           close_with_game=args.close_with_game)
     if args.command == 'mod' and args.mod_command == 'start':
         args.mod_name = args.name or Path(args.files[-1]).stem
         missing = [file for file in args.files if not Path(file).is_file()]

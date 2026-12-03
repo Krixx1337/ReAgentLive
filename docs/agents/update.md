@@ -25,6 +25,10 @@ git -C C:\reagentlive pull --ff-only
 C:\reversing\my-target\.reagentlive\venv\Scripts\python.exe -m pip install --upgrade "C:\reagentlive[mcp]"
 ```
 
+If the venv's path changed, rewrite the status window's command (the
+on/off switch is kept):
+`<venv>\Scripts\python.exe -I -m reagentlive.setup console`.
+
 Verify `bin/` against `SHA256SUMS.txt` as in
 [setup](setup.md#2a-install-from-a-checkout). To roll back, check
 out the noted commit and reinstall.
@@ -42,7 +46,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\reagentlive\new-release\s
 It verifies and installs the bundle in a separate environment and selects
 it only once its checks pass; a failure leaves the old one selected. It
 keeps the workspace's profile, approval, loader and client unless you pass
-new ones. To roll back, run `Update` with the old bundle's folder. Delete
+new ones, and points `console.json`'s command at the new environment. To roll back, run `Update` with the old bundle's folder. Delete
 old bundles only once nothing uses them.
 
 ## After either

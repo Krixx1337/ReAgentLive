@@ -72,6 +72,14 @@ Register the MCP server, keeping every other entry in the file:
   under **Additional Options (...) > MCP Servers**.
 - **manual:** give the user the JSON; invent no other keys.
 
+Write `console.json`, which makes the Unreal DLL open a status window on
+every inject ([mods](../mods.md#the-status-window)); it keeps an existing
+on/off switch. Ask nothing; tell the user how to turn it off:
+
+```powershell
+C:\reversing\my-target\.reagentlive\venv\Scripts\python.exe -I -m reagentlive.setup console
+```
+
 For `unreal` use `--prefix reagentlive-ue`; for `read-only` add
 `"--read-only"`. Add `.reagentlive/` to `.gitignore`. In the workspace's
 `AGENTS.md`, without replacing what the user wrote, point at
@@ -93,8 +101,9 @@ Optional: `-Approval read-only|auto|bypass` (default `auto`),
 `cursor`, `copilot` or `manual`; for Codex or Antigravity pass `manual`
 and register the printed `mcp.server` as in 2a. The script verifies the
 bundle, installs into `.reagentlive/venvs/`, checks it, and writes
-`reagentlive.json`, the MCP config and the workspace's `AGENTS.md` block,
-keeping unrelated entries. Follow any `manual_cleanup` it prints. Running
+`reagentlive.json`, the MCP config, the workspace's `AGENTS.md` block and
+the user's `console.json` (the status window, on unless the user turned
+it off), keeping unrelated entries. Follow any `manual_cleanup` it prints. Running
 it again is safe.
 
 ## 3. Check the installation

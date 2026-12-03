@@ -1,5 +1,5 @@
-"""`python -m reagentlive console [--prefix P] [--pid N] [--json] [--verbose]`: watch every running agent,
-read-only.
+"""`python -m reagentlive console [--prefix P] [--pid N] [--json] [--verbose] [--close-with-game]`: watch every
+running agent, read-only.
 
 It renders what `reagentlive.board.Watch` reads (each agent's status section and board): per agent its exe
 and pid, state, uptime, whether its tick is armed and its rate, the tick mods' share of the tick budget and
@@ -10,17 +10,27 @@ each row's owner, calls, ticks and skipped ticks. It polls 4 times a second, wai
 takeover and drops it when its process exits. It never connects, calls or writes: it takes no connection
 slot and no tick share, and closing it changes nothing.
 
+On a terminal with Rich installed the screen is a Rich live view (console_rich.py: states and errors in
+colour); otherwise, or when the output is not a terminal, the plain text screen below.
+
 Without --prefix it lists every prefix's agents; --pid follows one process. --json prints one JSON object per
 line instead of the screen, with every field: every message of the Watch (agent found, gone, waiting or replaced; each event;
 lost counts), a snapshot when anything changed (at most once a second), and {"type": "waiting"} while no
 agent runs. Ctrl+C ends it (exit 0).
+
+--close-with-game (with --prefix and --pid; what a host passes when it opens the console on inject) follows
+that process only and holds the mutex `Local\\<prefix>-<pid>-console`, so a re-inject does not open a second
+one (a second console finding it held ends at once). When the process exits it closes after GRACE seconds,
+unless something went wrong (keep_open_reasons): then it says why and stays until the user closes it.
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import sys
 import time
 from collections.abc import Callable
+from ctypes import wintypes
 
 from ..board import Watch
 from ..client.status import tick_count_ms
@@ -29,6 +39,9 @@ POLL = 0.25          # seconds between reads
 SNAPSHOT_GAP = 1.0   # the least seconds between two JSON snapshots
 EVENTS_SHOWN = 20
 CLEAR = '\x1b[H\x1b[2J'
+GRACE = 5.0          # seconds a console closing with its game stays after a clean exit
+RECENT_MS = 30_000   # an error this recent when the game exits keeps the console open
+STATUS_CONTROL_C_EXIT = 0xC000013A
 
 
 def _line(value: dict) -> str:
@@ -53,13 +66,50 @@ def event_text(message: dict, now_ms: int) -> str:
     return f"{stamp} {where} agent {message['event']}" + (f': {detail}' if detail else '')
 
 
+# Words in a host's or the agent's own event (kind "agent") that mark a problem.
+TROUBLE_WORDS = ('crash', 'could not', 'not started', 'not added', 'failed', 'refused', 'error', 'not opened')
+
+
+def level(message: dict) -> str:
+    """How bad a Watch message is: 'error', 'warn' or ''. Errors show red and, when recent at the game's exit,
+    keep a console closing with its game open."""
+    kind = message['type']
+    if kind == 'lost':
+        return 'warn'
+    if kind == 'agent':
+        event = message['event']
+        if event == 'unreadable':
+            return 'error'
+        if event == 'waiting' or (event == 'gone' and message.get('why') != 'the process exited'):
+            return 'warn'
+        return ''
+    if kind != 'event':
+        return ''
+    text, low = message['text'], message['text'].lower()
+    if message['kind'] == 'call_failed':
+        return 'error'
+    if message['kind'] == 'mod':
+        if text.startswith(('off', 'stopped; on_stop failed')):
+            return 'error'
+        if text.startswith(('restart', 'waiting', 'paused')):
+            return 'warn'
+    if message['kind'] == 'session_close' and 'fault' in low:
+        return 'error'
+    if message['kind'] == 'agent':
+        if any(word in low for word in TROUBLE_WORDS):
+            return 'error'
+        if 'not armed' in low:
+            return 'warn'
+    return ''
+
+
 class Events:
     """The latest event lines. A note from a session whose earlier note is still shown replaces that line,
     counted ("x12"), so a mod noting every tick takes one line."""
 
     def __init__(self, size: int = EVENTS_SHOWN):
         self.size = size
-        self.lines: list[list] = []   # [key, text, count]; key set for notes only
+        self.lines: list[list] = []   # [key, text, count, level]; key set for notes only
 
     def add(self, message: dict, now_ms: int):
         text = event_text(message, now_ms)
@@ -69,13 +119,17 @@ class Events:
             for index, line in enumerate(self.lines):
                 if line[0] == key:
                     del self.lines[index]
-                    self.lines.append([key, text, line[2] + 1])
+                    self.lines.append([key, text, line[2] + 1, ''])
                     return
-        self.lines.append([key, text, 1])
+        self.lines.append([key, text, 1, level(message)])
         del self.lines[:-self.size]
 
+    def entries(self):
+        """(text, count, level) per line, oldest first."""
+        return ((text, count, lvl) for _, text, count, lvl in self.lines)
+
     def __iter__(self):
-        return iter(text + (f' (x{count})' if count > 1 else '') for _, text, count in self.lines)
+        return iter(text + (f' (x{count})' if count > 1 else '') for text, count, _ in self.entries())
 
 
 def _cell(value, width: int) -> str:
@@ -135,25 +189,35 @@ COLUMNS = (('NAME', 22), ('STATE', 10), ('STRIKES', 8), ('RESTARTS', 9), ('AVG u
 VERBOSE_COLUMNS = (('OWNER', 7), ('CALLS', 7), ('TICKS', 9), ('SKIPPED', 8))
 
 
-def _row(row: dict, verbose: bool) -> str:
+def row_cells(row: dict, verbose: bool) -> list:
+    """A row's cells in COLUMNS order (VERBOSE_COLUMNS added with verbose); None is an empty cell."""
     mod = row['name'].startswith('mod:')
     cells = [row['name'], row['state'], f"{row['strikes']}/3" if mod else None, row['restarts'] if mod else None,
              row['cost_avg_us'], row['cost_max_us'], _span(row.get('uptime_ms'))]
-    columns = COLUMNS
     if verbose:
         cells += [row['owner'] or 'agent', row['calls'], row['ticks'], row['skipped'] if mod else None]
-        columns = COLUMNS + VERBOSE_COLUMNS
-    text = ''.join(_cell(cell, width) for cell, (_, width) in zip(cells, columns))
+    return cells
+
+
+def _row(row: dict, verbose: bool) -> str:
+    columns = COLUMNS + (VERBOSE_COLUMNS if verbose else ())
+    text = ''.join(_cell(cell, width) for cell, (_, width) in zip(row_cells(row, verbose), columns))
     tail = [part for part in (row.get('reason'), row['note']) if part]
     return '  ' + text + '  '.join(tail)
 
 
-def render(snapshot: dict, events, *, prefix: str | None, pid: int | None, verbose: bool = False) -> str:
+def title(prefix: str | None, pid: int | None) -> str:
+    scope = f'pid {pid}' if pid is not None else f'prefix {prefix}' if prefix else 'every prefix'
+    return f'reagentlive console ({scope}; read-only; Ctrl+C quits)  {time.strftime("%H:%M:%S")}'
+
+
+def render(snapshot: dict, events, *, prefix: str | None, pid: int | None, verbose: bool = False,
+           footer: list[str] | None = None) -> str:
     """The screen: a header line per agent, its sessions (tick mods first), then the latest events.
     verbose adds the agent's prefix, generation, build, endpoint, engine tick age, connections and sessions,
-    and each row's owner, calls, ticks and skipped ticks."""
-    scope = f'pid {pid}' if pid is not None else f'prefix {prefix}' if prefix else 'every prefix'
-    out = [f'reagentlive console ({scope}; read-only; Ctrl+C quits)  {time.strftime("%H:%M:%S")}', '']
+    and each row's owner, calls, ticks and skipped ticks. footer: the closing lines of a console that
+    closes with its game."""
+    out = [title(prefix, pid), '']
     agents = snapshot['agents']
     if not agents:
         out.append('waiting for an agent...')
@@ -170,6 +234,9 @@ def render(snapshot: dict, events, *, prefix: str | None, pid: int | None, verbo
         out.append('')
     out.append('events')
     out.extend('  ' + line for line in events)
+    if footer:
+        out.append('')
+        out.extend(footer)
     return '\n'.join(out)
 
 
@@ -177,7 +244,6 @@ def _enable_ansi():
     """Lets a Windows console take the screen's escape codes."""
     if sys.platform != 'win32' or not sys.stdout.isatty():
         return
-    import ctypes
     kernel = ctypes.WinDLL('kernel32')
     handle = kernel.GetStdHandle(-11)
     mode = ctypes.c_uint32()
@@ -185,23 +251,165 @@ def _enable_ansi():
         kernel.SetConsoleMode(handle, mode.value | 0x0004)   # ENABLE_VIRTUAL_TERMINAL_PROCESSING
 
 
+# Closing with the game
+if sys.platform == 'win32':
+    _k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    _k32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    _k32.CreateMutexW.restype = wintypes.HANDLE
+    _k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _k32.OpenProcess.restype = wintypes.HANDLE
+    _k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    _k32.WaitForSingleObject.restype = wintypes.DWORD
+    _k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    _k32.GetExitCodeProcess.restype = wintypes.BOOL
+    _k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _k32.CloseHandle.restype = wintypes.BOOL
+else:  # pragma: no cover - the agent is Windows-only
+    _k32 = None
+
+ERROR_ALREADY_EXISTS = 183
+SYNCHRONIZE = 0x00100000
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+WAIT_TIMEOUT = 0x102
+
+
+def mutex_name(prefix: str, pid: int) -> str:
+    """The mutex a console closing with its game holds; the host opens no console while it exists."""
+    return f'Local\\{prefix}-{pid}-console'
+
+
+def hold_mutex(prefix: str, pid: int):
+    """This console's mutex (a handle kept until the process ends), or None when another console holds it."""
+    handle = _k32.CreateMutexW(None, False, mutex_name(prefix, pid))
+    if handle and ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+        _k32.CloseHandle(handle)
+        return None
+    return handle   # 0 (could not create it): go on without it
+
+
+class Game:
+    """The followed process: whether it exited, and its exit code."""
+
+    def __init__(self, pid: int):
+        self.handle = _k32.OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+
+    def exited(self) -> bool:
+        return not self.handle or _k32.WaitForSingleObject(self.handle, 0) != WAIT_TIMEOUT
+
+    def exit_code(self) -> int | None:
+        code = wintypes.DWORD()
+        if self.handle and _k32.GetExitCodeProcess(self.handle, ctypes.byref(code)):
+            return code.value
+        return None
+
+    def close(self):
+        if self.handle:
+            _k32.CloseHandle(self.handle)
+            self.handle = None
+
+
+def keep_open_reasons(exit_code: int | None, agent: dict | None, errors: list[tuple[int, str]],
+                      now_ms: int) -> list[str]:
+    """Why a console closing with its game stays open: the game crashed (an NTSTATUS error exit code), the agent
+    was never seen or had stopped, a mod is off, or an error event came in the last RECENT_MS. [] closes it."""
+    reasons = []
+    if exit_code is not None and exit_code & 0xC0000000 == 0xC0000000 and exit_code != STATUS_CONTROL_C_EXIT:
+        reasons.append(f'the game crashed (exit code 0x{exit_code:08X})')
+    if agent is None:
+        reasons.append('no agent was seen in the game')
+    elif agent.get('state') != 'live':
+        reasons.append('the agent had stopped before the game exited')
+    for row in (agent or {}).get('rows') or []:
+        if row['state'] == 'off':
+            reasons.append(f"{row['name']} is off" + (f": {row['reason']}" if row.get('reason') else ''))
+    recent = [text for ms, text in errors if now_ms - ms <= RECENT_MS]
+    reasons.extend(recent[-3:])
+    return reasons
+
+
+def _rich_console():
+    """A Rich console for the screen, or None: no Rich, or the output is not a terminal."""
+    if not sys.stdout.isatty():
+        return None
+    try:
+        from rich.console import Console
+    except ImportError:
+        return None
+    return Console()
+
+
+def _wait_enter():
+    try:
+        input()
+    except (EOFError, KeyboardInterrupt):
+        pass
+
+
 def run(prefix: str | None, pid: int | None, *, as_json: bool, verbose: bool = False, watch: Watch | None = None,
         emit: Callable[[str], None] | None = None, sleep: Callable[[float], None] = time.sleep,
-        clock: Callable[[], float] = time.monotonic, polls: int | None = None) -> int:
-    """The loop: `polls` reads (None: until Ctrl+C). Tests pass a Watch over fake targets."""
-    watch = watch or Watch(prefix, pid)
+        clock: Callable[[], float] = time.monotonic, polls: int | None = None, close_with_game: bool = False,
+        game=None, wait_close: Callable[[], None] | None = None, rich_console=None) -> int:
+    """The loop: `polls` reads (None: until Ctrl+C, or the game's exit with close_with_game). Tests pass a Watch
+    over fake targets, a fake game, and a recording Rich console (rich_console) or emit (the plain screen)."""
+    if close_with_game and (prefix is None or pid is None):
+        raise ValueError('--close-with-game needs --prefix and --pid')
+    emit_given = emit is not None
     emit = emit or (lambda text: print(text, flush=True))
-    events = Events()
-    last_snapshot, snapshot_at, waiting_said = None, None, False
-    if not as_json:
+    mutex = None
+    if close_with_game:
+        mutex = hold_mutex(prefix, pid)
+        if mutex is None:
+            emit(_line({'type': 'console', 'event': 'already open', 'prefix': prefix, 'pid': pid})
+                 if as_json else f'a console already follows {prefix} pid {pid}')
+            return 0
+        game = game or Game(pid)
+    watch = watch or Watch(prefix, pid)
+    wait_close = wait_close or _wait_enter
+    styled = None if as_json else rich_console or (None if emit_given else _rich_console())
+    live = None
+    if styled is not None:
+        from rich.live import Live
+
+        from . import console_rich
+        live = Live(console=styled, auto_refresh=False, transient=False, redirect_stdout=False, redirect_stderr=False)
+        live.start()
+    elif not as_json:
         _enable_ansi()
+
+    def show(snapshot, footer=None, level_=''):
+        if live is not None:
+            live.update(console_rich.screen(snapshot, events, prefix=prefix, pid=pid, verbose=verbose,
+                                            footer=footer, footer_level=level_, height=styled.height),
+                        refresh=True)
+        else:
+            emit(CLEAR + render(snapshot, events, prefix=prefix, pid=pid, verbose=verbose, footer=footer))
+
+    events = Events()
+    errors: list[tuple[int, str]] = []   # (ms, text) of each error message, for the keep-open rule
+    last_snapshot, snapshot_at, waiting_said = None, None, False
+    followed = None   # the followed pid's agent in the last snapshot
     try:
         count = 0
         while polls is None or count < polls:
             count += 1
+            if close_with_game and game.exited():
+                return _game_exited(game, followed, errors, as_json=as_json, emit=emit, show=show,
+                                    snapshot=watch.snapshot(), live=live, sleep=sleep, wait_close=wait_close,
+                                    prefix=prefix, pid=pid)
             messages = watch.poll()
             snapshot = watch.snapshot()
             now = clock()
+            now_ms = tick_count_ms()
+            for message in messages:
+                if level(message) == 'error':
+                    errors.append((message.get('ms', now_ms), event_text(message, now_ms)))
+            del errors[:-50]
+            if close_with_game:
+                found = next((agent for agent in snapshot['agents'] if agent['pid'] == pid), None)
+                if found is not None:
+                    followed = found
+                elif followed is not None:   # dropped while the game runs: the agent is gone
+                    followed = {**followed, 'state': 'gone'}
             if as_json:
                 for message in messages:
                     emit(_line(message))
@@ -215,14 +423,40 @@ def run(prefix: str | None, pid: int | None, *, as_json: bool, verbose: bool = F
                         emit(_line(snapshot))
                         last_snapshot, snapshot_at = snapshot, now
             else:
-                now_ms = tick_count_ms()
                 for message in messages:
                     events.add(message, now_ms)
-                emit(CLEAR + render(snapshot, events, prefix=prefix, pid=pid, verbose=verbose))
+                show(snapshot)
             if polls is None or count < polls:
                 sleep(POLL)
     except KeyboardInterrupt:
         pass
     finally:
+        if live is not None:
+            live.stop()
         watch.close()
+        if game is not None and hasattr(game, 'close'):
+            game.close()
+        if mutex:
+            _k32.CloseHandle(mutex)
+    return 0
+
+
+def _game_exited(game, followed, errors, *, as_json, emit, show, snapshot, live, sleep, wait_close, prefix,
+                 pid) -> int:
+    """The followed game exited: close after GRACE s, or say why not and wait for the user."""
+    code = game.exit_code()
+    reasons = keep_open_reasons(code, followed, errors, tick_count_ms())
+    if as_json:
+        emit(_line({'type': 'game', 'event': 'exited', 'prefix': prefix, 'pid': pid, 'exit_code': code,
+                    'keep_open': reasons}))
+        return 0
+    if not reasons:
+        show(snapshot, [f'game exited (pid {pid}); closing in {GRACE:g} s'], 'ok')
+        sleep(GRACE)
+        return 0
+    footer = [f'game exited (pid {pid}); this window stays open:'] + [f'  - {reason}' for reason in reasons]
+    show(snapshot, footer + ['Press Enter to close.'], 'error')
+    if live is not None:
+        live.stop()
+    wait_close()
     return 0

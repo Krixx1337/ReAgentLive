@@ -144,6 +144,11 @@ end
   client stops them, at most 4 (a file past that is `off`).
 - **Failures:** a file that cannot be read or started is an `off` row with
   its `last_error`; the rest still load.
+- **Status window:** the Unreal DLL opens `reagentlive console` on inject
+  when `console.json` (beside `mods\`) has `"console": true`; it closes
+  with the game unless something failed. Toggle it when the user asks by
+  flipping `console` only; never write `command`
+  ([mods](../../../../docs/mods.md#the-status-window)).
 - **Crash guard:** a marker in the folder lives from the start until the
   mods ran about 5 s of game ticks. Found on the next inject (another
   process), autoload is skipped once (`autoload: skipped once because the
