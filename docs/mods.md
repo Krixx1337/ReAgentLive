@@ -35,10 +35,12 @@ Enter. Loading again into the same game reuses the open window.
 - **Turn it off or on:** set `"console"` to `false` or `true` in
   `%USERPROFILE%\.reagentlive\console.json` (`<REAGENTLIVE_HOME>\console.json`
   when that is set). Setup writes this file; `"command"` is the Python
-  that runs the window (an update rewrites it).
+  that runs the window, starting with its full path (an update rewrites
+  it).
 - **No window?** The console's event list (`python -m reagentlive
   console`, started by hand) says why: no `console.json` (run setup), an
-  invalid file, a command that failed to start, or a game whose launcher
+  invalid file, a command without a full path or that failed to start,
+  or a game whose launcher
   does not let child windows outlive it.
 
 How to write a mod: the skill's

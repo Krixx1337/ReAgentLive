@@ -197,7 +197,7 @@ def test_keep_open_reasons():
 def test_the_mutex_keeps_one_console_per_process(fake):
     held = console.hold_mutex(fake.prefix, fake.pid)
     try:
-        assert held and console.hold_mutex(fake.prefix, fake.pid) is None
+        assert held and console.hold_mutex(fake.prefix, fake.pid) is False
         lines = []
         assert console.run(fake.prefix, fake.pid, as_json=False, emit=lines.append, close_with_game=True,
                            game=FakeGame(0)) == 0
@@ -208,6 +208,91 @@ def test_the_mutex_keeps_one_console_per_process(fake):
     again = console.hold_mutex(fake.prefix, fake.pid)
     assert again
     console._k32.CloseHandle(again)
+
+
+def test_a_mutex_that_cannot_be_created_is_no_reason_to_stop(fake, monkeypatch):
+    fake.board.row(0, 'mod:fly', state='mod_running', owner=0, started_ms=1)
+    monkeypatch.setattr(console._k32, 'CreateMutexW', lambda *args: None)
+    assert console.hold_mutex(fake.prefix, fake.pid) is None
+    code, screens, slept, waited = close_with_game(fake, FakeGame(3))
+    assert code == 0 and not waited and slept[-1] == console.GRACE
+    assert not any('already follows' in screen for screen in screens)
+
+
+def test_the_mutex_is_released_before_the_enter_wait(fake):
+    fake.board.row(0, 'mod:bad', state='mod_off', owner=0, reason='boom')
+    taken = []
+
+    def wait():   # a console for a new process with the same pid could start now
+        handle = console.hold_mutex(fake.prefix, fake.pid)
+        taken.append(handle)
+        if handle:
+            console._k32.CloseHandle(handle)
+    _, screens, _, _ = close_with_game(fake, FakeGame(3), wait=wait)
+    assert 'Press Enter to close.' in screens[-1]
+    assert len(taken) == 1 and taken[0] not in (None, False)
+
+
+def test_a_python_error_with_close_with_game_shows_its_traceback_and_waits(fake, capsys):
+    class Broken(FakeGame):
+        def exited(self):
+            raise RuntimeError('broken game check')
+    code, _, _, waited = close_with_game(fake, Broken(3))
+    assert code == 1 and waited == [True]
+    captured = capsys.readouterr()
+    assert 'RuntimeError: broken game check' in captured.err
+    assert 'Press Enter to close.' in captured.out
+
+    class Interrupted(FakeGame):
+        def exited(self):
+            raise KeyboardInterrupt
+    code, _, _, waited = close_with_game(fake, Interrupted(3))
+    assert code == 0 and not waited   # Ctrl+C still just quits
+
+
+class ScriptedWatch:
+    """A Watch that answers each poll from a script: (messages, agents)."""
+
+    def __init__(self, script):
+        self.script, self.current = list(script), {'agents': []}
+
+    def poll(self):
+        messages, agents = self.script.pop(0) if self.script else ([], [])
+        self.current = {'agents': agents}
+        return messages
+
+    def snapshot(self):
+        return self.current
+
+    def close(self):
+        pass
+
+
+def test_an_agent_that_leaves_because_the_process_exited_is_no_stop():
+    live = agent([row('mod:fly', 'running')], pid=12)
+
+    def follow(why):
+        watch = ScriptedWatch([([], [live]),
+                               ([{'type': 'agent', 'event': 'gone', 'prefix': 'p', 'pid': 12, 'why': why}], [])])
+        screens, waited = [], []
+        console.run('p', 12, as_json=False, watch=watch, emit=screens.append, sleep=lambda s: None,
+                    close_with_game=True, game=FakeGame(2), wait_close=lambda: waited.append(True), polls=10)
+        return screens, waited
+    screens, waited = follow('the process exited')
+    assert not waited and 'closing in 5 s' in screens[-1]
+    screens, waited = follow('the board header is unreadable')
+    assert waited and 'the agent had stopped before the game exited' in screens[-1]
+
+
+def test_trouble_words_match_whole_words():
+    def agent_event(text):
+        return console.level(event('agent', text))
+    assert agent_event('the game crashed') == 'error'
+    assert agent_event('console: not opened: no console.json') == 'error'
+    assert agent_event('an error in mod fly') == 'error'
+    assert agent_event('mirror ready') == ''
+    assert agent_event('loaded 3 mods, no errors') == ''
+    assert agent_event('terrorform mode') == ''
 
 
 def test_close_with_game_as_json_says_the_exit(fake):

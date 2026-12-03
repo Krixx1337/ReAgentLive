@@ -27,8 +27,10 @@ from __future__ import annotations
 
 import ctypes
 import json
+import re
 import sys
 import time
+import traceback
 from collections.abc import Callable
 from ctypes import wintypes
 
@@ -66,8 +68,9 @@ def event_text(message: dict, now_ms: int) -> str:
     return f"{stamp} {where} agent {message['event']}" + (f': {detail}' if detail else '')
 
 
-# Words in a host's or the agent's own event (kind "agent") that mark a problem.
-TROUBLE_WORDS = ('crash', 'could not', 'not started', 'not added', 'failed', 'refused', 'error', 'not opened')
+# Words in a host's or the agent's own event (kind "agent") that mark a problem, matched as whole words
+# ("mirror" or "no errors" are not trouble).
+TROUBLE = re.compile(r'\b(?:crash(?:ed|es)?|could not|not started|not added|failed|refused|error|not opened)\b')
 
 
 def level(message: dict) -> str:
@@ -96,7 +99,7 @@ def level(message: dict) -> str:
     if message['kind'] == 'session_close' and 'fault' in low:
         return 'error'
     if message['kind'] == 'agent':
-        if any(word in low for word in TROUBLE_WORDS):
+        if TROUBLE.search(low):
             return 'error'
         if 'not armed' in low:
             return 'warn'
@@ -279,12 +282,15 @@ def mutex_name(prefix: str, pid: int) -> str:
 
 
 def hold_mutex(prefix: str, pid: int):
-    """This console's mutex (a handle kept until the process ends), or None when another console holds it."""
+    """This console's mutex (a handle kept until the process ends); False when another console holds it; None
+    when it could not be created (the console goes on without it)."""
     handle = _k32.CreateMutexW(None, False, mutex_name(prefix, pid))
-    if handle and ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
-        _k32.CloseHandle(handle)
+    if not handle:
         return None
-    return handle   # 0 (could not create it): go on without it
+    if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+        _k32.CloseHandle(handle)
+        return False
+    return handle
 
 
 class Game:
@@ -350,21 +356,47 @@ def run(prefix: str | None, pid: int | None, *, as_json: bool, verbose: bool = F
         clock: Callable[[], float] = time.monotonic, polls: int | None = None, close_with_game: bool = False,
         game=None, wait_close: Callable[[], None] | None = None, rich_console=None) -> int:
     """The loop: `polls` reads (None: until Ctrl+C, or the game's exit with close_with_game). Tests pass a Watch
-    over fake targets, a fake game, and a recording Rich console (rich_console) or emit (the plain screen)."""
+    over fake targets, a fake game, and a recording Rich console (rich_console) or emit (the plain screen).
+    With close_with_game a Python error never closes the window at once: its traceback stays until Enter."""
     if close_with_game and (prefix is None or pid is None):
         raise ValueError('--close-with-game needs --prefix and --pid')
+    wait_close = wait_close or _wait_enter
+    if not close_with_game:
+        return _run(prefix, pid, as_json=as_json, verbose=verbose, watch=watch, emit=emit, sleep=sleep, clock=clock,
+                    polls=polls, close_with_game=False, game=game, wait_close=wait_close, rich_console=rich_console)
+    try:
+        return _run(prefix, pid, as_json=as_json, verbose=verbose, watch=watch, emit=emit, sleep=sleep, clock=clock,
+                    polls=polls, close_with_game=True, game=game, wait_close=wait_close, rich_console=rich_console)
+    except KeyboardInterrupt:
+        return 0
+    except BaseException:   # noqa: BLE001 - shown, not swallowed: the window must not vanish with the reason
+        traceback.print_exc()
+        sys.stderr.flush()
+        if not as_json:
+            print('The console failed. Press Enter to close.', flush=True)
+            wait_close()
+        return 1
+
+
+def _run(prefix, pid, *, as_json, verbose, watch, emit, sleep, clock, polls, close_with_game, game, wait_close,
+         rich_console) -> int:
     emit_given = emit is not None
     emit = emit or (lambda text: print(text, flush=True))
     mutex = None
     if close_with_game:
         mutex = hold_mutex(prefix, pid)
-        if mutex is None:
+        if mutex is False:
             emit(_line({'type': 'console', 'event': 'already open', 'prefix': prefix, 'pid': pid})
                  if as_json else f'a console already follows {prefix} pid {pid}')
             return 0
         game = game or Game(pid)
     watch = watch or Watch(prefix, pid)
-    wait_close = wait_close or _wait_enter
+
+    def release_mutex():
+        nonlocal mutex
+        if mutex:
+            _k32.CloseHandle(mutex)
+        mutex = None
     styled = None if as_json else rich_console or (None if emit_given else _rich_console())
     live = None
     if styled is not None:
@@ -388,6 +420,7 @@ def run(prefix: str | None, pid: int | None, *, as_json: bool, verbose: bool = F
     errors: list[tuple[int, str]] = []   # (ms, text) of each error message, for the keep-open rule
     last_snapshot, snapshot_at, waiting_said = None, None, False
     followed = None   # the followed pid's agent in the last snapshot
+    exiting = False   # the Watch said the followed process exited: its agent leaving is no stop
     try:
         count = 0
         while polls is None or count < polls:
@@ -395,7 +428,7 @@ def run(prefix: str | None, pid: int | None, *, as_json: bool, verbose: bool = F
             if close_with_game and game.exited():
                 return _game_exited(game, followed, errors, as_json=as_json, emit=emit, show=show,
                                     snapshot=watch.snapshot(), live=live, sleep=sleep, wait_close=wait_close,
-                                    prefix=prefix, pid=pid)
+                                    release_mutex=release_mutex, prefix=prefix, pid=pid)
             messages = watch.poll()
             snapshot = watch.snapshot()
             now = clock()
@@ -405,10 +438,13 @@ def run(prefix: str | None, pid: int | None, *, as_json: bool, verbose: bool = F
                     errors.append((message.get('ms', now_ms), event_text(message, now_ms)))
             del errors[:-50]
             if close_with_game:
+                exiting = exiting or any(
+                    message['type'] == 'agent' and message['event'] == 'gone' and message.get('pid') == pid
+                    and message.get('why') == 'the process exited' for message in messages)
                 found = next((agent for agent in snapshot['agents'] if agent['pid'] == pid), None)
                 if found is not None:
                     followed = found
-                elif followed is not None:   # dropped while the game runs: the agent is gone
+                elif followed is not None and not exiting:   # dropped while the game runs: the agent is gone
                     followed = {**followed, 'state': 'gone'}
             if as_json:
                 for message in messages:
@@ -436,13 +472,12 @@ def run(prefix: str | None, pid: int | None, *, as_json: bool, verbose: bool = F
         watch.close()
         if game is not None and hasattr(game, 'close'):
             game.close()
-        if mutex:
-            _k32.CloseHandle(mutex)
+        release_mutex()
     return 0
 
 
-def _game_exited(game, followed, errors, *, as_json, emit, show, snapshot, live, sleep, wait_close, prefix,
-                 pid) -> int:
+def _game_exited(game, followed, errors, *, as_json, emit, show, snapshot, live, sleep, wait_close, release_mutex,
+                 prefix, pid) -> int:
     """The followed game exited: close after GRACE s, or say why not and wait for the user."""
     code = game.exit_code()
     reasons = keep_open_reasons(code, followed, errors, tick_count_ms())
@@ -458,5 +493,6 @@ def _game_exited(game, followed, errors, *, as_json, emit, show, snapshot, live,
     show(snapshot, footer + ['Press Enter to close.'], 'error')
     if live is not None:
         live.stop()
+    release_mutex()   # the game is gone: a new process with its pid may get a console while this one waits
     wait_close()
     return 0

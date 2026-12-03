@@ -42,8 +42,9 @@ line each.
 - **A status window on every load:** the Unreal DLL opens the console
   when it loads, so you see your mods start and fail without a terminal.
   It closes a few seconds after the game exits, or stays open with the
-  reason after a crash or an error. Setup turns it on; set `"console":
-  false` in `console.json` to turn it off
+  reason after a crash or an error (its own failure included). Setup turns
+  it on; set `"console": false` in `console.json` to turn it off; its
+  `"command"` must start with the full path to Python
   ([mods](docs/mods.md#the-status-window)).
 - **The agent's board:** any program can read the same live view from a
   shared section, no connection needed ([protocol](docs/protocol.md#the-board)).
@@ -85,7 +86,8 @@ line each.
 - **`unreal.set` errors** name `unreal.set`, not `unreal.call`.
 - **No more frame hitch on a new session:** its first call compiled the
   whole shipped library in one frame (about 5 ms) before running; it now
-  compiles over a couple of frames within the tick budget.
+  compiles over a couple of frames within its share of the tick budget,
+  so other calls and mods still run meanwhile.
 
 ### Breaking
 
