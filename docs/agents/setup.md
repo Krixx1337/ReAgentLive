@@ -30,7 +30,8 @@ missing in **one message**:
 ## 2a. Install from a checkout
 
 A clone of this repository with its prebuilt `bin/`; one clone serves
-every workspace. For a downloaded release, use 2b instead.
+every workspace. `bin/` is the latest `main` build, a preview; for a
+tested version, use a release bundle (2b) instead.
 
 ```powershell
 git clone --branch main --single-branch https://github.com/Krixx1337/ReAgentLive.git C:\reagentlive
