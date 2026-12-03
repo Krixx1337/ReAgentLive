@@ -7,6 +7,11 @@
   lists (`return ue.layout().groups` says why each failed); `engine calls
   off: <why>`: no `ue.call`/`call_pure`/`text`; `locating` or
   `off: <why>`: core reads only (`mem.*`).
+- `modules: {"unknown": why}` (in `targets`): the agent was busy past
+  1.5 s or its tick is stale; the rest of the row still holds. Ask again,
+  or `describe` it alone with a longer `timeout`.
+- `forced: true` (in `targets`): this agent took over from one that never
+  acknowledged its stop, so the old agent's hooks may still be in place.
 - `engine_tick_age_ms` (in `targets`) missing or large: no game-thread tick, so every
   `ue` op is `unavailable`; core reads still answer. `draw` `ready: tick off
   until armed`: its ops answer but the game-thread tick is off (below).

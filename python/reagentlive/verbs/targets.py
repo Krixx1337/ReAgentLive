@@ -3,7 +3,7 @@ pool of clients, one per agent, opened on first use.
 
     pool = Pool(make)                       # make(prefix, pid) -> verbs.Tools over Client(prefix, pid)
     tools = await pool.resolve('Game')      # or a pid, or 'prefix:pid', or None with one agent live
-    pool.targets()                          # every live agent from its status section and board, no connection
+    await pool.targets()                    # every live agent: its status section and board, plus a short call
 
 A target names an agent by its process's exe name without `.exe` (any case), its pid, or `prefix:pid`. With
 no target the one live agent is meant; with several, or with a name two agents share (two DLLs in one
@@ -15,6 +15,7 @@ prefix says the earlier process exited and which sessions are gone.
 """
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -26,6 +27,9 @@ from ..client.status import ARMED_MS, StatusError, StatusView
 TARGET = {'anyOf': [{'type': 'string'}, {'type': 'integer'}],
           'description': 'The agent: its exe name without .exe, its pid, or prefix:pid (the targets tool lists '
                          'them). Leave it out when one agent is live.'}
+# The `targets` call on each live agent: all at once, each bounded by this, and skipped for an agent whose last
+# tick is older (it could not answer in time).
+TARGETS_TIMEOUT = 1.5
 NO_AGENT = "no agent: inject the DLL into the target (the user's step: ask them), or it is still starting: call again"
 
 
@@ -120,8 +124,8 @@ def resolve(target, agents: list[Agent]) -> Agent:
 
 def summary(agent: Agent) -> dict:
     """One `targets` row from the agent's status section and board alone (no connection, no call): name, pid,
-    prefix, state, build, generation, the last tick's and the last game-thread tick's age, armed, mods running
-    and uptime."""
+    prefix, state, build, generation, forced (the agent took over from one that never acknowledged its stop),
+    the last tick's and the last game-thread tick's age, armed, mods listed and uptime."""
     row = agent.row()
     try:
         view = StatusView(agent.prefix, agent.pid)
@@ -134,7 +138,7 @@ def summary(agent: Agent) -> dict:
         now_ms = status_module.tick_count_ms()
         row['state'] = 'live' if header is not None else 'starting'
         if header is not None:
-            row.update(build=header.build, generation=header.generation)
+            row.update(build=header.build, generation=header.generation, forced=header.forced)
         if ticks.last_tick_ms:
             row['tick_age_ms'] = now_ms - ticks.last_tick_ms
         age = now_ms - ticks.last_engine_tick_ms if ticks.last_engine_tick_ms else None
@@ -152,17 +156,23 @@ def summary(agent: Agent) -> dict:
     return row
 
 
-def names_count(status: dict) -> dict:
-    """The host's names in short: the map's entries and the native members, with any error."""
+def names_count(names) -> dict:
+    """The host's names in short (a names.HostNames): the map's entries and the native members, with any error.
+    It reads the files (cached until they change) but builds no loader, and never raises."""
     out = {}
-    if 'map' in status:
-        out['map'] = status['map'].get('entries')
-        if status['map'].get('error'):
-            out['map_error'] = status['map']['error']
-    if 'native' in status:
-        out['native'] = status['native'].get('members')
-        if status['native'].get('bad_lines'):
-            out['native_bad_lines'] = status['native']['bad_lines']
+    try:
+        if names.map is not None:
+            names.map.fresh()
+            out['map'] = len(names.map.raw)
+            if names.map.error:
+                out['map_error'] = names.map.error
+        if names.native is not None:
+            names.native.fresh()
+            out['native'] = len(names.native.members)
+            if names.native.bad:
+                out['native_bad_lines'] = names.native.bad[:16]
+    except Exception as error:   # a broken names file must not fail `targets`
+        out['error'] = f'{type(error).__name__}: {error}'
     return out
 
 
@@ -257,18 +267,40 @@ class Pool:
         return tools
 
     async def targets(self) -> list[dict]:
-        """Every live agent's summary row; a live one adds its modules' state (a short call) and, where the
-        host's names apply, their counts."""
-        rows = []
+        """Every live agent's summary row; a live one adds its modules' state and, where the host's names
+        apply, their counts. The modules calls run at once, each within TARGETS_TIMEOUT, so the answer comes in
+        about that time however many agents are busy; an agent with a stale tick is not asked. A row whose call
+        did not answer keeps `modules: {"unknown": why}`."""
+        rows, asks, counts = [], [], {}
         for agent in await self.agents():
             row = summary(agent)
-            if row.get('state') == 'live':
-                tools = self.tools_of(agent)
-                row['modules'] = await tools.modules()
-                if tools.names is not None:
-                    row['names'] = names_count(tools.names.status())
             rows.append(row)
+            if row.get('state') != 'live':
+                continue
+            tools = self.tools_of(agent)
+            if tools.names is not None:
+                if id(tools.names) not in counts:
+                    counts[id(tools.names)] = names_count(tools.names)
+                row['names'] = counts[id(tools.names)]
+            age = row.get('tick_age_ms')
+            if age is None or age > TARGETS_TIMEOUT * 1000:
+                row['modules'] = {'unknown': 'no tick yet' if age is None else
+                                  f'not asked: its last tick was {age / 1000:.1f} s ago'}
+                continue
+            asks.append((row, tools))
+        if asks:
+            answers = await asyncio.gather(*(self._modules(tools) for _, tools in asks))
+            for (row, _), modules in zip(asks, answers):
+                row['modules'] = modules
         return rows
+
+    @staticmethod
+    async def _modules(tools):
+        """One agent's modules within TARGETS_TIMEOUT; past it (a busy agent) its call is given up on."""
+        try:
+            return await asyncio.wait_for(tools.modules(TARGETS_TIMEOUT), TARGETS_TIMEOUT)
+        except TimeoutError:
+            return {'unknown': f'no answer within {TARGETS_TIMEOUT:g} s (busy)'}
 
     def every(self) -> list:
         return list(self.pooled.values()) + ([self.detached] if self.detached is not None else [])
@@ -282,5 +314,5 @@ class Pool:
         self.detached = None
 
 
-__all__ = ['TARGET', 'Agent', 'NO_AGENT', 'Pool', 'TargetError', 'exe_stem', 'live', 'listing', 'process_alive',
+__all__ = ['TARGET', 'TARGETS_TIMEOUT', 'Agent', 'NO_AGENT', 'Pool', 'TargetError', 'exe_stem', 'live', 'listing', 'process_alive',
            'resolve', 'summary']

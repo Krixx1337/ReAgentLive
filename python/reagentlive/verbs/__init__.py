@@ -215,10 +215,11 @@ class Tools:
                 value['scripts'] = found
         return self.answer('describe', outcome, session=session or None, kept=False, max_chars=max_chars)
 
-    async def modules(self) -> list | dict | None:
-        """The agent's modules and their state from a short call (the targets rows' `modules`)."""
+    async def modules(self, timeout: float = STATUS_TIMEOUT) -> list | dict | None:
+        """The agent's modules and their state from a short call (the targets rows' `modules`); it carries no
+        names prelude, so it never waits on the names map loading into the agent."""
         try:
-            outcome = await self.client.run(chunk=MODULES_CHUNK, timeout=STATUS_TIMEOUT)
+            outcome = await self.client.run(chunk=MODULES_CHUNK, timeout=timeout, names=False)
         except CallFailed as error:
             return {'error': error.message}
         if outcome.ok:

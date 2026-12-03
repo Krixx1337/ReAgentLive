@@ -8,7 +8,7 @@ snapshot beside it (`copy_image`):
     <root>/snapshots/<module>-<timestamp>-<size>-<base>.img (+ .json)
 
 `<root>` defaults to the data folder (`reagentlive/paths.py`: `REAGENTLIVE_HOME`, else
-`%USERPROFILE%\\.reagentlive`), where the image child looks too. `python -m reagentlive capture` runs it.
+`%USERPROFILE%\\.reagentlive`), where the image child looks too. `python -m reagentlive.ue.capture` runs it.
 """
 from __future__ import annotations
 

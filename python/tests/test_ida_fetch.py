@@ -450,6 +450,27 @@ class StartAndFinish(unittest.TestCase):
         self.assertEqual([(row['name'], 'sig' in row) for row in rows], [('Mine', True)])
 
 
+    def test_the_loaders_argv_parses_with_the_real_cli_and_tool_schemas(self):
+        """The stand-in CLI shares the loader's assumptions: feed what the loader really sends (labels_sign from
+        finish, disasm from a fetch) to the real parser and the read-only server's schemas."""
+        from reagentlive.cli import parser, tool_args
+        from reagentlive.mcp.server import check_arguments, tool_list
+        self.db.names[0x140000010] = ('Mine', fake_ida.USER)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rl.finish()
+        calls, _ = rl.fetch_calls([0x140001000], self.dir, depth=1, labels=self.names)
+        rl.session._run_subprocess(self.recorded['python'], calls, prefix='test-pref', pid=42, timeout=5)
+        with open(os.environ['FAKE_LOG'], encoding='utf-8') as handle:
+            sent = [json.loads(line) for line in handle]
+        self.assertEqual([argv[1] for argv in sent], ['labels_sign', 'disasm'])
+        schemas = {tool.name: tool.input_schema for tool in tool_list(True)}
+        for argv in sent:
+            args = parser().parse_args(argv)
+            self.assertEqual((args.command, args.prefix, args.log), ('tool', 'test-pref', ''))
+            self.assertIn(args.name, schemas)
+            arguments = tool_args(args.pairs, args.arguments, schemas[args.name])
+            self.assertIsNone(check_arguments(schemas[args.name], arguments), argv)
+
 class Timing(unittest.TestCase):
     def test_opens_counts_the_databases_an_ida_session_opened(self):
         events = [

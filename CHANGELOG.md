@@ -173,7 +173,7 @@ line each.
     `unreal.each{...}`, `unreal.peek(a)`; `read`: `mem.read(a, n)` or
     `native.decode(a, layout)`.
   - `script` is `bytecode` (same arguments).
-  - `status`: `targets` (each agent's generation, tick ages, `modules`,
+  - `status`: `targets` (each agent's generation, `forced`, tick ages, `modules`,
     `names` and the server's `code`).
   - `game_thread`: `unreal.draw_find()` in `lua_read`, `unreal.draw_arm()`
     in `lua_write` (a read-only server cannot arm), `draw.state()`,

@@ -162,6 +162,51 @@ def test_targets_reads_every_agent_and_asks_a_live_one_for_its_modules(fakes):
     assert [request.chunk for request in one.requests] == [MODULES_CHUNK]
 
 
+def test_targets_asks_busy_agents_at_once_and_keeps_their_rows(fakes):
+    import time
+    from reagentlive.verbs import MODULES_CHUNK
+    from reagentlive.verbs.targets import TARGETS_TIMEOUT
+    one, two = fakes(), fakes()
+
+    async def busy(request, conn):
+        await asyncio.sleep(10)
+    for fake in (one, two):
+        fake.on(MODULES_CHUNK, busy, cancellable=False)   # not even a cancel answers
+    pool = pool_over(one, two)
+
+    async def go():
+        try:
+            started = time.monotonic()
+            rows = await pool.targets()
+            return rows, time.monotonic() - started
+        finally:
+            await pool.close()
+    rows, took = asyncio.run(go())
+    assert took < TARGETS_TIMEOUT + 1.0, took   # one timeout, not the sum of two
+    assert sorted(row['prefix'] for row in rows) == sorted([one.prefix, two.prefix])
+    for row in rows:
+        assert row['state'] == 'live' and row['forced'] is False
+        assert 'busy' in row['modules']['unknown']
+
+
+def test_targets_does_not_ask_an_agent_whose_tick_is_stale(fakes):
+    import time
+    from reagentlive.verbs import MODULES_CHUNK
+    fake = fakes()
+    answering(fake, [{'name': 'ue', 'state': 'ready'}], MODULES_CHUNK)
+    fake.frozen = True
+    time.sleep(1.8)
+    pool = pool_over(fake)
+
+    async def go():
+        try:
+            return await pool.targets()
+        finally:
+            await pool.close()
+    [row] = asyncio.run(go())
+    assert 'not asked' in row['modules']['unknown'] and not fake.requests
+
+
 def test_targets_with_none_live_says_inject(fakes):
     async def body(mcp):
         return await mcp.call_tool('targets', {})

@@ -150,9 +150,11 @@ MOD_LIST_TEXT = ('Every tick mod in the agent, whoever started it: id (one per s
                  '(cost_avg_us, cost_max_us: on_tick only), start_us (on_start), note, last_error, on_stop_error.')
 
 TARGETS_TEXT = ('Every live agent on this machine, from its status section and board: name (the exe without '
-                '.exe), pid, prefix, state, build, generation, tick_age_ms and engine_tick_age_ms (the last tick '
-                'and the last game-thread tick), armed (a game tick in the last 2 s), mods (tick mods running), '
-                'uptime_s; a live one adds modules (each module\'s state, from a short call) and names (the '
+                '.exe), pid, prefix, state, build, generation, forced (it took over from an agent that never '
+                'acknowledged its stop), tick_age_ms and engine_tick_age_ms (the last tick '
+                'and the last game-thread tick), armed (a game tick in the last 2 s), mods (tick mods listed, in any state), '
+                'uptime_s; a live one adds modules (each module\'s state, from a short call of at most 1.5 s; '
+                '{"unknown": why} when the agent is busy or its tick stale) and names (the '
                 "host's map entries and native members, where they apply). Pass its name, pid or prefix:pid as "
                 "another tool's target. code: which Python and Lua this server runs.")
 
