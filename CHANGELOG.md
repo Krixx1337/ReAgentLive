@@ -200,7 +200,7 @@ line each.
 - **CLI:** `--prefix` and `--pid` only filter; pick an agent with
   `--target`.
 - **Re-inject the agent** built from this release: the console, live
-  `mod_list` and `targets` read its board, which older agents lack.
+  `mod_list` read its board, which older agents lack.
 - **`mod_start` answers once the mod left `starting`** and takes
   `replace: true` instead of a stop first.
 - **Mods no longer end with their client:** stop them with `mod_stop`
@@ -229,6 +229,18 @@ line each.
   them: `tonumber(row.offset:sub(2))` for a number.
 - **`ue.call` and `ue.call_pure`** return a third value, the string
   outputs' texts by parameter offset.
+- **Agents are found by their status sections, not their boards;** the
+  status section carries the uptime. A `targets` row's `mods` comes with
+  `modules` from the short call (a busy agent has none). Custom clients:
+  status protocol major 2 ([protocol](docs/protocol.md)).
+  Protocol change: update and re-inject.
+- **One mod path, one names source:** a mod runs the same from
+  `mod_start` and from the mods folder: the agent's built-in library, and
+  display names from `mods/<exe>/names.txt`, which the MCP server writes
+  from the project's `names.map` ([host names](docs/host-names.md)). A
+  changed map needs a re-inject; mods get no native members. `targets`
+  `names` shows `file` (the names file's rows) instead of `map`.
+
 ## 0.8.0
 
 **A full rewrite, and the biggest release yet.** Ask your AI how any game

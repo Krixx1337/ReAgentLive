@@ -35,7 +35,7 @@ def test_the_header_reads_one_generation_and_the_ticks_move(fake):
     view = StatusView(fake.prefix, fake.pid)
     try:
         header = view.header()
-        assert header.generation == 1 and header.agent_id == 100 and header.protocol_major == 1
+        assert header.generation == 1 and header.agent_id == 100 and header.protocol_major == 2
         assert header.endpoint == f'{fake.prefix}-{fake.pid}-1'
         assert header.build == 'fake-build' and header.registry_hash == 0x1234_5678_9ABC_DEF0
         assert view.images() == [(0x180000000, 0x200000)]
@@ -71,9 +71,9 @@ def test_no_agent_fails_at_once_with_agent():
 
 
 def test_another_protocol_major_is_refused(fake):
-    fake.set_major(2)
+    fake.set_major(3)
     outcome = run(one(fake, chunk='return 1'))
-    assert outcome.error_kind == 'agent' and 'protocol major 2' in outcome.envelope['error']['message']
+    assert outcome.error_kind == 'agent' and 'protocol major 3' in outcome.envelope['error']['message']
 
 
 # Calls

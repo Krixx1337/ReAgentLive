@@ -30,7 +30,8 @@ from ..log import CallLog
 from .mods import Mods
 
 DESCRIBE_CHUNK = 'local filter, options = ...\nreturn rl.describe(filter, options)'
-MODULES_CHUNK = "return rl.describe('?').modules"   # no op name holds '?': the modules alone
+# The targets call: the agent's modules (no op name holds '?') and the count of tick mods it lists.
+MODULES_CHUNK = "return {modules = rl.describe('?').modules, mods = #rl.mods()}"
 STATUS_TIMEOUT = 3.0
 LOCAL_MORE = 'its value is built here, never kept as `last`'   # A cut local verb's digest: no session to refine in.
 
@@ -77,9 +78,9 @@ class Tools:
         self.names = None                            # the host's names (names.HostNames), when on
 
     def use_names(self, host):
-        """Turns the host's names on (a names.HostNames) or off (None): the prelude every call carries (and the
-        map it loads into the agent), display names in results and error messages, the SDK file's readable names
-        and the code tools' labels."""
+        """Turns the host's names on (a names.HostNames) or off (None): the native members every chunk call
+        carries, display names in results and error messages, the SDK file's readable names and the code tools'
+        labels. The target's own display names come from its names file (names.py)."""
         self.names = host
         self.client.prelude = host.prelude if host is not None else None
         self.code.labels = host.labels if host is not None else []
@@ -216,10 +217,10 @@ class Tools:
         return self.answer('describe', outcome, session=session or None, kept=False, max_chars=max_chars)
 
     async def modules(self, timeout: float = STATUS_TIMEOUT) -> list | dict | None:
-        """The agent's modules and their state from a short call (the targets rows' `modules`); it carries no
-        names prelude, so it never waits on the names map loading into the agent."""
+        """The agent's modules and their state, and its tick mods' count, from a short call (the targets rows'
+        `modules` and `mods`): {"modules", "mods"}, or {"error"}."""
         try:
-            outcome = await self.client.run(chunk=MODULES_CHUNK, timeout=timeout, names=False)
+            outcome = await self.client.run(chunk=MODULES_CHUNK, timeout=timeout)
         except CallFailed as error:
             return {'error': error.message}
         if outcome.ok:

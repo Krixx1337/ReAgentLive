@@ -205,7 +205,7 @@ class Client:
                  write_stall: float | None = None, library: str | None = LIBRARY_ROOT):
         self.prefix, self.pid = prefix, pid
         self.library_root = library
-        # The host's prelude (names.HostNames.prelude): a function giving the names.Prelude a call carries
+        # The host's prelude (names.HostNames.prelude): a function giving the Lua text a chunk call carries
         # after the library (None: none), or None.
         self.prelude = None
         self.library_loaded: dict[str, str] = {}   # session -> the library hash it ran on this connection
@@ -334,12 +334,11 @@ class Client:
     async def run(self, *, chunk: str | None = None, file=None, args=None, session: str | None = None,
                   close: bool = False, mutating: bool = False, keep_last: bool = False, timeout: float | None = None,
                   max_bytes: int = 0, max_rows: int = 0,
-                  sources: list[Source] | None = None, preamble: str | None = None, names: bool = True) -> Outcome:
+                  sources: list[Source] | None = None, preamble: str | None = None) -> Outcome:
         """Runs one call to its end. Never raises for the call's own failure: the outcome's envelope says it.
         `args` go as they are (frontends convert hex text with `convert_args`); `keep_last` leaves a named
         session's `last` as it was; `sources` (from `read_sources`) stand for `file`, read once before;
-        `preamble` is Lua run before the files (as `chunk` runs after them), named `chunk` in tracebacks;
-        `names=False` sends no names prelude (so never loads the names map into the agent)."""
+        `preamble` is Lua run before the files (as `chunk` runs after them), named `chunk` in tracebacks."""
         started = time.monotonic()
         outcome = Outcome(failed(0, 'agent', 'not sent'), 0, None, chunk=chunk)
         try:
@@ -355,9 +354,9 @@ class Client:
             library_hash = text_hash(''.join(source.hash for source in library))
             if library and session and self.library_loaded.get(session) == library_hash:
                 library = []
-            prelude = self.prelude() if names and self.prelude is not None else None
+            prelude = self.prelude() if self.prelude is not None else None
             if prelude is not None:
-                library = library + [Source('names', 'names', prelude.text, text_hash(prelude.text))]
+                library = library + [Source('prelude', 'prelude', prelude, text_hash(prelude))]
             body = run_body(chunk=chunk, files=[(source.name, source.text) for source in library + outcome.sources],
                             args=list(args or []), session=session or None, close=close, mutating=mutating,
                             keep_last=keep_last, max_bytes=max_bytes, max_rows=max_rows)
@@ -386,22 +385,6 @@ class Client:
                 self.lost_sessions.pop(session, None)
             envelope, size = await self._exchange(connection, request_id, frames(RUN, request_id, encoded),
                                                   deadline, timeout)
-            if prelude is not None and prelude.parts and prelude.missing(envelope):
-                # The agent lacks the host's names map (new, or its cap dropped it): the prelude failed before
-                # the chunk ran. Load it with a call of its own, a part a tick, then send the call again.
-                loading = run_body(chunk=prelude.loader_chunk, args=prelude.loader_args)
-                request_id = outcome.request_id = self._request_id()
-                loaded, _ = await self._exchange(connection, request_id, frames(RUN, request_id, encode(loading)),
-                                                 deadline, timeout)
-                if not loaded.get('ok'):
-                    envelope = loaded
-                else:
-                    request_id = outcome.request_id = self._request_id()
-                    envelope, size = await self._exchange(connection, request_id,
-                                                          frames(RUN, request_id, encoded), deadline, timeout)
-                    total = sum(len(part.encode('utf-8')) for part in prelude.parts)
-                    outcome.notices.append(f"loaded the host's names map into the agent ({total} bytes; it stays "
-                                           'there for later calls)')
             outcome.envelope, outcome.bytes = envelope, size
             if session and library and envelope.get('ok') and self.connection is connection:
                 self.library_loaded[session] = library_hash

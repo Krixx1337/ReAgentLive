@@ -78,7 +78,8 @@ and results, errors and "did you mean" show display names (a row's `raw`
 beside its `name`). Inside a chunk values keep raw names (`pairs` gives
 raw keys; a decoded struct also reads by display name): compare through
 `unreal.display(raw)` or `unreal.raw(name)`, never a name literal against
-`f.name`. Names off (a blind test): none of this applies.
+`f.name`. Tick mods get the same display names (the agent's names file),
+but not native members. Names off (a blind test): none of this applies.
 
 ## Tick mods
 

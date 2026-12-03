@@ -148,8 +148,9 @@ end
   the folder holds a `.lua`, and the mods sit `paused` until it runs. To
   save a finished mod, write its file there, saying so; no further
   approval at inject.
-- **What they get:** the shipped library, but not the host's names
-  prelude (no host display names). One file per mod, at most 1 MiB, UTF-8
+- **What they get:** the same as a mod `mod_start` starts: the agent's
+  built-in library and its names file's display names, but not the host's
+  native members. One file per mod, at most 1 MiB, UTF-8
   (a BOM is fine; UTF-16 is refused). They are ordinary mods: listed, any
   client stops them, at most 4 (a file past that is `off`).
 - **Failures:** a file that cannot be read or started is an `off` row with

@@ -1,5 +1,6 @@
-"""A host's names (names.py): the config, the map, renaming results and error text, the prelude a call carries
-and the map it loads once, the native members file, the SDK rows, the code tools' labels; and their path through the MCP server over the fake agent."""
+"""A host's names (names.py): the config, the map, renaming results and error text, the names file the agent
+loads (written from the map), the natives prelude a chunk call carries, the native members file, the SDK rows, the
+code tools' labels; and their path through the MCP server over the fake agent."""
 import asyncio
 import json
 import os
@@ -143,7 +144,7 @@ def mcp_session(fake, host, body):
 GET = 'return unreal.get(...)'
 
 
-def test_the_server_sends_the_prelude_and_renames_results(fake, host):
+def test_the_server_sends_the_natives_and_renames_results(fake, host):
     seen = []
 
     async def get(request, conn):
@@ -155,8 +156,8 @@ def test_the_server_sends_the_prelude_and_renames_results(fake, host):
         return await mcp.call_tool('lua_read', {'chunk': GET, 'args': ['0x10', 'Health']})
     got = mcp_session(fake, host, body)
     files = list(seen[0])
-    assert files[-1] == 'names' and all(name.startswith('lib/') for name in files[:-1])
-    assert 'P.names_use("names:' in seen[0]['names'] and '_aaa' not in seen[0]['names']   # the map stays out
+    assert files[-1] == 'prelude' and all(name.startswith('lib/') for name in files[:-1])
+    assert 'P.natives_set' in seen[0]['prelude'] and '_aaa' not in seen[0]['prelude']   # the map stays out
     assert result_of(got.content[0].text) == {'names': {'Health': '_aaa'}, 'Health': 75, 'Plain': 1}
 
 
@@ -170,37 +171,45 @@ def test_names_off_exposes_nothing(fake):
     got = mcp_session(fake, None, body)
     value = json.loads(got.content[0].text)
     assert 'names' not in value and '_aaa' in value
-    assert 'names' not in value['files']
+    assert 'prelude' not in value['files']
 
 
-def test_the_prelude_names_the_map_and_its_loader_carries_all_of_it(tmp_path, host):
+def test_the_names_file_holds_the_map_as_dict_rows(host):
+    text = host.map.text()
+    assert text.startswith('_aaa\tHealth\n') and text.count('\n') == 5
+    assert '_bbb\tSpeed?\tPawn\tFloatProperty\t4\n' in text
+    assert '_ccc\tArmor\t_kkk\t\t\n' in text                           # an owner and the raw names it stands for
+    assert '_ccc\tShield\tOther\t\t\n' in text
+    path = host.publish('Game')
+    assert path == names.names_file('Game') and pathlib.Path(path).read_text(encoding='utf-8') == text
+    assert names.file_rows('Game') == 5 and names.file_rows('Nobody') is None
+    assert host.publish('Game') is None                                # once per map version
+    write(pathlib.Path(host.map.path), {'names': {'_r1': 'One'}})
+    assert host.publish('game').lower() == path.lower() and names.file_rows('Game') == 1   # a changed map: written again
+    assert host.publish(None) is None
+
+
+def test_the_natives_prelude(host):
     prelude = host.prelude()
-    ident = host.map.loader()[0]
-    assert ident.startswith('names:') and f'P.names_use("{ident}")' in prelude.text
-    assert 'P.natives_set{{"Pawn",1336,"f64[3]","Start",1597636608,2}}' in prelude.text
+    assert 'P.natives_set{{"Pawn",1336,"f64[3]","Start",1597636608,2}}' in prelude and 'names' not in prelude
     assert host.prelude() is prelude                                   # built once while nothing changes
-    assert prelude.ident == ident and prelude.loader_args[0] == ident
-    loader = ''.join(prelude.parts)
-    assert loader.startswith('_aaa\tHealth\n')
-    assert '_bbb\tSpeed?\t\tFloatProperty\t4\n' not in loader
-    assert '_bbb\tSpeed?\tPawn\tFloatProperty\t4\n' in loader
-    assert '_ccc\tArmor\t_kkk\t\t\n' in loader                         # an owner and the raw names it stands for
-    assert '_ccc\tShield\tOther\t\t\n' in loader
-    assert prelude.missing({'ok': False, 'error': {'kind': 'runtime', 'message': f'names map not held: {ident}'}})
-    assert not prelude.missing({'ok': False, 'error': {'kind': 'runtime', 'message': 'other'}})
-    # A changed map is another table; a big one goes in parts of whole lines, each at most LOADER_PART.
-    write(pathlib.Path(host.map.path), {'names': {f'_r{i:06d}': f'Name{i}' for i in range(30000)}})
-    changed = host.prelude()
-    assert changed.text != prelude.text and changed.ident != ident and len(changed.parts) >= 2
-    assert all(len(part) <= names.LOADER_PART and part.endswith('\n') for part in changed.parts)
-    assert ''.join(changed.parts).count('\n') == 30000
     assert names.lua_text('a"b\\c\né') == '"a\\034b\\092c\\010\\195\\169"'
+
+
+def test_a_listed_target_gets_its_names_file_at_load(tmp_path):
+    write(tmp_path / 'names.json', MAP)
+    write(tmp_path / 'reagentlive.json', {'names': {'enabled': True, 'map': 'names.json', 'targets': ['Game.exe']}})
+    names.load(str(tmp_path))
+    assert names.file_rows('Game') == 5
+    write(tmp_path / 'reagentlive.json', {'names': {'enabled': True, 'targets': ['Other']}})
+    names.load(str(tmp_path))
+    assert names.file_rows('Other') is None                            # no map: no file
 
 
 def test_a_map_with_tabs_or_spaced_owners_is_refused(host):
     write(pathlib.Path(host.map.path), {'names': {'_a': 'Tab\there'}})
     assert 'control characters' in host.status()['map']['error']
-    assert 'P.names_use(nil)' in host.prelude().text                  # a broken map names nothing
+    assert host.map.text() == '' and host.publish('Game') is None     # a broken map names nothing
     write(pathlib.Path(host.map.path), {'names': {'_a': {'name': 'X', 'owner': 'Two words'}}})
     assert 'no spaces' in host.status()['map']['error']
 
@@ -208,36 +217,6 @@ def test_a_map_with_tabs_or_spaced_owners_is_refused(host):
 def test_errors_show_display_names(host):
     text, shown = host.rename_text('no field _bbbx on _kkk; did you mean _aaa?')
     assert text == 'no field _bbbx on Tank; did you mean Health?' and shown == {'Tank': '_kkk', 'Health': '_aaa'}
-
-
-def test_a_call_loads_the_map_once_when_the_agent_lacks_it(fake, host):
-    """The prelude names the map; an agent without it fails the call before its chunk, and the client loads the
-    map with a call of its own, then sends the call again. Later calls carry the prelude alone."""
-    seen, held = [], set()
-
-    async def get(request, conn):
-        seen.append(list({f['name'] for f in request.body.get('files', [])}))
-        ident = host.map.loader()[0]
-        if ident not in held:
-            return Error('runtime', f'names map not held: {ident}')
-        return {'_aaa': 1}
-    fake.on(GET, get)
-
-    async def load(request, conn):
-        seen.append(['loader'])
-        assert not request.body.get('files') and request.args[0] == host.map.loader()[0]
-        assert ''.join(request.args[1:]).startswith('_aaa\tHealth\n')
-        held.add(request.args[0])
-        return [1, 1]
-    fake.on(names.LOADER_CHUNK, load)
-
-    async def body(mcp):
-        return (await mcp.call_tool('lua_read', {'chunk': GET}), await mcp.call_tool('lua_read', {'chunk': GET}))
-    first, second = mcp_session(fake, host, body)
-    assert not first.is_error and json.loads(first.content[0].text)['Health'] == 1
-    assert not second.is_error
-    assert [files == ['loader'] for files in seen] == [False, True, False, False]
-    assert 'loaded the host' in first.content[0].text
 
 
 def test_an_error_message_shows_display_names(fake, host):

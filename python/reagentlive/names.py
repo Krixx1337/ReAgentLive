@@ -17,12 +17,11 @@ name, raw or display), a property type or a size names only a member matching th
 mislabels a moved field; where a value carries no owner, type or size (a map key) it keeps the raw name.
 
 Where names apply:
-- In the target (lua/lib/ue/names.lua): the whole map goes into the agent once, as an agent-held text table
-  (rl.dict_load) keyed by the map's hash, and stays there for the agent's life, across calls, sessions and
-  clients. Each call's prelude only names it (P.names_use); when the agent lacks it (a new agent, or its cap
-  dropped it) the call fails before its chunk runs; the client then loads the map with a call of its own
-  (`LOADER_CHUNK`, a part a tick) and sends the call again. The library's lookups, comparisons and text
-  searches go through it.
+- In the target (lua/lib/ue/names.lua): the agent loads `<home>/mods/<exe>/names.txt` (the map's rows, one a
+  line: raw<tab>display[<tab>owners<tab>type<tab>size]) into its dict `names` once, at its first session,
+  chunk or mod; the library's lookups, comparisons and text searches go through it. `publish` writes that file
+  from the map for a game's exe (the server does it for each agent the names serve, and for each listed
+  target at start). A changed map reaches a target with a fresh agent (re-inject): the agent never reloads.
 - Here, in the client: results are rendered with display names after they arrive (rows' `name` with `raw`
   beside it; map keys and other text under the document's `names`, display to raw), and an error's message
   shows display names for the raw words it holds.
@@ -33,24 +32,24 @@ The native members file is the host's, one member per line, `#` comments:
 
 type as a typed layout's (native.layout), a trailing `?` on Name for an unconfirmed name, timestamp the
 process image's PE timestamp when it was labelled (hex). A later line for the same owner and offset
-replaces an earlier one. `unreal.native_line` checks one and gives its line to append. It goes whole with every call.
+replaces an earlier one. `unreal.native_line` checks one and gives its line to append. It goes whole with every
+chunk call (`HostNames.prelude`); tick mods do not get it.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
 from dataclasses import dataclass, field
 
+from . import paths
 from .ue.printer import ref_text
 
 CONFIG = 'reagentlive.json'
 IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 ROW_NAME_KEYS = ('name', 'field')
 MEMBER_LINE = re.compile(r'^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)$')
-LOADER_PART = 256 << 10    # map text one rl.dict_load takes, at most: about a millisecond of the agent's tick
-MISSING = 'names map not held: '   # names.lua's P.NamesMissing: the agent lacks the map the prelude names
+NAMES_FILE = 'names.txt'   # in <home>/mods/<exe>/: the agent's names (its dict `names`)
 CONTROL = re.compile(r'[\x00-\x1f]')
 
 
@@ -105,7 +104,7 @@ class NameMap:
         self.display: dict[str, list[tuple[str, Entry]]] = {}
         self.error: str | None = None
         self.version = 0
-        self._loader: tuple[int, str, tuple[str, ...]] | None = None
+        self._text: tuple[int, str] | None = None
 
     def fresh(self):
         try:
@@ -165,14 +164,13 @@ class NameMap:
         out += [raw for raw, entry in self.display.get(bare(owner), ()) if entry.plain and raw not in out]
         return out
 
-    def loader(self) -> tuple[str, tuple[str, ...]] | None:
-        """The map's agent table id (its hash) and its text in parts of LOADER_PART at most, whole lines each
-        (rl.dict_load, then appends); None for an empty or broken map. Built once per map version."""
+    def text(self) -> str:
+        """The map as the agent's dict rows (names.txt), one a line: raw<tab>display for a plain entry, else
+        raw<tab>display<tab>owners<tab>type<tab>size (owners: the entry's owner and the raw names it stands for);
+        '' for an empty or broken map. Built once per map version."""
         self.fresh()
-        if not self.raw:
-            return None
-        if self._loader is not None and self._loader[0] == self.version:
-            return self._loader[1], self._loader[2]
+        if self._text is not None and self._text[0] == self.version:
+            return self._text[1]
         lines = []
         for raw, entries in self.raw.items():
             for entry in entries:
@@ -182,17 +180,22 @@ class NameMap:
                     owners = ' '.join(self.owners(entry.owner)) if entry.owner else ''
                     size = '' if entry.size is None else str(entry.size)
                     lines.append(f'{raw}\t{entry.name}\t{owners}\t{entry.type or ""}\t{size}\n')
-        ident = 'names:' + hashlib.sha256(''.join(lines).encode('utf-8')).hexdigest()[:16]
-        parts, part, size = [], [], 0
-        for line in lines:
-            if part and size + len(line) > LOADER_PART:
-                parts.append(''.join(part))
-                part, size = [], 0
-            part.append(line)
-            size += len(line)
-        parts.append(''.join(part))
-        self._loader = (self.version, ident, tuple(parts))
-        return ident, tuple(parts)
+        self._text = (self.version, ''.join(lines))
+        return self._text[1]
+
+
+def names_file(exe: str) -> str:
+    """The names file an agent in `exe` (without .exe) loads: <home>/mods/<exe>/names.txt."""
+    return paths.under('mods', exe, NAMES_FILE)
+
+
+def file_rows(exe: str) -> int | None:
+    """The rows in exe's names file, or None when it has none."""
+    try:
+        with open(names_file(exe), 'rb') as handle:
+            return sum(1 for line in handle if line.strip())
+    except OSError:
+        return None
 
 
 @dataclass
@@ -268,37 +271,6 @@ def _lua_value(value) -> str:
     return '{' + ','.join(_lua_value(item) for item in value) + '}'
 
 
-# The call that loads a map into the agent: args are its id, then its parts; one part a tick.
-LOADER_CHUNK = """local id = ...
-local parts = table.pack(...)
-for i = 2, parts.n do
-  rl.dict_load(id, parts[i], i > 2)
-  if i < parts.n then rl.yield() end
-end
-return rl.dict_size(id)"""
-
-
-@dataclass(frozen=True)
-class Prelude:
-    """What a call carries after the library: `text` names the map in use and sets the native members. When
-    the agent says it lacks the map (`missing`), the client runs `LOADER_CHUNK` with `loader_args` first."""
-    text: str
-    ident: str | None = None
-    parts: tuple[str, ...] = ()
-
-    loader_chunk = LOADER_CHUNK
-
-    @property
-    def loader_args(self) -> list[str]:
-        return [self.ident, *self.parts]
-
-    @staticmethod
-    def missing(envelope: dict) -> bool:
-        error = envelope.get('error')
-        return (not envelope.get('ok') and isinstance(error, dict)
-                and MISSING in str(error.get('message', '')))
-
-
 @dataclass
 class HostNames:
     """The host's names config (enabled): the map, the native members file and the labels files."""
@@ -308,28 +280,50 @@ class HostNames:
     labels: list[str] = field(default_factory=list)
     targets: tuple[str, ...] = ()   # the exe names (lower case, no .exe) the names apply to; () every target
     _prelude: tuple | None = None
+    _published: dict = field(default_factory=dict)   # exe (lower case) -> the map version written for it
 
     def serves(self, agent) -> bool:
         """The names apply to this agent (targets.Agent)."""
         return not self.targets or (agent is not None and (agent.name or '').lower() in self.targets)
 
-    def prelude(self) -> Prelude | None:
-        """The prelude every call carries: the map's id (or none) and the native members; None with neither."""
-        loaded = self.map.loader() if self.map is not None else None
-        members = None
-        if self.native is not None:
-            self.native.fresh()
-            members = tuple((m.owner, m.offset, m.type, m.name, m.timestamp, m.line) for m in self.native.members)
-        if loaded is None and members is None:
+    def prelude(self) -> str | None:
+        """What every chunk call carries after the library: the native members (P.natives_set), or None."""
+        if self.native is None:
             return None
-        key = (loaded[0] if loaded else None, members)
-        if self._prelude is None or self._prelude[0] != key:
-            parts = ['local P = unreal and unreal._', 'if not P or not P.names_use then return end',
-                     f'P.names_use({lua_text(loaded[0]) if loaded else "nil"})']
-            if members is not None:
-                parts.append('P.natives_set' + _lua_value(members))
-            self._prelude = (key, Prelude('\n'.join(parts) + '\n', *(loaded or (None, ()))))
+        self.native.fresh()
+        members = tuple((m.owner, m.offset, m.type, m.name, m.timestamp, m.line) for m in self.native.members)
+        if self._prelude is None or self._prelude[0] != members:
+            text = ('local P = unreal and unreal._\nif not P or not P.natives_set then return end\n'
+                    f'P.natives_set{_lua_value(members)}\n')
+            self._prelude = (members, text)
         return self._prelude[1]
+
+    def publish(self, exe: str | None) -> str | None:
+        """Writes the map to exe's names file (names_file) when its text differs, so an agent injected later
+        loads it; once per map version and exe. The path written, or None (no exe, no map, an empty or broken
+        map, the same text there, or a write that failed)."""
+        if not exe or self.map is None:
+            return None
+        text = self.map.text()
+        key = exe.lower()
+        if not text or self._published.get(key) == self.map.version:
+            return None
+        self._published[key] = self.map.version
+        path = names_file(exe)
+        try:
+            with open(path, encoding='utf-8', newline='') as handle:
+                if handle.read() == text:
+                    return None
+        except (OSError, UnicodeDecodeError):
+            pass
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + '.tmp', 'w', encoding='utf-8', newline='') as handle:
+                handle.write(text)
+            os.replace(path + '.tmp', path)
+        except OSError:
+            return None
+        return path
 
     # Results
     def rename(self, value):
@@ -424,10 +418,6 @@ class HostNames:
         if self.map is not None:
             self.map.fresh()
             out['map'] = {'path': self.map.path, 'entries': len(self.map.raw)}
-            loaded = self.map.loader()
-            if loaded is not None:
-                out['map']['id'] = loaded[0]
-                out['map']['bytes'] = sum(len(part.encode('utf-8')) for part in loaded[1])
             if self.map.error:
                 out['map']['error'] = self.map.error
         if self.native is not None:
@@ -486,12 +476,15 @@ def load(folder: str) -> HostNames | None:
     targets = section.get('targets') or []
     if not isinstance(targets, list) or not all(isinstance(name, str) and name for name in targets):
         raise NamesError(f'{path}: names.targets is a list of exe names')
-    targets = tuple(name[:-4].lower() if name.lower().endswith('.exe') else name.lower() for name in targets)
-    return HostNames(path,
+    stems = tuple(name[:-4] if name.lower().endswith('.exe') else name for name in targets)
+    host = HostNames(path,
                      NameMap(file(section['map'], 'map')) if 'map' in section else None,
                      NativeFile(file(section['native'], 'native')) if 'native' in section else None,
-                     [file(item, 'labels') for item in labels], targets)
+                     [file(item, 'labels') for item in labels], tuple(stem.lower() for stem in stems))
+    for stem in stems:   # before any inject: an agent loads its names file once, at its first session
+        host.publish(stem)
+    return host
 
 
-__all__ = ['CONFIG', 'LOADER_CHUNK', 'Entry', 'HostNames', 'Member', 'NameMap', 'NamesError', 'NativeFile',
-           'Prelude', 'bare', 'find_config', 'load', 'lua_text']
+__all__ = ['CONFIG', 'NAMES_FILE', 'Entry', 'HostNames', 'Member', 'NameMap', 'NamesError', 'NativeFile', 'bare',
+           'file_rows', 'find_config', 'load', 'lua_text', 'names_file']

@@ -14,9 +14,9 @@ from mcp import Client as McpClient
 
 from conftest import error_of, result_of
 from fake_agent import FakeAgent
-from reagentlive import board, runtime, scripts
+from reagentlive import runtime, scripts
 from reagentlive.cli import main as cli_main
-from reagentlive.client import Client
+from reagentlive.client import Client, status
 from reagentlive.log import CallLog
 from reagentlive.mcp import build
 from reagentlive.mcp.server import tool_list
@@ -107,12 +107,31 @@ def serve(pool: Pool, body, **options):
 
 
 def me() -> str:
-    return exe_stem(board.process_name(os.getpid()))
+    return exe_stem(status.process_name(os.getpid()))
 
 
 def test_live_lists_the_fake_with_its_exe_name(fakes):
     fake = fakes()
     assert live(fake.prefix) == [Agent(fake.prefix, fake.pid, me())]
+
+
+def test_discovery_needs_no_board_and_skips_other_sections(fakes):
+    import mmap
+    fake = fakes(board=False, prefix=f'rl-test-{uuid.uuid4().hex[:8]}')   # a prefix with dashes
+    assert live(fake.prefix) == [Agent(fake.prefix, fake.pid, me())]
+    assert (fake.prefix, fake.pid) in status.agents()
+    # Another app's section that matches the name pattern holds no status header: not an agent.
+    other = f'rl-other-{uuid.uuid4().hex[:8]}'
+    stranger = mmap.mmap(-1, 4096, tagname=f'Local\\{other}-{os.getpid()}')
+    try:
+        assert live(other) == [] and all(prefix != other for prefix, _ in status.agents())
+    finally:
+        stranger.close()
+
+    async def body(mcp):
+        return await mcp.call_tool('targets', {})
+    [row] = json.loads(serve(pool_over(fake), body).content[0].text)['targets']
+    assert row['state'] == 'live' and row['prefix'] == fake.prefix and row['uptime_s'] >= 0
 
 
 def test_one_agent_answers_with_its_target_named_first(fakes):
@@ -148,7 +167,7 @@ def test_several_agents_need_a_target_and_never_get_a_guess(fakes):
 def test_targets_reads_every_agent_and_asks_a_live_one_for_its_modules(fakes):
     one, two = fakes(), fakes()
     from reagentlive.verbs import MODULES_CHUNK
-    answering(one, [{'name': 'ue', 'state': 'ready'}], MODULES_CHUNK)
+    answering(one, {'modules': [{'name': 'ue', 'state': 'ready'}], 'mods': 2}, MODULES_CHUNK)
 
     async def body(mcp):
         return await mcp.call_tool('targets', {})
@@ -156,9 +175,9 @@ def test_targets_reads_every_agent_and_asks_a_live_one_for_its_modules(fakes):
     rows = json.loads(targets.content[0].text)['targets']
     assert sorted(row['prefix'] for row in rows) == sorted([one.prefix, two.prefix])
     assert all(row['pid'] == os.getpid() and row['name'] == me() and row['state'] == 'live' and 'armed' in row
-               and 'mods' in row and 'generation' in row for row in rows)
+               and 'uptime_s' in row and 'generation' in row for row in rows)
     mine = next(row for row in rows if row['prefix'] == one.prefix)
-    assert mine['modules'] == [{'name': 'ue', 'state': 'ready'}] and 'names' not in mine
+    assert mine['modules'] == [{'name': 'ue', 'state': 'ready'}] and mine['mods'] == 2 and 'names' not in mine
     assert [request.chunk for request in one.requests] == [MODULES_CHUNK]
 
 
@@ -193,7 +212,7 @@ def test_targets_does_not_ask_an_agent_whose_tick_is_stale(fakes):
     import time
     from reagentlive.verbs import MODULES_CHUNK
     fake = fakes()
-    answering(fake, [{'name': 'ue', 'state': 'ready'}], MODULES_CHUNK)
+    answering(fake, {'modules': [], 'mods': 0}, MODULES_CHUNK)
     fake.frozen = True
     time.sleep(1.8)
     pool = pool_over(fake)
@@ -302,10 +321,14 @@ def test_a_projects_names_serve_only_the_games_its_config_names(tmp_path, monkey
 
 def test_the_project_names_apply_only_where_it_serves(fakes, monkeypatch):
     fake = fakes()
-    named = []
+    named, published = [], []
+
+    class Names:
+        def publish(self, exe):
+            published.append(exe)
     monkeypatch.setattr(Tools, 'use_names', lambda self, host: named.append(host))
     pool = pool_over(fake)
-    pool.names, pool.serves = object(), lambda agent: False
+    pool.names, pool.serves = Names(), lambda agent: False
 
     async def body():
         await pool.resolve()
@@ -314,7 +337,26 @@ def test_the_project_names_apply_only_where_it_serves(fakes, monkeypatch):
         await pool.resolve()
         await pool.close()
     asyncio.run(body())
-    assert named == [pool.names]
+    assert named == [pool.names] and published == [me()]   # its names file, for the game's next agent
+
+
+def test_targets_counts_the_agents_names_file(fakes, tmp_path):
+    from reagentlive import names
+    from reagentlive.verbs import MODULES_CHUNK
+    fake = fakes()
+    answering(fake, {'modules': [], 'mods': 0}, MODULES_CHUNK)
+    path = pathlib.Path(names.names_file(me()))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('_a\tA\n_b\tB\n', encoding='utf-8')
+    pool = pool_over(fake)
+
+    async def go():
+        try:
+            return await pool.targets()
+        finally:
+            await pool.close()
+    [row] = asyncio.run(go())
+    assert row['names'] == {'file': 2}
 
 
 def test_a_read_only_server_takes_target_and_still_serves_no_lua_write(fakes):

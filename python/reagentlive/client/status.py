@@ -8,17 +8,21 @@ counter, the last tick's kind and times) change every tick and are read whole,
 with no retry. Every field is naturally aligned, so each load is one x64 load,
 which is an acquire on x64. A view also maps the agent's board (`reagentlive.board`)
 and holds it, as it holds the status section.
+
+`agents()` finds every live agent by listing the session's named sections (the status sections are its
+discovery: the board is never needed).
 """
 from __future__ import annotations
 
 import ctypes
+import ntpath
 import struct
 import sys
 from ctypes import wintypes
 from dataclasses import dataclass
 
 MAGIC = 0x32764C52          # "RLv2"
-PROTOCOL_MAJOR = 1
+PROTOCOL_MAJOR = 2
 SECTION_BYTES = 360
 FORCED = 1
 TICK_KINDS = {0: 'none', 1: 'engine', 2: 'other'}
@@ -26,7 +30,7 @@ ARMED_MS = 2000             # an engine tick this recent: the game tick is armed
 
 # Offsets in StatusSection (status.h); the static_assert there pins the size.
 _MAGIC, _MAJOR, _SIZE, _PID, _GENERATION, _AGENT, _STOP, _ACK, _KIND = 0, 4, 6, 8, 12, 16, 20, 24, 28
-_HASH, _TICK, _TICK_MS, _ENGINE_MS, _FLAGS = 32, 40, 48, 56, 64
+_HASH, _TICK, _TICK_MS, _ENGINE_MS, _FLAGS, _LIVE_S = 32, 40, 48, 56, 64, 68
 _BUILD, _BUILD_BYTES, _ENDPOINT, _ENDPOINT_BYTES, _IMAGES, _IMAGE_COUNT = 72, 64, 136, 96, 232, 8
 
 FILE_MAP_READ = 0x0004
@@ -54,6 +58,12 @@ if sys.platform == 'win32':
     _k32.K32EnumProcesses.restype = wintypes.BOOL
     _k32.GetTickCount64.argtypes = []
     _k32.GetTickCount64.restype = ctypes.c_uint64
+    _k32.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    _k32.ProcessIdToSessionId.restype = wintypes.BOOL
+    _k32.GetCurrentProcessId.restype = wintypes.DWORD
+    _k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                ctypes.POINTER(wintypes.DWORD)]
+    _k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
 else:  # pragma: no cover - the agent is Windows-only
     _k32 = None
 
@@ -88,6 +98,7 @@ class Header:
     build: str
     endpoint: str
     flags: int
+    live_s: int = 0   # GetTickCount64 / 1000 when this generation went live
 
     @property
     def forced(self) -> bool:
@@ -194,7 +205,7 @@ class StatusView:
                 return None
             header = Header(self._u16(_MAJOR), self._u16(_SIZE), self._u32(_PID), generation, self._u32(_AGENT),
                             self._u64(_HASH), self._text(_BUILD, _BUILD_BYTES),
-                            self._text(_ENDPOINT, _ENDPOINT_BYTES), self._u32(_FLAGS))
+                            self._text(_ENDPOINT, _ENDPOINT_BYTES), self._u32(_FLAGS), self._u32(_LIVE_S))
             if self._u32(_MAGIC) == MAGIC and self._u32(_GENERATION) == generation:
                 return header
         return None
@@ -236,6 +247,129 @@ def process_ids() -> list[int]:
         if used.value < ctypes.sizeof(pids):
             return [pid for pid in pids[:used.value // ctypes.sizeof(wintypes.DWORD)] if pid]
         count *= 2
+
+
+# Finding every agent: the session's named objects, listed (NtQueryDirectoryObject).
+class _UnicodeString(ctypes.Structure):
+    _fields_ = [('Length', wintypes.USHORT), ('MaximumLength', wintypes.USHORT), ('Buffer', ctypes.c_void_p)]
+
+
+class _ObjectAttributes(ctypes.Structure):
+    _fields_ = [('Length', wintypes.ULONG), ('RootDirectory', wintypes.HANDLE),
+                ('ObjectName', ctypes.POINTER(_UnicodeString)), ('Attributes', wintypes.ULONG),
+                ('SecurityDescriptor', ctypes.c_void_p), ('SecurityQualityOfService', ctypes.c_void_p)]
+
+
+class _DirectoryEntry(ctypes.Structure):
+    _fields_ = [('Name', _UnicodeString), ('TypeName', _UnicodeString)]
+
+
+if sys.platform == 'win32':
+    _nt = ctypes.WinDLL('ntdll')
+    _nt.NtOpenDirectoryObject.argtypes = [ctypes.POINTER(wintypes.HANDLE), wintypes.DWORD,
+                                          ctypes.POINTER(_ObjectAttributes)]
+    _nt.NtOpenDirectoryObject.restype = ctypes.c_long
+    _nt.NtQueryDirectoryObject.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.ULONG, wintypes.BOOLEAN,
+                                           wintypes.BOOLEAN, ctypes.POINTER(wintypes.ULONG),
+                                           ctypes.POINTER(wintypes.ULONG)]
+    _nt.NtQueryDirectoryObject.restype = ctypes.c_long
+else:  # pragma: no cover - the agent is Windows-only
+    _nt = None
+
+DIRECTORY_QUERY = 0x0001
+OBJ_CASE_INSENSITIVE = 0x40
+STATUS_MORE_ENTRIES = 0x105
+
+
+def _named_sections() -> list[str]:
+    """Every section name in this logon session's Local namespace. Raises OSError when it cannot be listed."""
+    session = wintypes.DWORD()
+    if not _k32.ProcessIdToSessionId(_k32.GetCurrentProcessId(), ctypes.byref(session)):
+        raise OSError('cannot read this process\'s session id')
+    path = f'\\Sessions\\{session.value}\\BaseNamedObjects' if session.value else '\\BaseNamedObjects'
+    text = ctypes.create_unicode_buffer(path)
+    name = _UnicodeString(len(path) * 2, len(path) * 2 + 2, ctypes.cast(text, ctypes.c_void_p))
+    attributes = _ObjectAttributes(ctypes.sizeof(_ObjectAttributes), None, ctypes.pointer(name),
+                                   OBJ_CASE_INSENSITIVE, None, None)
+    directory = wintypes.HANDLE()
+    status = _nt.NtOpenDirectoryObject(ctypes.byref(directory), DIRECTORY_QUERY, ctypes.byref(attributes))
+    if status < 0:
+        raise OSError(f'cannot open {path}: NTSTATUS 0x{status & 0xFFFFFFFF:08x}')
+    out, context, length, restart = ctypes.create_string_buffer(1 << 16), wintypes.ULONG(0), wintypes.ULONG(), True
+    names = []
+    try:
+        while True:
+            status = _nt.NtQueryDirectoryObject(directory, out, len(out), False, restart, ctypes.byref(context),
+                                                ctypes.byref(length))
+            restart = False
+            if status < 0:
+                break   # STATUS_NO_MORE_ENTRIES, or a failure: what was read stands
+            entries = ctypes.cast(out, ctypes.POINTER(_DirectoryEntry))
+            index = 0
+            while entries[index].Name.Length:
+                entry = entries[index]
+                kind = ctypes.wstring_at(entry.TypeName.Buffer, entry.TypeName.Length // 2)
+                if kind == 'Section':
+                    names.append(ctypes.wstring_at(entry.Name.Buffer, entry.Name.Length // 2))
+                index += 1
+            if status != STATUS_MORE_ENTRIES:
+                break
+    finally:
+        _k32.CloseHandle(directory)
+    return names
+
+
+def process_name(pid: int) -> str | None:
+    """The process's executable file name, or None when it cannot be read."""
+    if _k32 is None:
+        return None
+    handle = _k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None
+    try:
+        out, length = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+        if not _k32.QueryFullProcessImageNameW(handle, 0, out, ctypes.byref(length)):
+            return None
+        return ntpath.basename(out.value) or None
+    finally:
+        _k32.CloseHandle(handle)
+
+
+def _is_agent(name: str) -> bool:
+    """Whether the section `name` (listed, so without `Local\\`) holds an agent's status header: other apps'
+    sections can match the name pattern."""
+    mapping = _k32.OpenFileMappingW(FILE_MAP_READ, False, 'Local\\' + name)
+    if not mapping:
+        return False
+    try:
+        view = _k32.MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 4)
+        if not view:
+            return False
+        try:
+            return ctypes.c_uint32.from_address(view).value == MAGIC
+        finally:
+            _k32.UnmapViewOfFile(view)
+    finally:
+        _k32.CloseHandle(mapping)
+
+
+def agents(prefix: str | None = None, pid: int | None = None) -> list[tuple[str, int]]:
+    """Every (prefix, pid) whose status section holds a written header now, sorted: the session's sections named
+    `<prefix>-<pid>` (a prefix may hold dashes), each mapped to check its magic. With no prefix: every prefix.
+    When the named objects cannot be listed, the processes are scanned for `prefix` (or the default prefix)."""
+    found = set()
+    try:
+        for name in _named_sections():
+            head, _, tail = name.rpartition('-')
+            if head and tail.isdigit() and (prefix is None or head == prefix) and _is_agent(name):
+                found.add((head, int(tail)))
+    except OSError:
+        from .client import DEFAULT_PREFIX
+        scan = prefix or DEFAULT_PREFIX
+        for candidate in [pid] if pid is not None else process_ids():
+            if _is_agent(f'{scan}-{candidate}'):
+                found.add((scan, candidate))
+    return sorted((p, n) for p, n in found if pid is None or n == pid)
 
 
 def find(prefix: str, pid: int | None = None) -> StatusView:

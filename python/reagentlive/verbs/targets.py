@@ -3,7 +3,7 @@ pool of clients, one per agent, opened on first use.
 
     pool = Pool(make)                       # make(prefix, pid) -> verbs.Tools over Client(prefix, pid)
     tools = await pool.resolve('Game')      # or a pid, or 'prefix:pid', or None with one agent live
-    await pool.targets()                    # every live agent: its status section and board, plus a short call
+    await pool.targets()                    # every live agent: its status section, plus a short call
 
 A target names an agent by its process's exe name without `.exe` (any case), its pid, or `prefix:pid`. With
 no target the one live agent is meant; with several, or with a name two agents share (two DLLs in one
@@ -19,7 +19,7 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .. import board as board_module
+from .. import names as names_module
 from ..client import status as status_module
 from ..client.status import ARMED_MS, StatusError, StatusView
 
@@ -76,12 +76,13 @@ def process_alive(pid: int) -> bool:
 
 
 def live(prefix: str | None = None, pid: int | None = None) -> list[Agent]:
-    """Every agent whose process runs, from the named boards (`board.agents`), each with its exe name."""
+    """Every agent whose process runs, from the named status sections (`status.agents`), each with its exe
+    name."""
     try:
-        found = board_module.agents(prefix, pid)
+        found = status_module.agents(prefix, pid)
     except StatusError:
         found = []
-    return [Agent(p, n, exe_stem(board_module.process_name(n))) for p, n in found if process_alive(n)]
+    return [Agent(p, n, exe_stem(status_module.process_name(n))) for p, n in found if process_alive(n)]
 
 
 def listing(agents: list[Agent]) -> str:
@@ -123,9 +124,9 @@ def resolve(target, agents: list[Agent]) -> Agent:
 
 
 def summary(agent: Agent) -> dict:
-    """One `targets` row from the agent's status section and board alone (no connection, no call): name, pid,
-    prefix, state, build, generation, forced (the agent took over from one that never acknowledged its stop),
-    the last tick's and the last game-thread tick's age, armed, mods listed and uptime."""
+    """One `targets` row from the agent's status section alone (no connection, no call): name, pid, prefix,
+    state, build, generation, forced (the agent took over from one that never acknowledged its stop), uptime,
+    the last tick's and the last game-thread tick's age and armed."""
     row = agent.row()
     try:
         view = StatusView(agent.prefix, agent.pid)
@@ -133,22 +134,18 @@ def summary(agent: Agent) -> dict:
         return {**row, 'state': 'unreadable', 'why': str(error)}
     try:
         header, ticks = view.header(), view.ticks()
-        board = view.board()
-        board_header = board.header() if board is not None else None
         now_ms = status_module.tick_count_ms()
         row['state'] = 'live' if header is not None else 'starting'
         if header is not None:
             row.update(build=header.build, generation=header.generation, forced=header.forced)
+            if header.live_s:
+                row['uptime_s'] = now_ms // 1000 - header.live_s
         if ticks.last_tick_ms:
             row['tick_age_ms'] = now_ms - ticks.last_tick_ms
         age = now_ms - ticks.last_engine_tick_ms if ticks.last_engine_tick_ms else None
         if age is not None:
             row['engine_tick_age_ms'] = age
         row['armed'] = age is not None and age < ARMED_MS
-        if board_header is not None:
-            row['mods'] = board_header.mods
-            if board_header.live_ms:
-                row['uptime_s'] = round((now_ms - board_header.live_ms) / 1000)
     except StatusError as error:
         row.update(state='unreadable', why=str(error))
     finally:
@@ -156,17 +153,19 @@ def summary(agent: Agent) -> dict:
     return row
 
 
-def names_count(names) -> dict:
-    """The host's names in short (a names.HostNames): the map's entries and the native members, with any error.
-    It reads the files (cached until they change) but builds no loader, and never raises."""
+def names_count(agent: Agent, names) -> dict:
+    """The agent's names in short: the rows of its names file (`file`, what the agent loads) and, with the host's
+    names (a names.HostNames, or None), the map's error and the native members. Never raises."""
     out = {}
     try:
-        if names.map is not None:
+        rows = names_module.file_rows(agent.name) if agent.name else None
+        if rows is not None:
+            out['file'] = rows
+        if names is not None and names.map is not None:
             names.map.fresh()
-            out['map'] = len(names.map.raw)
             if names.map.error:
                 out['map_error'] = names.map.error
-        if names.native is not None:
+        if names is not None and names.native is not None:
             names.native.fresh()
             out['native'] = len(names.native.members)
             if names.native.bad:
@@ -256,6 +255,7 @@ class Pool:
             tools.serve(agent, self.named)
             if self.names is not None and self.serves(agent):
                 tools.use_names(self.names)
+                self.names.publish(agent.name)   # for its next agent: this one loaded its names file, if any
             client = tools.client
             client.lost_sessions.update(self.lost)
             earlier = self.exited.pop(agent.prefix, None)
@@ -267,21 +267,20 @@ class Pool:
         return tools
 
     async def targets(self) -> list[dict]:
-        """Every live agent's summary row; a live one adds its modules' state and, where the host's names
-        apply, their counts. The modules calls run at once, each within TARGETS_TIMEOUT, so the answer comes in
+        """Every live agent's summary row; a live one adds its modules' state, its tick mods' count (`mods`)
+        and, where the host's names apply, their counts. The modules calls run at once, each within TARGETS_TIMEOUT, so the answer comes in
         about that time however many agents are busy; an agent with a stale tick is not asked. A row whose call
         did not answer keeps `modules: {"unknown": why}`."""
-        rows, asks, counts = [], [], {}
+        rows, asks = [], []
         for agent in await self.agents():
             row = summary(agent)
             rows.append(row)
             if row.get('state') != 'live':
                 continue
             tools = self.tools_of(agent)
-            if tools.names is not None:
-                if id(tools.names) not in counts:
-                    counts[id(tools.names)] = names_count(tools.names)
-                row['names'] = counts[id(tools.names)]
+            names = names_count(agent, tools.names)
+            if names:
+                row['names'] = names
             age = row.get('tick_age_ms')
             if age is None or age > TARGETS_TIMEOUT * 1000:
                 row['modules'] = {'unknown': 'no tick yet' if age is None else
@@ -290,8 +289,11 @@ class Pool:
             asks.append((row, tools))
         if asks:
             answers = await asyncio.gather(*(self._modules(tools) for _, tools in asks))
-            for (row, _), modules in zip(asks, answers):
-                row['modules'] = modules
+            for (row, _), answer in zip(asks, answers):
+                if isinstance(answer, dict) and 'modules' in answer:
+                    row['modules'], row['mods'] = answer['modules'], answer.get('mods')
+                else:
+                    row['modules'] = answer
         return rows
 
     @staticmethod

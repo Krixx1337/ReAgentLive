@@ -15,15 +15,12 @@ render them.
 from __future__ import annotations
 
 import ctypes
-import ntpath
 import struct
-import sys
 import time
-from ctypes import wintypes
 from dataclasses import asdict, dataclass, field
 
 from .client import status as status_module
-from .client.status import FILE_MAP_READ, StatusError, StatusView
+from .client.status import FILE_MAP_READ, StatusError, StatusView, _named_sections, process_name
 
 MAGIC = 0x64624C52          # "RLbd"
 LAYOUT = 4
@@ -307,103 +304,6 @@ class EventTail:
                 lost += 1
             self.next += 1
         return events, lost
-
-
-# Finding every board: the session's named objects, listed (NtQueryDirectoryObject).
-class _UnicodeString(ctypes.Structure):
-    _fields_ = [('Length', wintypes.USHORT), ('MaximumLength', wintypes.USHORT), ('Buffer', ctypes.c_void_p)]
-
-
-class _ObjectAttributes(ctypes.Structure):
-    _fields_ = [('Length', wintypes.ULONG), ('RootDirectory', wintypes.HANDLE),
-                ('ObjectName', ctypes.POINTER(_UnicodeString)), ('Attributes', wintypes.ULONG),
-                ('SecurityDescriptor', ctypes.c_void_p), ('SecurityQualityOfService', ctypes.c_void_p)]
-
-
-class _DirectoryEntry(ctypes.Structure):
-    _fields_ = [('Name', _UnicodeString), ('TypeName', _UnicodeString)]
-
-
-if sys.platform == 'win32':
-    _nt = ctypes.WinDLL('ntdll')
-    _nt.NtOpenDirectoryObject.argtypes = [ctypes.POINTER(wintypes.HANDLE), wintypes.DWORD,
-                                          ctypes.POINTER(_ObjectAttributes)]
-    _nt.NtOpenDirectoryObject.restype = ctypes.c_long
-    _nt.NtQueryDirectoryObject.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.ULONG, wintypes.BOOLEAN,
-                                           wintypes.BOOLEAN, ctypes.POINTER(wintypes.ULONG),
-                                           ctypes.POINTER(wintypes.ULONG)]
-    _nt.NtQueryDirectoryObject.restype = ctypes.c_long
-    _k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    _k32.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
-    _k32.ProcessIdToSessionId.restype = wintypes.BOOL
-    _k32.GetCurrentProcessId.restype = wintypes.DWORD
-    _k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    _k32.OpenProcess.restype = wintypes.HANDLE
-    _k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
-                                                ctypes.POINTER(wintypes.DWORD)]
-    _k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
-    _k32.CloseHandle.argtypes = [wintypes.HANDLE]
-    _k32.CloseHandle.restype = wintypes.BOOL
-else:  # pragma: no cover - the agent is Windows-only
-    _nt = _k32 = None
-
-DIRECTORY_QUERY = 0x0001
-OBJ_CASE_INSENSITIVE = 0x40
-STATUS_MORE_ENTRIES = 0x105
-
-
-def _named_sections() -> list[str]:
-    """Every section name in this logon session's Local namespace. Raises OSError when it cannot be listed."""
-    session = wintypes.DWORD()
-    if not _k32.ProcessIdToSessionId(_k32.GetCurrentProcessId(), ctypes.byref(session)):
-        raise OSError('cannot read this process\'s session id')
-    path = f'\\Sessions\\{session.value}\\BaseNamedObjects' if session.value else '\\BaseNamedObjects'
-    text = ctypes.create_unicode_buffer(path)
-    name = _UnicodeString(len(path) * 2, len(path) * 2 + 2, ctypes.cast(text, ctypes.c_void_p))
-    attributes = _ObjectAttributes(ctypes.sizeof(_ObjectAttributes), None, ctypes.pointer(name),
-                                   OBJ_CASE_INSENSITIVE, None, None)
-    directory = wintypes.HANDLE()
-    status = _nt.NtOpenDirectoryObject(ctypes.byref(directory), DIRECTORY_QUERY, ctypes.byref(attributes))
-    if status < 0:
-        raise OSError(f'cannot open {path}: NTSTATUS 0x{status & 0xFFFFFFFF:08x}')
-    out, context, length, restart = ctypes.create_string_buffer(1 << 16), wintypes.ULONG(0), wintypes.ULONG(), True
-    names = []
-    try:
-        while True:
-            status = _nt.NtQueryDirectoryObject(directory, out, len(out), False, restart, ctypes.byref(context),
-                                                ctypes.byref(length))
-            restart = False
-            if status < 0:
-                break   # STATUS_NO_MORE_ENTRIES, or a failure: what was read stands
-            entries = ctypes.cast(out, ctypes.POINTER(_DirectoryEntry))
-            index = 0
-            while entries[index].Name.Length:
-                entry = entries[index]
-                kind = ctypes.wstring_at(entry.TypeName.Buffer, entry.TypeName.Length // 2)
-                if kind == 'Section':
-                    names.append(ctypes.wstring_at(entry.Name.Buffer, entry.Name.Length // 2))
-                index += 1
-            if status != STATUS_MORE_ENTRIES:
-                break
-    finally:
-        status_module._k32.CloseHandle(directory)
-    return names
-
-
-def process_name(pid: int) -> str | None:
-    """The process's executable file name, or None when it cannot be read."""
-    if _k32 is None:
-        return None
-    handle = _k32.OpenProcess(status_module.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-    if not handle:
-        return None
-    try:
-        out, length = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
-        if not _k32.QueryFullProcessImageNameW(handle, 0, out, ctypes.byref(length)):
-            return None
-        return ntpath.basename(out.value) or None
-    finally:
-        _k32.CloseHandle(handle)
 
 
 def _parse(name: str) -> tuple[str, int, int] | None:

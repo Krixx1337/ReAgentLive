@@ -1,5 +1,6 @@
 """Tick mods from the client's side (verbs/mods.py) over the fake agent: each verb is one call; start sends
-the library, the prelude and the mod's files as rl.mod_start's arguments through the writing path, and fails
+the mod's files alone (the agent runs its own library and names) as rl.mod_start's arguments through the writing
+path, and fails
 when the mod went off; stop and list do not write, so a read-only server serves them; the CLI's mod start,
 stop and list. The supervisor itself (strikes, restarts, not_ready, pauses, the tick's share, takeover) runs
 in the agent tests (tests/agent/mods_tests.cpp) and against a real host (tests/live)."""
@@ -14,7 +15,6 @@ from reagentlive.cli import main as cli_main
 from reagentlive.client import Client
 from reagentlive.log import CallLog
 from reagentlive.mcp import build
-from reagentlive.names import Prelude
 from reagentlive.verbs import Tools
 from reagentlive.verbs.targets import Pool
 from reagentlive.verbs.mods import LIST_CHUNK, START_CHUNK, STOP_CHUNK
@@ -61,16 +61,15 @@ def test_start_is_one_writing_call_carrying_the_mods_files(fake, tmp_path):
     async def body(mcp):
         return await mcp.call_tool('mod_start', {'name': 'fly', 'file': [str(helper), str(main)], 'chunk': 'X = 2',
                                                  'replace': True})
-    started = session(fake, body, prelude=Prelude('-- the names'))
+    started = session(fake, body, prelude='-- the natives')
     assert not started.is_error and doc(started)['state'] == 'running'
     (request,) = only(fake, START_CHUNK)
     assert request.body['mutating'] is True and request.session is None
     name, files, chunk, opts, wait_us = request.args
     assert (name, chunk, opts, wait_us) == ('fly', 'X = 2', {'replace': True}, 20_000_000)
-    names = [file['name'] for file in files]
-    assert names[0].startswith('lib/') and names[-3] == 'names'
-    assert names[-2].endswith('helper.lua') and names[-1].endswith('fly.lua')
-    assert files[-3]['text'] == '-- the names' and files[-1]['text'] == MOD
+    assert len(files) == 2   # no library, no prelude: a mod runs as it would from the mods folder
+    assert files[0]['name'].endswith('helper.lua') and files[1]['name'].endswith('fly.lua')
+    assert files[0]['text'] == 'H = 1' and files[1]['text'] == MOD
 
 
 def test_a_mod_that_went_off_while_starting_fails_the_start(fake):

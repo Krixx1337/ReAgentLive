@@ -19,10 +19,10 @@ one above it), paths relative to that file:
 An optional `"targets": ["Game"]` lists the exe names (without `.exe`) the
 names apply to; without it they serve every agent. With `false` (a blind test)
 nothing about names is sent or shown: no display names, no native members,
-no `unreal.native_line` result, no labels on code tools. `targets` shows the
-entry counts under `names` (map entries, native members) for a live agent; bad
-lines are reported there too. Files are read again when
-they change.
+no `unreal.native_line` result, no labels on code tools (delete a names file
+already written). `targets` shows the counts under `names` (`file`: the
+agent's names file rows; native members) for a live agent; bad lines are
+reported there too. Files are read again when they change.
 
 ## Names map
 
@@ -42,8 +42,16 @@ never mislabels. A trailing `?` marks an unconfirmed name.
 
 Files keep raw names: `sdk_dump` rows add `readable` beside them, and
 `assets_export` files add a `names` map, so a blind run's files and a
-named run's compare. The agent loads the map once and keeps it for its life (`targets`
-`names.map` shows its size); a host without a map pays nothing.
+named run's compare.
+
+The map reaches the target as one file beside its mods,
+`~/.reagentlive/mods/<exe>/names.txt` (`REAGENTLIVE_HOME` moves it): the
+host writes it from the map for each `targets` exe and for each agent the
+names serve. An agent loads it once, at its first call or mod, and keeps
+it for its life, so chunks, mods a client starts and mods dropped in the
+folder all see the same names. A changed map reaches a new agent
+(re-inject). Ship the file with a mod and a player gets the names with no
+host. No file: no names, nothing to pay.
 
 ## Native members
 

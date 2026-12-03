@@ -2,9 +2,10 @@
 -- (unreal.*). Both are optional; a host that supplies neither changes
 -- nothing here.
 -- Display names: a host's map from raw names to display names, which the
---   client loads into the agent once (rl.dict_load; kept across calls and
---   sessions) and names in each call's prelude (P.names_use). Every
---   function that shows, compares, searches or looks up a name goes through
+--   agent loads from its names file (mods/<exe>/names.txt) into its dict
+--   `names` at its first session; each session's library turns it on when
+--   held (P.names_use, which a chunk may also call with another dict's id).
+--   Every function that shows, compares, searches or looks up a name goes through
 --   the functions below, so a display name works wherever a raw one does:
 --   unreal.display(raw): the display name a raw one has everywhere, else raw;
 --   unreal.raw(name): the raw name a display name stands for everywhere, else
@@ -18,7 +19,7 @@
 --   map, P.names_map is nil and each function returns its input; a loop tests
 --   P.names_map once, not per name.
 -- Native members: names for state reflection does not list, from the
---   host's file: unreal.fields rows and unreal.get (every field, or a path
+--   host's file (each chunk call's prelude sets them; tick mods have none): unreal.fields rows and unreal.get (every field, or a path
 --   ending at one) show each on the class chain declaring the fields around
 --   it as {native = true, ...}; one overlapping a reflected field or past
 --   the class size shows refused (why) and no value; stale: labelled under
@@ -56,8 +57,7 @@ P.names_map = P.names_map
 local Memo = 8192          -- names kept per table, then it starts over
 local memo = {raw = {}, display = {}, search = {}, n = 0, id = nil}
 
--- The prelude: the map id this call uses (nil: none). Raises when the agent no longer holds it, so the client
--- loads it again (P.NamesMissing starts that message).
+-- The map id in use (nil: none). Raises when the agent holds no dict of that id.
 P.NamesMissing = 'names map not held: '
 function P.names_use(id)
   if id ~= nil and not dict_size then
@@ -303,7 +303,7 @@ function P.raw_keys(t, members)
   return out or t
 end
 
--- Native members: the host file's lines as the prelude sends them, replaced each call.
+-- Native members: the host file's lines as a chunk call's prelude sends them, replaced each call.
 P.natives = P.natives or {}
 
 -- rows: {owner, offset, type text, name, timestamp, line}; a later row for the same owner and offset replaces
@@ -435,3 +435,7 @@ function U.native_line(x, offset, text)
   out.line = sformat('%s 0x%x %s %s %08x', out.owner, offset, out.type, out.name, out.timestamp)
   return out
 end
+
+-- The agent's names (the dict the agent loads from its names file), on whenever held.
+P.NamesId = 'names'
+if dict_size and dict_size(P.NamesId) then P.names_use(P.NamesId) end

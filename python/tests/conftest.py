@@ -36,6 +36,16 @@ def envelope(value=None, **fields):
     return wire(out)
 
 
+@pytest.fixture(autouse=True)
+def names_files(tmp_path_factory, monkeypatch):
+    """Names files (names.names_file) go to a scratch folder, never the user's mods folders."""
+    import os
+    from reagentlive import names
+    root = tmp_path_factory.mktemp('names-home')
+    monkeypatch.setattr(names, 'names_file', lambda exe: os.path.join(root, 'mods', exe, names.NAMES_FILE))
+    return root
+
+
 @pytest.fixture
 def rows():
     return [{'a': 0x7ff600001000 + i * 16, 'name': f'Obj_{i}', 'hp': i} for i in range(3000)]

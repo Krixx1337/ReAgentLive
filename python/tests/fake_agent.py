@@ -362,19 +362,19 @@ class FakeConn(asyncio.Protocol):
 
 
 class FakeAgent:
-    def __init__(self, tick_ms: float = 5, prefix: str | None = None):
+    def __init__(self, tick_ms: float = 5, prefix: str | None = None, board: bool = True):
         self.prefix = prefix or f'rltest-{uuid.uuid4().hex[:10]}'
         self.pid = os.getpid()
         self.section_name = f'Local\\{self.prefix}-{self.pid}'
         self.section = mmap.mmap(-1, 360, tagname=self.section_name)
-        self.board = FakeBoard(self.prefix, self.pid)
+        self.board = FakeBoard(self.prefix, self.pid) if board else None
         self.tick_ms = tick_ms
         self.tick = 0
         self.frozen = False
         self.read_delay = 0.0
         self.generation = 0
         self.agent_id = 100
-        self.major = 1
+        self.major = 2
         self.handlers = {}
         self.cancellable = {}
         self.requests: list[Request] = []
@@ -397,7 +397,7 @@ class FakeAgent:
         self._put('<I', 0, 0)                       # magic cleared first
         self._put('<HHIIIII', 4, self.major, 360, self.pid, self.generation, self.agent_id, 0, 0)
         self._put('<Q', 32, 0x1234_5678_9ABC_DEF0)
-        self._put('<I', 64, 0)
+        self._put('<II', 64, 0, int(_tick_count()) // 1000)   # flags, live_s
         self.section[72:136] = b'fake-build'.ljust(64, b'\0')
         self.section[136:232] = endpoint.encode().ljust(96, b'\0')
         self._put('<QQ', 232, 0x180000000, 0x200000)
@@ -410,7 +410,8 @@ class FakeAgent:
     async def _live(self, generation, listen=True):
         self.generation = generation
         self.write_header(self.endpoint)
-        self.board.live(self.pid, generation, self.agent_id)
+        if self.board is not None:
+            self.board.live(self.pid, generation, self.agent_id)
         if listen:
             generation = self.generation
             self.servers = await self.loop.start_serving_pipe(lambda: FakeConn(self, generation),
@@ -488,4 +489,5 @@ class FakeAgent:
             self.thread.join(5)
             self.loop.close()
             self.section.close()
-            self.board.close()
+            if self.board is not None:
+                self.board.close()

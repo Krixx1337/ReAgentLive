@@ -29,7 +29,8 @@ class Profile:
     dll: str
 
 
-AGENT_PROTOCOL = HELPER_PROTOCOL = 1
+AGENT_PROTOCOL = 2
+HELPER_PROTOCOL = 1
 PROFILES = {
     'core': Profile('core', 'reagentlive', 'bin/reagentlive-core.dll'),
     'unreal': Profile('unreal', 'reagentlive-ue', 'bin/reagentlive-unreal.dll'),
