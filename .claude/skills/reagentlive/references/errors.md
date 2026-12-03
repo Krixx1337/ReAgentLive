@@ -79,6 +79,10 @@ one frame of the game that long. Yield in your own loop
 `wall guard: 5000 ms on one tick without a yield, engine calls included`:
 the same with engine calls counted (a loop of slow ones): `rl.yield()`
 between them.
+`status` `held one tick N us, over the 4000 us tick budget (soft: ...)`:
+not an error, the value is whole; the call held one game frame N us (Lua
+and engine calls). Yield between slow steps to spread it; mods count it
+on their row, never a strike.
 
 ## Tick mods
 

@@ -15,9 +15,10 @@
 --   and suggest display names;
 -- check.namespace(t, name): reading a missing key of the library table t
 --   raises with the closest names; test an optional member with rawget;
--- check.rows(list, where): marks a rows list a call returns first: reading
---   a text key of it (rows.rows, rows.more) raises saying the list is the
---   rows itself and more and note come as the next values; returns list.
+-- check.rows(list, where [, usage]): marks a rows list a call returns
+--   first: reading a text key of it (rows.rows, rows.more) raises saying the
+--   list is the rows itself and the rest come as the next values (usage: how
+--   to take them, by default local rows, more, note = where{...}); returns list.
 -- Kinds: string, boolean, integer, index (0 or more), count (1 or more),
 --   number, table, function; an entry without one takes any value.
 -- Example: check.options(opts, {'text:string', 'max:count', 'cursor'}, 'my.scan')
@@ -211,13 +212,13 @@ end
 -- A rows list returned first: a text key read on it is a caller expecting
 -- the typed tools' {rows, more, note} wrapping.
 local RowsMeta = {}
-function C.rows(list, where)
+function C.rows(list, where, usage)
   local meta = RowsMeta[where]
   if not meta then
+    usage = usage or ('take more and note as its next values (local rows, more, note = ' .. where .. '{...})')
     meta = {__index = function(_, key)
       if type(key) ~= 'string' then return nil end
-      error(where .. ' returns the rows list itself (r[1], #r), not {rows = ...}; no ' .. key
-            .. ' key: take more and note as its next values (local rows, more, note = ' .. where .. '{...})', 2)
+      error(where .. ' returns the rows list itself (r[1], #r), not {rows = ...}; no ' .. key .. ' key: ' .. usage, 2)
     end}
     RowsMeta[where] = meta
   end

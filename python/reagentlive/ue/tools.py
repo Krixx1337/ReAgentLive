@@ -31,8 +31,9 @@ SCRIPT_TEXT = ("A Blueprint function's bytecode as statements with offsets, its 
                "functions with their owner, names); an uber graph read whole adds the events entering it. object: "
                "the function, or an object or class with function its name (Owner:Name picks one). entry: one event "
                "(a statement start), the statements reachable from that offset (gotos, branches and pushes followed); to: statements "
-               "before it (with entry: from entry to there); match: text or op containing it (matched: how many). "
-               "raw: the bytes. An unknown opcode stops the decode (stopped).")
+               "before it (with entry: from entry to there); match: text or op containing it, "
+               "A|B for either (matched: how many; events: those matching). A statement a goto, branch or push enters "
+               "lists them in from. raw: the bytes. An unknown opcode stops the decode (stopped).")
 READ_TEXT = ('Raw bytes: n (64) at an address, or of an object at offset (its ref checked first), as hex; or layout, '
              'a typed layout ("u8 phase, pad 3, f32 duration, f64[3] start": types i8 u8 i16 u16 i32 u32 i64 u64 '
              'f32 f64 ptr, [n] counts, optional names, pad n gaps) decoded into {name: value} (an unnamed field '
@@ -94,6 +95,8 @@ def typed_schemas() -> dict:
                 'properties': {**properties, **kept}}
     paths = {'anyOf': [{'type': 'string'}, {'type': 'array', 'items': {'type': 'string'}}]}
     number = {'anyOf': [{'type': 'integer'}, {'type': 'string'}], 'description': 'A number or "0x..." text.'}
+    offset = {'anyOf': [{'type': 'integer'}, {'type': 'string'}],
+              'description': 'A statement offset: a number or "0x..." text ("+0x..." as script and refs print it).'}
     return {
         'find': (FIND_TEXT, schema({'name': {'type': 'string'}, 'class': {'type': 'string'}, 'outer': ref,
                                     'exact': {'type': 'boolean'}, 'live': {'type': 'boolean'},
@@ -108,8 +111,7 @@ def typed_schemas() -> dict:
         'peek': (PEEK_TEXT, schema({'at': ref, 'n': number, 'offset': number, 'owner': {'type': 'boolean'},
                                     'regions': {'type': 'boolean'}}, ['at'])),
         'script': (SCRIPT_TEXT, schema({'object': ref, 'function': {'type': 'string'}, 'raw': {'type': 'boolean'},
-                                        'entry': {'type': 'integer', 'minimum': 0},
-                                        'to': {'type': 'integer', 'minimum': 0}, 'match': {'type': 'string'}},
+                                        'entry': offset, 'to': offset, 'match': {'type': 'string'}},
                                        ['object'], session=False)),   # decoded here: no session keeps it
     }
 
@@ -200,7 +202,8 @@ def _call(arguments: dict) -> dict:
 
 
 # The typed tools' number arguments (a number or "0x..." text, as the code tools take them): their bounds.
-TYPED_NUMBERS = {'read': {'n': (0, None), 'offset': (0, None)}, 'peek': {'n': (1, 64), 'offset': (0, None)}}
+TYPED_NUMBERS = {'read': {'n': (0, None), 'offset': (0, None)}, 'peek': {'n': (1, 64), 'offset': (0, None)},
+                 'script': {'entry': (0, None), 'to': (0, None)}}
 
 TYPED = {
     'find': lambda tools, a: verbs.find(tools, name=a.get('name'), cls=a.get('class'), outer=a.get('outer'),
@@ -224,7 +227,8 @@ def _typed(name: str):
     async def call(tools, arguments: dict):
         for key, (low, high) in TYPED_NUMBERS.get(name, {}).items():
             if key in arguments:
-                value = _number(arguments[key])
+                given = arguments[key]   # "+0x10" as script prints an offset reads as "0x10"
+                value = _number(given.strip().removeprefix('+') if isinstance(given, str) else given)
                 if value is None:
                     raise Refused(f'{key} must be a number or "0x..." text, not {arguments[key]!r}')
                 if value < low:

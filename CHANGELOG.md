@@ -81,6 +81,15 @@ line each.
 - **Read a whole array at once:** `unreal.array_bytes(x, path)` gives
   every element's raw bytes in one read (316 elements in a quarter of a
   millisecond, 8 MiB at most), with the count and element size.
+- **Find who reads or writes a property:** `unreal.refs{prop =
+  'Owner.Prop'}` lists the Blueprint functions using it, with how many
+  of the uses assign it (`writes`).
+- **Engine calls return strings:** a function with a string output now
+  runs; the text comes back and the engine frees its memory. Other
+  outputs that own memory are still refused, with the reason
+  ([engine calls](.claude/skills/reagentlive/references/engine-calls-and-writes.md)).
+- **Uber graph locals:** `unreal.get(obj, 'UberGraphFrame.<local>')` reads
+  a Blueprint's DoOnce and gate flags.
 
 ### Improved
 
@@ -99,6 +108,9 @@ line each.
 - **Faster name lookups:** after the first, finding an object by exact name
   takes microseconds instead of many ticks, so a mod with many names
   starts in about 1 s instead of 5.
+- **`script` narrows better:** `match` takes alternatives (`A|B`) and
+  lists only the events that match; each statement lists the jumps
+  entering it (`from`); `entry` and `to` take `"0x.."` text as printed.
 
 ### Fixed
 
@@ -147,6 +159,9 @@ line each.
 - **The held-tick status names engine time only when it matters:** "(Lua
   X us, Y us in engine calls)" only when the engine took a tenth of the
   tick or more, instead of "the rest in engine calls" over a few us.
+- **`script` names class-default reads** (`X.default.Prop`) instead of
+  an address.
+- **`Class:Fn` names inherited functions** in `unreal.ref` and `find`.
 
 ### Breaking
 
@@ -187,6 +202,13 @@ line each.
 - **`unreal.alive`** rechecks a held object with the engine every 250 ms,
   not on every call; a pending-kill answer stays false.
 
+- **`unreal.rows`** returns the rows first, then `next` and `info`, as
+  the scans do: write `local rows, next, info = unreal.rows(t, {...})`
+  instead of reading `page.rows` and `page.next`.
+- **`unreal.refs` row offsets** are `"+0x.."` text, as `script` prints
+  them: `tonumber(row.offset:sub(2))` for a number.
+- **`ue.call` and `ue.call_pure`** return a third value, the string
+  outputs' texts by parameter offset.
 ## 0.8.0
 
 **A full rewrite, and the biggest release yet.** Ask your AI how any game

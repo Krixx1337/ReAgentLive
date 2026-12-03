@@ -12,13 +12,16 @@
 -- unreal.name_find{text, max, exact, cursor}: pooled names holding text
 --   (any case), names no object carries too (tags, rows): rows {index,
 --   name} and the cursor to go on from (nil at the end);
--- unreal.refs{name or index or fn, max}: the functions whose bytecode uses
---   that name (EX_NameConst), or calls function fn (direct by its address,
---   by_name through a virtual call by its name; fn may be a list of those: one
---   walk, rows carry matched, the list entries they call): rows {fn, name,
---   owner, offset, count, direct?, by_name?, matched?}, more, {functions,
---   with_bytecode,
---   calls? (the functions fn named), note?} (note: what no rows means);
+-- unreal.refs{name or index or fn or prop, max}: the functions whose
+--   bytecode uses that name (EX_NameConst), or calls function fn (direct by
+--   its address, by_name through a virtual call by its name; fn may be a
+--   list of those: one walk, rows carry matched, the list entries they
+--   call), or reads or writes property prop ('Owner.Prop': writes, the
+--   assignments to it): rows {fn, name, owner, offset ("+0x..", the first
+--   hit's opcode, as script prints offsets), count, direct?, by_name?,
+--   matched?, writes?}, more, {functions, with_bytecode, calls? (the
+--   functions fn named), prop? (Owner.Prop, its declaring owner), note?}
+--   (note: what no rows means);
 -- unreal.owner{addresses}: per address, the object whose memory holds it:
 --   rows {address, ref, name, class, offset, size, outer?} or {address,
 --   owner = false};
@@ -41,7 +44,7 @@ check.namespace(U, 'unreal')
 local ue, mem = ue, mem
 local type, ipairs, pairs, error, pcall, tostring = type, ipairs, pairs, error, pcall, tostring
 local mtype, mmin, mmax = math.type, math.min, math.max
-local slower, sfind, spack, smatch = string.lower, string.find, string.pack, string.match
+local slower, sfind, spack, smatch, sformat = string.lower, string.find, string.pack, string.match, string.format
 local tsort = table.sort
 
 local Batch = 1024
@@ -319,19 +322,69 @@ local function call_targets(fn)
   return {addresses = addresses, indexes = indexes, names = names, refs = refs}
 end
 
--- unreal.refs{name or index or fn, max (512)}: functions whose bytecode
--- holds the name (its text, a host's readable name, or its pooled index: a
--- name_find row's) as an EX_NameConst operand; or, with fn (a function: a
--- ref, its text, an address, a path Class:Fn, or a bare name for every
--- function of that name; or a plain list of those: the walk is made once and
--- a row's matched lists the entries it calls, as given), the functions whose
--- bytecode calls it: direct
+-- The property refs{prop} looks for, 'Owner.Prop' (or Owner:Prop; Owner a class, struct or function, by
+-- name or path; Prop its own or inherited property, any case): its address and Owner.Prop as declared.
+local function prop_target(text)
+  local owner_text, name = smatch(text, '^(.+)[.:]([^.:]+)$')
+  if not owner_text then
+    error('unreal.refs: prop is Owner.Prop (a class, struct or function, then its property), not ' .. text, 3)
+  end
+  local ok, owner = pcall(U.ref, owner_text)
+  if not ok then error('unreal.refs: prop: ' .. tostring(owner), 3) end
+  if not P.is_struct(owner) then
+    error('unreal.refs: prop: ' .. owner_text .. ' is a ' .. tostring(ue.info(owner).class_name)
+          .. ', not a class, struct or function', 3)
+  end
+  local refl, want, names = ue.layout().reflection, slower(name), {}
+  local loose
+  local t = owner
+  for _ = 1, 64 do
+    if not t then break end
+    local info = ue.info(t)
+    local at = info.address + refl.child_properties
+    local p = mem.readable(at, 8) and mem.ptr(at)
+    for _, row in ipairs(ue.props(t)) do
+      if not p then break end
+      local label = info.name .. '.' .. row.name
+      if row.name == name or U.display(row.name) == name then return p, label end
+      if not loose and slower(row.name) == want then loose = {p, label} end
+      names[#names + 1] = row.name
+      at = p + refl.field_next
+      p = mem.readable(at, 8) and mem.ptr(at)
+    end
+    t = ue.super(t)
+    P.breathe()
+  end
+  if loose then return loose[1], loose[2] end
+  error('unreal.refs: prop: ' .. owner_text .. ' has no property ' .. name .. check.hint(name, names), 3)
+end
+
+-- unreal.refs{name or index or fn or prop, max (512)}: functions whose
+-- bytecode holds the name (its text, a host's readable name, or its pooled
+-- index: a name_find row's) as an EX_NameConst operand; or, with fn (a
+-- function: a ref, its text, an address, a path Class:Fn, or a bare name for
+-- every function of that name; or a plain list of those: the walk is made
+-- once and a row's matched lists the entries it calls, as given), the
+-- functions whose bytecode calls it: direct
 -- (EX_FinalFunction, EX_LocalFinalFunction, EX_CallMath on its address)
 -- or by_name (EX_VirtualFunction, EX_LocalVirtualFunction on its name: any
--- class's function of that name). Matches are raw bytes after the opcode.
-local RefsOptions = {'name:string', 'index:index', 'fn', 'max:count'}
+-- class's function of that name); or, with prop ('Owner.Prop'), the
+-- functions whose bytecode names that property as a variable operand
+-- (EX_LocalVariable, EX_InstanceVariable, EX_DefaultVariable,
+-- EX_LocalOutVariable, EX_ClassSparseDataVariable, EX_PropertyConst,
+-- EX_StructMemberContext, EX_LetValueOnPersistentFrame), writes counting
+-- the assignments to it: EX_Let naming it as its property, LetBool, LetObj,
+-- LetWeakObjPtr and the delegate lets directly on its variable, and
+-- EX_LetValueOnPersistentFrame (an assignment through another object's
+-- context with no EX_Let property counts as a use only; script with match
+-- shows each statement). Matches are raw bytes after the opcode.
+local RefsOptions = {'name:string', 'index:index', 'fn', 'prop:string', 'max:count'}
 local FinalFunction, LocalFinalFunction, CallMath = '\x1c', '\x46', '\x68'
 local VirtualFunction, LocalVirtualFunction = '\x1b', '\x45'
+-- The property operands refs{prop} counts, and the assignments among them (writes).
+local PropertyOps = {'\x00', '\x01', '\x02', '\x48', '\x6c', '\x33', '\x42', '\x64'}
+local Let, LetValueOnPersistentFrame = '\x0f', '\x64'
+local LetOps, VariableOps = {'\x14', '\x5f', '\x60', '\x44', '\x43'}, {'\x00', '\x01', '\x48'}
 local function count_of(code, pattern)
   local hit, hits = sfind(code, pattern, 1, true), 0
   local first = hit
@@ -344,11 +397,20 @@ end
 function U.refs(args)
   args = check.options(args, RefsOptions, 'unreal.refs') or {}
   local given = (args.name ~= nil and 1 or 0) + (args.index ~= nil and 1 or 0) + (args.fn ~= nil and 1 or 0)
-  if given ~= 1 then error('unreal.refs: give {name = ...}, {index = ...} or {fn = ...}, one of them', 2) end
+                + (args.prop ~= nil and 1 or 0)
+  if given ~= 1 then error('unreal.refs: give {name = ...}, {index = ...}, {fn = ...} or {prop = ...}, one of them', 2) end
   local direct, by_name = {}, {}   -- the patterns: direct calls (on an address), by name (a name index)
   local owners, labels = {}, nil   -- pattern -> the fn entries (indexes) it stands for; their text (a list given)
-  local targets
-  if args.fn ~= nil then
+  local targets, writes, prop_label
+  if args.prop ~= nil then
+    local address, label = prop_target(args.prop)
+    local p = spack('<I8', address)
+    prop_label, writes = label, {Let .. p, LetValueOnPersistentFrame .. p}
+    for _, op in ipairs(PropertyOps) do by_name[#by_name + 1] = op .. p end
+    for _, let in ipairs(LetOps) do
+      for _, op in ipairs(VariableOps) do writes[#writes + 1] = let .. op .. p end
+    end
+  elseif args.fn ~= nil then
     local given = (type(args.fn) == 'table' and getmetatable(args.fn) == nil) and args.fn or nil
     if given and #given == 0 then error('unreal.refs: fn is an empty list', 2) end
     targets, labels = {names = {}}, given and {} or nil
@@ -400,12 +462,19 @@ function U.refs(args)
       if at and (not first or at < first) then first = at end
       if n > 0 and matched then for _, group in ipairs(owners[pattern]) do matched[group] = true end end
     end
-    if hits_direct + hits_name == 0 then return false end
+    local assigned = 0
+    for _, pattern in ipairs(writes or {}) do
+      local n, at = count_of(code, pattern)
+      assigned = assigned + n
+      if at and (not first or at < first) then first = at end
+    end
+    if hits_direct + hits_name + assigned == 0 then return false end
     if #rows >= max then cut = true return true end
     local outer = mem.readable(address + outer_at, 8) and mem.ptr(address + outer_at)
-    local row = {fn = r, name = name_of(name), owner = outer_name(outer), offset = first - 1,
+    local row = {fn = r, name = name_of(name), owner = outer_name(outer), offset = sformat('+0x%x', first - 1),
                  count = hits_direct + hits_name}
     if targets then row.direct, row.by_name = hits_direct, hits_name end
+    if writes then row.writes = assigned end
     if matched then
       row.matched = {}
       for group, label in ipairs(labels) do
@@ -416,8 +485,13 @@ function U.refs(args)
     return false
   end, true, function() outer_name = header_namer(name_of) end)
   if targets then seen.calls = targets.names end
+  if prop_label then seen.prop = prop_label end
   if #rows == 0 then
-    if targets then
+    if prop_label then
+      seen.note = 'searched only script bytecode (variable operands in ' .. seen.with_bytecode .. ' Blueprint/script '
+                  .. 'functions); native C++ code and reads through reflection by name are not seen, so no rows means '
+                  .. 'no script function names the property'
+    elseif targets then
       seen.note = 'searched only script bytecode (calls in ' .. seen.with_bytecode .. ' Blueprint/script functions); '
                   .. 'native C++ callers (xrefs on its exec address: ue.params(fn).exec_addr), delegates bound to it and '
                   .. 'calls by a name built at run time are not seen, so no rows means no script function calls it'

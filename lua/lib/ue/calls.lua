@@ -40,9 +40,11 @@
 -- or a name for a lone-name struct such as a tag); texts, arrays, sets,
 -- maps, delegates and interfaces are refused.
 -- Returns the outputs {Name = value} (the return value and the non-const
--- reference parameters), decoded as unreal.get decodes them, and _left: the
--- by-value inputs a Blueprint function left holding memory the agent cannot
--- free (one leaked value each), when any.
+-- reference parameters), decoded as unreal.get decodes them (a string
+-- output: its text, its memory then freed by the engine; an output owning
+-- other memory, such as an array or a text, refuses the call), and _left:
+-- the by-value inputs a Blueprint function left holding memory the agent
+-- cannot free (one leaked value each), when any.
 -- needs: ue
 if not ue then return end
 local U = unreal or {}
@@ -453,11 +455,13 @@ function P.call_core(op, target, f, args, strict)
   local info = ue.info(target)
   local block, params, strings = block_of(f, args, strict)
   if (info.class_cast & CastClass) ~= 0 then target = default_object(info, f, params) end
-  local out, left = op(target, f, block, strings)
+  local out, left, texts = op(target, f, block, strings)
   local result, ctx = {_left = left}, P.context()
   for _, p in ipairs(params.params) do
     if carried(p.flags) then
-      result[p.name] = P.decode(p, ssub(out, p.offset + 1, p.offset + p.size), ctx, 0, 0)
+      local text = texts and texts[p.offset]
+      if text ~= nil and p.type == 'StrProperty' then result[p.name] = text
+      else result[p.name] = P.decode(p, ssub(out, p.offset + 1, p.offset + p.size), ctx, 0, 0) end
     end
   end
   if strict then return result, params end

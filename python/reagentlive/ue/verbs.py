@@ -84,7 +84,8 @@ NATIVE_MEMBER_CHUNK = 'local object, offset, text = ...\nreturn unreal._.native_
 # vector constants hold doubles or floats, and the class's other scripts for an uber graph, whose events
 # enter it), then the decoded operands' names in one call. Properties are named by pairing each struct's
 # property chain (ChildProperties, then each FField's Next) with ue.props, which lists the same chain in
-# order: the function, its class chain, the called functions and the types the named properties hold.
+# order: the function, its class chain, the called functions and the types (and meta classes) the named
+# properties hold.
 SCRIPT_CHUNK = """local target, name, decode, events = ...
 local fn
 if name then
@@ -167,6 +168,7 @@ local function holds(d)
   if not d then return end
   chain(d.struct)
   chain(d.class)
+  chain(d.meta_class)
   holds(d.inner)
   holds(d.value)
 end
@@ -287,13 +289,15 @@ async def native_member(tools: Tools, object, offset: int, type: str, name: str,
 async def script(tools: Tools, object, function: str | None = None, *, raw: bool = False, entry: int | None = None,
                  to: int | None = None, match: str | None = None, timeout: float | None = None,
                  max_chars: int | None = None) -> Answer:
-    """A Blueprint function's bytecode as statements: {function, ref, size, statements [{offset, op, text}],
-    stopped?, events?, functions?, matched?}. object is the function (a ref, its text, an address or a name),
-    or an object or class with `function` its name (Owner:Name picks one). raw: the bytes, undecoded. entry:
-    one event, the statements reachable from that offset (gotos, branches and pushes followed); to: statements
-    before it (with entry: from entry to there, in order). An uber graph read whole lists its events. match:
-    statements whose text or op contains it, any case; matched says how many of how many. Decoded here, so
-    no session keeps the value: a cut one's digest points at match, entry and to."""
+    """A Blueprint function's bytecode as statements: {function, ref, size, statements [{offset, op, text,
+    from?}], stopped?, events?, functions?, matched?}. object is the function (a ref, its text, an address or a
+    name), or an object or class with `function` its name (Owner:Name picks one). raw: the bytes, undecoded.
+    entry: one event, the statements reachable from that offset (gotos, branches and pushes followed); to:
+    statements before it (with entry: from entry to there, in order). A statement a goto, branch or push of the
+    script enters lists their offsets in from. An uber graph read whole lists its events. match: statements
+    whose text or op contains it, any case, alternatives split by | (events: only those whose name matches);
+    matched says how many of how many. Decoded here, so no session keeps the value: a cut one's digest points
+    at match, entry and to."""
     def answer(outcome):
         return tools.answer('script', outcome, session=None, kept=False, max_chars=max_chars, more=SCRIPT_MORE)
 
@@ -317,9 +321,13 @@ async def script(tools: Tools, object, function: str | None = None, *, raw: bool
                                              'stopped': 'no bytecode (a native function)'}))
     wide = {24: True, 12: False}.get(found.get('vector_size'))
     unchecked = None
+    whole = kismet.decode(code, 0, False, wide)
+    sources: dict[int, list[int]] = {}   # a statement's offset -> the gotos, branches and pushes entering it
+    for statement in whole.statements:
+        if statement.op in (kismet.ex.Jump, kismet.ex.JumpIfNot, kismet.ex.PushExecutionFlow):
+            sources.setdefault(statement.target, []).append(statement.offset)
     if entry is not None and entry < len(code):
         # A mid-statement offset would read operand bytes as opcodes: entry must start a statement of the whole script.
-        whole = kismet.decode(code, 0, False, wide)
         starts = sorted(s.offset for s in whole.statements)
         if entry in starts:
             pass
@@ -345,16 +353,22 @@ async def script(tools: Tools, object, function: str | None = None, *, raw: bool
         return answer(second)
     symbols, refs = _symbols(resolved, objects, properties, names)
     value = dict(head)
-    want = match.lower() if match else None
+    wants = [part for part in match.lower().split('|') if part] if match else []
+
+    def matches(*texts: str) -> bool:
+        return not wants or any(want in text.lower() for want in wants for text in texts)
     rows, calls = [], {}
     for statement in statements:
         op, text = kismet.op_name(statement.op), kismet.render(statement, symbols)
-        if want and want not in text.lower() and want not in op.lower():
+        if not matches(text, op):
             continue
-        rows.append({'offset': kismet.target(statement.offset), 'op': op, 'text': text})
+        row = {'offset': kismet.target(statement.offset), 'op': op, 'text': text}
+        if statement.offset in sources:
+            row['from'] = [kismet.target(at) for at in sources[statement.offset]]
+        rows.append(row)
         _calls(statement, symbols, refs, calls)
     value['statements'] = rows
-    if want:
+    if wants:
         value['matched'] = f'{len(rows)} of {len(statements)} statements'
     if decoded.stopped:
         value['stopped'] = decoded.stopped
@@ -367,8 +381,10 @@ async def script(tools: Tools, object, function: str | None = None, *, raw: bool
             for statement in kismet.decode(bytes(other.get('code') or b''), wide=wide).statements:
                 kismet.entries(statement, found.get('address'), offsets)
             events += [(offset, other.get('name')) for offset in offsets]
-        value['events'] = [{'offset': kismet.target(offset), 'function': name}
-                           for offset, name in sorted(events, key=lambda event: event[0])]
+        shown = [{'offset': kismet.target(offset), 'function': name}
+                 for offset, name in sorted(events, key=lambda event: event[0]) if matches(str(name))]
+        if shown or not wants:
+            value['events'] = shown
     elif found.get('events_note'):
         value['note'] = found['events_note']
     if unchecked:

@@ -16,8 +16,12 @@ the detail.
 - Inputs pack from scalars, enums, names, strings (`StrProperty`, UTF-8
   marshalled to UTF-16LE for the duration of the call), objects of the
   parameter's class, classes deriving from its MetaClass and plain structs;
-  texts, arrays and maps are refused, and so is any output that owns
-  memory.
+  texts, arrays and maps are refused. A string output comes back as text
+  (64K characters at most); the engine's own string assignment then frees
+  its memory (`KismetStringLibrary.Left` called on it), so a target without
+  that function refuses the call. Any other output that owns memory
+  (array, text, map, set, weak handle, a struct holding one) is refused
+  before the call: no engine call frees it.
 - A result's `_left` names by-value inputs a Blueprint function left
   holding memory: each is one leaked value.
 - A refusal names the check: off the class chain, a native interface

@@ -94,7 +94,9 @@ end
 return out"""
 
 ROWS_CHUNK = """local r, first, n, elements = ...
-return unreal.rows(r, {first = first, n = n, nonzero = true, elements = elements})"""
+local rows, next_first, info = unreal.rows(r, {first = first, n = n, nonzero = true, elements = elements})
+info.rows, info.next = rows, next_first
+return info"""
 
 
 def assets_dir(module: str, timestamp: int, size: int) -> str:

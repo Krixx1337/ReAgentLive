@@ -153,6 +153,13 @@ def test_an_uber_graph_lists_the_events_entering_it(fake):
     out = value(run(fake, lambda tools: script(tools, GRAPH)))
     assert out['events'] == [{'offset': '+0x9', 'function': 'BeginPlay'}, {'offset': '+0x20', 'function': 'Tick'}]
     assert [row['text'] for row in out['statements']] == ['goto Speed', 'Faster = true', 'return', 'end']
+    # With a match: only the matching statements, and only the events whose name matches.
+    matched = value(run(fake, lambda tools: script(tools, GRAPH, match='faster|TICK')))
+    assert [row['text'] for row in matched['statements']] == ['Faster = true']
+    assert matched['events'] == [{'offset': '+0x20', 'function': 'Tick'}]
+    assert matched['matched'] == '1 of 4 statements'
+    none = value(run(fake, lambda tools: script(tools, GRAPH, match='return')))
+    assert 'events' not in none and [row['text'] for row in none['statements']] == ['return']
 
 
 def test_raw_native_unknown_opcodes_and_errors(fake):
@@ -269,3 +276,42 @@ def test_a_cut_script_points_at_its_own_arguments_never_at_last(fake):
     assert more.startswith('This tool keeps no session') and 'last' not in more and 'return' not in more
     assert [request.session for request in fake.requests] == [None, None]               # the decode is built here
     assert 'session' not in typed_schemas()['script'][1]['properties']
+
+
+def test_alternatives_and_the_jumps_entering_a_statement(fake):
+    loop = Bytes()
+    loop.op(ex.PushExecutionFlow).u32(0x1f)                         # +0x0: push the return
+    loop.op(ex.LetBool).local(Result).op(ex.True_)                  # +0x5
+    loop.op(ex.JumpIfNot).u32(0x5).local(Result)                    # +0x10: back to +0x5
+    loop.op(ex.PopExecutionFlow)                                    # +0x1e
+    loop.op(ex.Return).op(ex.Nothing).op(ex.EndOfScript)            # +0x1f
+    code = bytes(loop.b)
+
+    async def bytecode(request, conn):
+        return {'fn': FN, 'address': 1, 'name': 'Loop', 'owner': 'Mine_C', 'code': code}
+    fake.on(SCRIPT_CHUNK, bytecode)
+    fake.on(SYMBOLS_CHUNK, symbols)
+    out = value(run(fake, lambda tools: script(tools, FN)))
+    rows = {row['offset']: row for row in out['statements']}
+    assert rows['+0x5']['from'] == ['+0x10']
+    assert rows['+0x1f']['from'] == ['+0x0']
+    assert 'from' not in rows['+0x0']
+    both = value(run(fake, lambda tools: script(tools, FN, match='pop|RETURN')))
+    assert [row['op'] for row in both['statements']] == ['PopExecutionFlow', 'Return']
+    assert both['statements'][1]['from'] == ['+0x0']
+
+
+def test_the_script_tool_takes_offsets_as_script_prints_them(fake):
+    from reagentlive.ue.tools import _typed
+    seen = {}
+
+    async def bytecode(request, conn):
+        return {'fn': FN, 'address': 1, 'name': 'IsFaster', 'owner': 'Mine_C', 'code': compare_code()}
+    fake.on(SCRIPT_CHUNK, bytecode)
+    fake.on(SYMBOLS_CHUNK, symbols)
+    code = compare_code()
+    third = code.index(bytes([ex.LetBool]))
+    answer = run(fake, lambda tools: _typed('script')(tools, {'object': FN, 'entry': f'+0x{third:x}', 'to': f'0x{len(code):x}'}))
+    assert [row['offset'] for row in value(answer)['statements']][0] == f'+0x{third:x}'
+    schema = typed_schemas()['script'][1]['properties']
+    assert {'type': 'string'} in schema['entry']['anyOf'] and {'type': 'string'} in schema['to']['anyOf']

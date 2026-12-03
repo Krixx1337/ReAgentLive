@@ -1,7 +1,10 @@
 -- values_path.lua: path resolution for the ue library (unreal.*): the steps of
 -- a path ('A.B[2].C'), where it leads (P.resolve, P.resolve_at: the property,
 -- the address of its value, the object holding it) and the refusal of a class
--- or struct object (P.instance). unreal.get and unreal.entries (values.lua) read
+-- or struct object (P.instance). A Blueprint object's UberGraphFrame steps
+-- into its uber graph's frame: 'UberGraphFrame.Temp_bool_IsClosed_Variable'
+-- reads that local (a DoOnce's flag) by the ExecuteUbergraph function's
+-- own properties. unreal.get and unreal.entries (values.lua) read
 -- the value there.
 -- needs: ue
 if not ue then return end
@@ -14,7 +17,7 @@ local check = check
 local ue, mem = ue, mem
 local type, ipairs, pairs, error, pcall, tonumber = type, ipairs, pairs, error, pcall, tonumber
 local mmax = math.max
-local sformat, sunpack, smatch, sgmatch = string.format, string.unpack, string.match, string.gmatch
+local sformat, sunpack, smatch, sgmatch, ssub = string.format, string.unpack, string.match, string.gmatch, string.sub
 
 -- From values.lua, which loads first.
 local keep_ref, keep_source, weak, Pointers, live_object =
@@ -141,7 +144,15 @@ function P.resolve_at(t, base, path, memo, holder, holder_base, ctx)
       holder = nil
     end
     if i < #steps then
-      if prop.type == 'StructProperty' and prop.struct then
+      local graph = P.ubergraph_step(t, prop)
+      if graph then
+        -- A Blueprint's UberGraphFrame: on into the frame its uber graph function's locals live in.
+        local bytes = mem.read(at, 8)
+        if ctx then keep_source(ctx, at, bytes) end
+        local frame = sunpack('<i8', bytes)
+        if frame == 0 then error(sformat('unreal.get: %s holds no frame (null)', step.name), 3) end
+        base, t, holder = frame, graph, nil
+      elseif prop.type == 'StructProperty' and prop.struct then
         base, t = at, prop.struct
       elseif Pointers[prop.type] or prop.type == 'WeakObjectProperty' then
         local target
@@ -166,6 +177,25 @@ function P.resolve_at(t, base, path, memo, holder, holder_base, ctx)
     end
     if i == #steps then return prop, at, holder, holder_base end
   end
+end
+
+-- The uber graph function whose locals a PointerToUberGraphFrame member of t (prop) points at: the
+-- ExecuteUbergraph function of the class declaring it; nil for any other member.
+function P.ubergraph_step(t, prop)
+  if prop.type ~= 'StructProperty' or not prop.struct or ue.info(prop.struct).name ~= 'PointerToUberGraphFrame' then
+    return nil
+  end
+  for _ = 1, 64 do
+    if not t then break end
+    if ue.info(t).name == prop.owner then
+      for _, f in ipairs(ue.funcs(t)) do
+        if ssub(f.name, 1, 16) == 'ExecuteUbergraph' then return f.fn end
+      end
+      break
+    end
+    t = ue.super(t)
+  end
+  error(sformat('unreal.get: %s.%s has no ExecuteUbergraph function for its frame', tostring(prop.owner), prop.name), 4)
 end
 
 -- A path ending at a host-named native member: a prop standing for it (one element with an index).

@@ -14,7 +14,8 @@
   (`/Game/...`) for the package. A path name names one object: the
   outers' exact names joined by `.` or `:`
   (`/Script/Pkg.Default__Class`, `/Game/Dir/BP.BP_C`), as the SDK dump's
-  `path` and `unreal.describe(x).path` write it; `find`'s and `each`'s
+  `path` and `unreal.describe(x).path` write it (`Class:Fn` also names a
+  function `Class` inherits); `find`'s and `each`'s
   `name`, `class` and `outer` take one too. A name found once is cached
   for the session and checked on each use. The first exact-name lookup
   builds the session's name index (one walk of the table, which yields);
@@ -83,8 +84,9 @@
   data.
 - **Read rows of a DataTable:** its rows are no reflected field (`get`
   shows only `RowMap`'s count): `unreal.rows(table, {n, first, fields,
-  match, nonzero})` in `lua_read` gives `{name, row}` pages (32 by
-  default) with `next`; pass `next` back as `first`. A page may span ticks (rows with FText
+  match, nonzero})` in `lua_read` returns a page of `{name, row}` rows (32
+  by default), then `next` and `info` (`local rows, next, info =
+  unreal.rows(t)`); pass `next` back as `first`. A page may span ticks (rows with FText
   cost milliseconds each). A refusal naming `RowMap` means the table's
   native map is not where the stock layout has it: don't read it by hand
   at a guessed offset.
@@ -142,7 +144,8 @@ return {hp = pawn.Health, x = loc.X, team = pawn.PlayerState.TeamId}
   'Field')`, raw bytes in one read, 8 MiB at most; decoded: `unreal.entries(pawn, 'Field', first, n)`;
   `n` pages that container only: containers nested in its rows keep 16
   unless its fifth argument gives `{elements}`; or read a nested one by
-  its path, `'Field[3].Inner'`).
+  its path, `'Field[3].Inner'`). A Blueprint's uber graph locals (DoOnce
+  and gate flags) read through its frame: `'UberGraphFrame.<local>'`.
   A copy's missing member raises too; `next`, `truncated`, `from`, `address`,
   `error` and a soft reference's `object` (none loaded) and `mismatch` read
   nil when absent.
@@ -238,7 +241,9 @@ Scans span ticks and finish across a loading screen: `unreal.census`
 (instances per class), `unreal.field_find` (fields by name, type or held
 class), `unreal.name_find` (pooled names, with a cursor),
 `unreal.refs` (functions whose bytecode uses a name, `refs{name}`, or
-calls a function, `refs{fn}`; no rows only means no script bytecode does,
+calls a function, `refs{fn}`, or reads and writes a property,
+`refs{prop = 'Owner.Prop'}`; offsets are `+0x..` as `script` prints them;
+no rows only means no script bytecode does,
 as its summary's `note` says), `unreal.owner` (the
 object holding an address), `unreal.route` (reference chains to an
 object), `unreal.exec_entries` (native functions' entries).

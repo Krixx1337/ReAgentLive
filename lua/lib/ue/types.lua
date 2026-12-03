@@ -2,7 +2,7 @@
 -- unreal.ref(x): a ref from a ref, a ref value, its text (ue:Class@0x...#i),
 --   a proxy (unreal.obj), an address (an integer or "0x..." text), an exact name (a miss names those differing only in case;
 --   an asset before the Package of its name), a path name (/Script/Pkg.Object; outers joined by . or :) or
---   a row holding one as ref; every unreal.* function takes these. A row
+--   a row holding one as ref; Class:Fn also names a function Class inherits; every unreal.* function takes these. A row
 --   is what find, each and an object field's get give; a name found once is
 --   cached for the session;
 --   unreal.describe(x): an object's name, class, outer,
@@ -47,7 +47,7 @@ check.namespace(U, 'unreal')
 local ue, rl = ue, rl
 local type, ipairs, pairs, error, pcall, tostring, getmetatable = type, ipairs, pairs, error, pcall, tostring, getmetatable
 local mtype, mmin = math.type, math.min
-local sformat, slower, sfind = string.format, string.lower, string.find
+local sformat, slower, sfind, smatch = string.format, string.lower, string.find, string.match
 local tconcat, tinsert = table.concat, table.insert
 
 P.MaxOuterSteps = 16
@@ -80,12 +80,31 @@ function U.ref(x, depth)
     if sfind(x, '^ue:[^@%s]*@0[xX]%x+#%d') then return ue.ref(x) end  -- a ref's printed text
     if sfind(x, '^0[xX]%x+$') then return U.ref(tonumber(x), (depth or 0) + 1) end  -- an address as text
     local near = {}
-    local hit = P.named(x, near)
+    local hit = P.named(x, near) or P.inherited_function(x)
     if not hit then error('unreal.ref: no object named ' .. x .. P.name_hint(x, near), 2) end
     return hit
   end
   error('unreal.ref: give a ref, a ref value a result gave ({ref = {...}}), its text (ue:Class@0x...#index), an address, '
         .. 'an exact name, or a row with one as its ref (find, get)', 2)
+end
+
+-- Class:Fn (or Class.Fn, Class by name or path) where Fn is declared on a parent class: the function the
+-- class inherits, or nil. A path names an object by its outers, so it misses an inherited function.
+function P.inherited_function(text)
+  local ok, last, chain = pcall(P.split_path, text)
+  if not ok or not chain then return nil end
+  local owner_text = smatch(text, '^(.*)[.:][^.:]+$')
+  local cls = P.named(owner_text, {})
+  if not cls or not P.is_struct(cls) then return nil end
+  local t = ue.super(cls)
+  for _ = 1, 64 do
+    if not t then return nil end
+    for _, f in ipairs(ue.funcs(t)) do
+      if f.name == last or U.display(f.name) == last then return f.fn end
+    end
+    t = ue.super(t)
+  end
+  return nil
 end
 
 -- Whether r is a class or struct (it has a super struct slot).

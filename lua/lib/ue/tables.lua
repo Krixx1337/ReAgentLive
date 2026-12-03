@@ -1,9 +1,10 @@
 -- tables.lua: data and curve tables for the ue library (unreal.*).
--- unreal.rows(x [, {first, n, fields, nonzero, match, elements}]):
---   {table, row_struct, count, matched?, rows, next?} of a DataTable, rows
---   {name, row} decoded by its RowStruct, n (32, at most 256) from first;
---   refuses a RowMap not at the stock layout.
---   Of a CurveTable: {table, curve, count, matched?, rows, next?}, each row
+-- unreal.rows(x [, {first, n, fields, nonzero, match, elements}]): as the
+--   scans, the rows list first, then next (nil at the end), then {table,
+--   row_struct, count, matched?} of a DataTable: rows {name, row} decoded by
+--   its RowStruct, n (32, at most 256) from first; refuses a RowMap not at
+--   the stock layout (local rows, next, info = unreal.rows(t, {...})).
+--   Of a CurveTable: info {table, curve, count, matched?}, each row
 --   {name, row = {curve, keys = {{time, value, interp?, arrive?, leave?}},
 --   interp?, default?, pre_extrap, post_extrap}}: a SimpleCurve's interp is
 --   the curve's, a RichCurve's each key's (tangents on cubic keys); curve
@@ -205,9 +206,9 @@ local NoteRows = 16
 function P.table_rows_note(r)
   if curve_class(r) then
     local out = {native = true, read = 'rows: unreal.rows(table, {first, n, match}) in lua_read'}
-    local ok, got = pcall(U.rows, r, {n = NoteRows})
+    local ok, got, next_first, info = pcall(U.rows, r, {n = NoteRows})
     if ok then
-      out.count, out.curve, out.rows, out.next = got.count, got.curve, got.rows, got.next
+      out.count, out.curve, out.rows, out.next = info.count, info.curve, got, next_first
     else
       out.error = tostring(got)
     end
@@ -383,10 +384,15 @@ local function curve_rows(r, ct, opts, first, n)
     if row.curve then curve = (curve == nil or curve == row.curve) and row.curve or 'mixed' end
     rows[#rows + 1] = {name = name, row = row}
   end
-  local out = {table = r, curve = curve, count = count, rows = rows}
-  if match ~= nil then out.matched = listed end
-  if first + shown < listed then out.next = first + shown end
-  return out
+  local info = {table = r, curve = curve, count = count}
+  if match ~= nil then info.matched = listed end
+  return P.rows_page(rows, first + shown < listed and first + shown or nil, info)
+end
+
+-- What unreal.rows returns: the rows list (marked), next, info.
+local RowsUsage = 'take next and info as its next values (local rows, next, info = unreal.rows(t, {...}))'
+function P.rows_page(rows, next_first, info)
+  return check.rows(rows, 'unreal.rows', RowsUsage), next_first, info
 end
 
 local RowsOptions = {'first', 'n', 'fields', 'nonzero', 'match', 'elements'}
@@ -476,8 +482,7 @@ function U.rows(x, opts)
     end)
     rows[#rows + 1] = {name = name, row = row_value(rs, size, row, ctx, paths)}
   end
-  local out = {table = r, row_struct = ue.info(rs).name, count = count, rows = rows}
-  if match ~= nil then out.matched = listed end
-  if first + shown < listed then out.next = first + shown end
-  return out
+  local info = {table = r, row_struct = ue.info(rs).name, count = count}
+  if match ~= nil then info.matched = listed end
+  return P.rows_page(rows, first + shown < listed and first + shown or nil, info)
 end

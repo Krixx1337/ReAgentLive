@@ -92,6 +92,11 @@
   is sound up to the stop; read past it only around the offset it names.
 - **Which Blueprints read a name or tag:** `unreal.refs{name = ...}`, then
   `script` on each hit.
+- **Which Blueprints read or write a property:** `unreal.refs{prop =
+  'Owner.Prop'}`: `count` counts its other uses, `writes` the assignments
+  to it (a lower bound: one passed by reference counts as a use). Then
+  `script` each hit with `match = 'Prop|Other'` (only matching statements
+  and events); a statement's `from` lists the jumps entering it.
 - **Which Blueprints call a function:** `unreal.refs{fn = ...}` (a ref,
   `Class:Fn`, or a bare name for every function of that name): `direct`
   counts calls on its address, `by_name` virtual calls by its name (any
