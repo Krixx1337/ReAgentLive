@@ -5,7 +5,7 @@
     python -m reagentlive tool <name> [key=value...] [--json OBJ]   any MCP tool by name (tool --list: all)
     python -m reagentlive describe [filter] [--examples]
     python -m reagentlive status
-    python -m reagentlive console [--prefix P] [--pid N] [--json] [--verbose] [--close-with-game]
+    python -m reagentlive console [--prefix P] [--pid N] [--details] [--json] [--verbose] [--close-with-game]
                                                      watch every agent read-only (console.py)
     python -m reagentlive <code verb> [key=value...] [--live A:N]   disasm, xrefs, touches, disp-scan, vcalls,
                                                      sig-check, sig-bytes, labels-sign, labels-port, labels-check
@@ -129,8 +129,11 @@ def parser() -> argparse.ArgumentParser:
     watch = commands.add_parser('console', help='watch every running agent, read-only, until Ctrl+C')
     watch.add_argument('--prefix', default=None, help='only agents under this prefix (default: every prefix)')
     watch.add_argument('--pid', type=int, default=None, help='only the agent in this process')
+    watch.add_argument('--details', action='store_true',
+                       help='the developer view: raw states, costs, strikes and events (default: the player view)')
     watch.add_argument('--json', action='store_true', help='one JSON object per line instead of the screen')
-    watch.add_argument('--verbose', action='store_true', help='also owner, calls, ticks, endpoint and generation')
+    watch.add_argument('--verbose', action='store_true',
+                       help='--details plus owner, calls, ticks, endpoint and generation')
     watch.add_argument('--close-with-game', action='store_true',
                        help='with --prefix and --pid: close when that process exits cleanly (a host opens it so)')
     engine_commands(50)
@@ -394,7 +397,7 @@ def main(argv=None) -> int:
         if args.close_with_game and (args.prefix is None or args.pid is None):
             usage('console: --close-with-game needs --prefix and --pid')
             return 2
-        return console.run(args.prefix, args.pid, as_json=args.json, verbose=args.verbose,
+        return console.run(args.prefix, args.pid, as_json=args.json, details=args.details, verbose=args.verbose,
                            close_with_game=args.close_with_game)
     if args.command == 'mod' and args.mod_command == 'start':
         args.mod_name = args.name or Path(args.files[-1]).stem

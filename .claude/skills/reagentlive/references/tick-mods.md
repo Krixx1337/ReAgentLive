@@ -85,7 +85,9 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   its mods (state, why one waits, strikes, restarts, cost, uptime) and a
   live tail of starts, waits, restarts, errors and notes, from any
   terminal, read-only (`--verbose`: owners and calls; `--json`: one object
-  per line); `status` lists every client's named sessions.
+  per line); `status` lists every client's named sessions. The console's
+  default player view rewrites states and events in plain words for
+  players; read raw texts with `--details` or `--json`.
 - **Without an AI:** `python -m reagentlive mod start <file.lua>...
   [--name N] [--replace]` starts one mod from the files (named by the last
   file's stem) and exits once it runs; `mod list [name]` and `mod stop

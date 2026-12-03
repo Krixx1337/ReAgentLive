@@ -235,7 +235,7 @@ def _screen(fake, verbose=False):
     for text in ('hello\x1b[31m', 'tick 1', 'tick 2', 'tick 3'):
         fake.board.push('note', text, session='mod:fly')
     fake.board.push('mod', 'running', session='mod:fly')
-    console.run(fake.prefix, None, as_json=False, verbose=verbose, watch=watch, emit=screens.append,
+    console.run(fake.prefix, None, as_json=False, details=True, verbose=verbose, watch=watch, emit=screens.append,
                 sleep=lambda seconds: None, polls=1)
     return screens[-1]
 

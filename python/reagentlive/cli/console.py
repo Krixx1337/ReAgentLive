@@ -1,11 +1,16 @@
-"""`python -m reagentlive console [--prefix P] [--pid N] [--json] [--verbose] [--close-with-game]`: watch every
-running agent, read-only.
+"""`python -m reagentlive console [--prefix P] [--pid N] [--details] [--json] [--verbose] [--close-with-game]`:
+watch every running agent, read-only.
 
-It renders what `reagentlive.board.Watch` reads (each agent's status section and board): per agent its exe
+By default it shows the player view: per game its state in a word, its mods in plain words (broken first, then
+waiting, then running), the mods' share of a frame, and the latest activity rewritten for someone who only
+injects (console_words.py holds every rewrite; a text no rule knows shows as is). --details shows the developer
+view below instead. Both set the window's title to the game's name.
+
+--details renders what `reagentlive.board.Watch` reads (each agent's status section and board): per agent its exe
 and pid, state, uptime, whether its tick is armed and its rate, the tick mods' share of the tick budget and
 its Lua memory; its named sessions, tick mods first (state, strikes and restarts, per-tick cost, uptime, the
 reason a mod waits, pauses, is held or went off, the note); and the latest events, a session's repeated notes on one
-line. --verbose adds the agent's generation, build, endpoint, engine tick age, connections and sessions, and
+line. --verbose (implies --details) adds the agent's generation, build, endpoint, engine tick age, connections and sessions, and
 each row's owner, calls, ticks and skipped ticks. It polls 4 times a second, waits for an agent when there is none, follows an agent across a
 takeover and drops it when its process exits. It never connects, calls or writes: it takes no connection
 slot and no tick share, and closing it changes nothing.
@@ -36,10 +41,11 @@ from ctypes import wintypes
 
 from ..board import Watch
 from ..client.status import tick_count_ms
+from . import console_words as words
 
 POLL = 0.25          # seconds between reads
 SNAPSHOT_GAP = 1.0   # the least seconds between two JSON snapshots
-EVENTS_SHOWN = 20
+EVENTS_SHOWN = words.EVENTS_SHOWN
 CLEAR = '\x1b[H\x1b[2J'
 GRACE = 5.0          # seconds a console closing with its game stays after a clean exit
 RECENT_MS = 30_000   # an error this recent when the game exits keeps the console open
@@ -50,17 +56,12 @@ def _line(value: dict) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
 
 
-def _clock(ms: int, now_ms: int) -> str:
-    """An event's GetTickCount64 as local wall time."""
-    return time.strftime('%H:%M:%S', time.localtime(time.time() - (now_ms - ms) / 1000))
-
-
 def event_text(message: dict, now_ms: int) -> str:
     where = f"{message['prefix']}:{message['pid']}"
     kind = message['type']
     if kind == 'event':
         session = f" {message['session']}" if message['session'] else ''
-        return f"{_clock(message['ms'], now_ms)} {where}{session} {message['kind']}: {message['text']}"
+        return f"{words.clock(message['ms'], now_ms)} {where}{session} {message['kind']}: {message['text']}"
     stamp = time.strftime('%H:%M:%S')
     if kind == 'lost':
         return f"{stamp} {where} {message['count']} events lost (the ring lapped this reader)"
@@ -140,18 +141,6 @@ def _cell(value, width: int) -> str:
     return text[:width - 1].ljust(width)
 
 
-def _span(ms) -> str | None:
-    """A duration: 45s, 12m, 3h05m."""
-    if ms is None:
-        return None
-    seconds = max(0, int(ms // 1000))
-    if seconds < 60:
-        return f'{seconds}s'
-    if seconds < 3600:
-        return f'{seconds // 60}m'
-    return f'{seconds // 3600}h{seconds % 3600 // 60:02d}m'
-
-
 def _mib(count: int) -> str:
     return f'{count / (1 << 20):.1f}'
 
@@ -165,7 +154,7 @@ def _head(agent: dict, verbose: bool) -> str:
     parts = [f"{agent.get('exe') or agent['prefix']} pid {agent['pid']}",
              AGENT_STATES.get(agent['state'], agent['state']) + (f": {agent['why']}" if agent.get('why') else '')]
     if agent.get('uptime_ms') is not None:
-        parts.append(f"up {_span(agent['uptime_ms'])}")
+        parts.append(f"up {words.span(agent['uptime_ms'])}")
     if 'tick' in agent:
         age, rate = agent.get('last_engine_tick_age_ms'), agent.get('ticks_per_second')
         armed = 'armed' if age is not None and age < ARMED_MS else 'not armed'
@@ -196,7 +185,7 @@ def row_cells(row: dict, verbose: bool) -> list:
     """A row's cells in COLUMNS order (VERBOSE_COLUMNS added with verbose); None is an empty cell."""
     mod = row['name'].startswith('mod:')
     cells = [row['name'], row['state'], f"{row['strikes']}/3" if mod else None, row['restarts'] if mod else None,
-             row['cost_avg_us'], row['cost_max_us'], _span(row.get('uptime_ms'))]
+             row['cost_avg_us'], row['cost_max_us'], words.span(row.get('uptime_ms'))]
     if verbose:
         cells += [row['owner'] or 'agent', row['calls'], row['ticks'], row['skipped'] if mod else None]
     return cells
@@ -241,6 +230,101 @@ def render(snapshot: dict, events, *, prefix: str | None, pid: int | None, verbo
         out.append('')
         out.extend(footer)
     return '\n'.join(out)
+
+
+# The player view (the default): per game a header (its name, its state in a word), its mods in plain words, the
+# game impact, the latest activity and where the mods folder is. Lines of (text, style) pieces: the plain screen
+# joins the text, the Rich one styles it (console_rich.player_screen); game text is never markup either way.
+PLAYER_STYLES = {'ok': 'green', 'warn': 'yellow', 'error': 'red', '': ''}
+FOLDER_HINT = 'Drop .lua files there and re-inject. You can close this window any time.'
+
+
+def window_title(snapshot: dict) -> str:
+    agents = snapshot['agents']
+    return f'ReAgentLive - {words.game_name(agents[0])}' if len(agents) == 1 else 'ReAgentLive'
+
+
+def set_window_title(text: str):
+    if sys.platform == 'win32':
+        ctypes.WinDLL('kernel32').SetConsoleTitleW(ctypes.c_wchar_p(text))
+
+
+def _header(title: str, symbol: str, status: str, level: str, width: int) -> list:
+    right = f'{symbol} {status}'
+    return [(title, 'bold'), (' ' * max(2, width - 1 - len(title) - len(right)), ''), (right, PLAYER_STYLES[level])]
+
+
+def _activity(entries: list, symbols: dict, limit: int | None) -> list:
+    if limit is not None:
+        entries = entries[len(entries) - limit:] if limit else []
+    if not entries:
+        return [[('  nothing yet', 'dim')]]
+    lines = []
+    for stamp, symbol, text, count, level in entries:
+        style = PLAYER_STYLES[level]
+        line = [(f'  {stamp}  ', 'dim')]
+        if symbol:
+            line.append((symbols[symbol] + ' ', style))
+        line.append((text, style))
+        if count > 1:
+            line.append((f' (x{count})', 'dim'))
+        lines.append(line)
+    return lines
+
+
+def _game(agent: dict, events, symbols: dict, width: int, closed: bool, limit: int | None) -> list:
+    game = (agent['prefix'], agent['pid'])
+    symbol, status, level = words.header_status(agent, events.arm.get(game), closed=closed)
+    out = [_header(f'ReAgentLive - {words.game_name(agent)}', symbols[symbol], status, level, width), [],
+           [('MODS', 'bold')]]
+    rows = words.mod_rows(agent)
+    names = [words.mod_name(row['name']) for row in rows]
+    wide = max([12] + [len(name) for name in names]) + 2
+    mark = max(len(symbols[key]) for key in ('ok', 'error', 'wait', 'idle'))
+    for row, name in zip(rows, names):
+        symbol, text, level = words.mod_status(row, symbols)
+        style = PLAYER_STYLES[level]
+        out.append([('  ', ''), (symbols[symbol].ljust(mark), style), (' ', ''), (name.ljust(wide), ''),
+                    (text, style)])
+    if not rows:
+        out.append([('  none', 'dim')])
+    impact = words.impact(agent)
+    if impact:
+        out += [[], [(impact[0], PLAYER_STYLES[impact[1]])]]
+    out += [[], [('ACTIVITY', 'bold')]] + _activity(events.entries(game), symbols, limit)
+    folder = events.folder.get(game) or words.mods_folder(agent)
+    return out + [[], [(f'Mods folder: {folder}', 'dim')], [(FOLDER_HINT, 'dim')]]
+
+
+def player_lines(snapshot: dict, events, *, symbols: dict, width: int = 80, footer: list[str] | None = None,
+                 footer_level: str = '', closed: bool = False, height: int | None = None) -> list[list]:
+    """The player view as lines of (text, style) pieces. events: a console_words.PlayerEvents. closed: the game
+    exited. height (the terminal's lines): the activity is cut to what fits, at least 3 lines, newest kept."""
+    agents = snapshot['agents']
+
+    def build(limit):
+        out = []
+        if not agents:
+            symbol, status, level = words.header_status(None, None, closed=closed)
+            out += [_header('ReAgentLive', symbols[symbol], status, level, width), [], [('ACTIVITY', 'bold')]]
+            out += _activity(events.entries(), symbols, limit)
+        for index, agent in enumerate(agents):
+            out += ([[]] if index else []) + _game(agent, events, symbols, width, closed, limit)
+        if footer:
+            out += [[]] + [[(line, PLAYER_STYLES[footer_level])] for line in footer]
+        return out
+    if not height:
+        return build(None)
+    blocks = max(1, len(agents))
+    used = len(build(0)) - blocks   # every line but the activity's ("nothing yet" stands in for it)
+    return build(max(3, (height - 1 - used) // blocks))
+
+
+def render_player(snapshot: dict, events, *, symbols: dict, footer: list[str] | None = None, closed: bool = False,
+                  width: int = 80) -> str:
+    """The plain player screen."""
+    lines = player_lines(snapshot, events, symbols=symbols, width=width, footer=footer, closed=closed)
+    return '\n'.join(''.join(text for text, _ in line) for line in lines)
 
 
 def _enable_ansi():
@@ -314,13 +398,22 @@ class Game:
             self.handle = None
 
 
+def crash_text(exit_code: int | None) -> str | None:
+    """'exit code 0x...' when the exit code is an NTSTATUS error (Ctrl+C's aside), else None."""
+    if exit_code is not None and exit_code & 0xC0000000 == 0xC0000000 and exit_code != STATUS_CONTROL_C_EXIT:
+        return f'exit code 0x{exit_code:08X}'
+    return None
+
+
 def keep_open_reasons(exit_code: int | None, agent: dict | None, errors: list[tuple[int, str]],
                       now_ms: int) -> list[str]:
     """Why a console closing with its game stays open: the game crashed (an NTSTATUS error exit code), the agent
-    was never seen or had stopped, a mod is off, or an error event came in the last RECENT_MS. [] closes it."""
+    was never seen or had stopped, a mod is off, or an error event came in the last RECENT_MS. [] closes it.
+    The player view says the same in words (console_words.closing_reasons)."""
     reasons = []
-    if exit_code is not None and exit_code & 0xC0000000 == 0xC0000000 and exit_code != STATUS_CONTROL_C_EXIT:
-        reasons.append(f'the game crashed (exit code 0x{exit_code:08X})')
+    crashed = crash_text(exit_code)
+    if crashed:
+        reasons.append(f'the game crashed ({crashed})')
     if agent is None:
         reasons.append('no agent was seen in the game')
     elif agent.get('state') != 'live':
@@ -351,22 +444,26 @@ def _wait_enter():
         pass
 
 
-def run(prefix: str | None, pid: int | None, *, as_json: bool, verbose: bool = False, watch: Watch | None = None,
-        emit: Callable[[str], None] | None = None, sleep: Callable[[float], None] = time.sleep,
-        clock: Callable[[], float] = time.monotonic, polls: int | None = None, close_with_game: bool = False,
-        game=None, wait_close: Callable[[], None] | None = None, rich_console=None) -> int:
-    """The loop: `polls` reads (None: until Ctrl+C, or the game's exit with close_with_game). Tests pass a Watch
-    over fake targets, a fake game, and a recording Rich console (rich_console) or emit (the plain screen).
+def run(prefix: str | None, pid: int | None, *, as_json: bool, details: bool = False, verbose: bool = False,
+        watch: Watch | None = None, emit: Callable[[str], None] | None = None,
+        sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
+        polls: int | None = None, close_with_game: bool = False, game=None,
+        wait_close: Callable[[], None] | None = None, rich_console=None,
+        set_title: Callable[[str], None] | None = None, symbols: dict | None = None) -> int:
+    """The loop: `polls` reads (None: until Ctrl+C, or the game's exit with close_with_game). details (or verbose):
+    the developer view, else the player view. Tests pass a Watch over fake targets, a fake game, a recording Rich
+    console (rich_console) or emit (the plain screen), set_title and symbols (default: from the output's encoding).
     With close_with_game a Python error never closes the window at once: its traceback stays until Enter."""
     if close_with_game and (prefix is None or pid is None):
         raise ValueError('--close-with-game needs --prefix and --pid')
     wait_close = wait_close or _wait_enter
+    options = dict(as_json=as_json, details=details or verbose, verbose=verbose, watch=watch, emit=emit, sleep=sleep,
+                   clock=clock, polls=polls, close_with_game=close_with_game, game=game, wait_close=wait_close,
+                   rich_console=rich_console, set_title=set_title, symbols=symbols)
     if not close_with_game:
-        return _run(prefix, pid, as_json=as_json, verbose=verbose, watch=watch, emit=emit, sleep=sleep, clock=clock,
-                    polls=polls, close_with_game=False, game=game, wait_close=wait_close, rich_console=rich_console)
+        return _run(prefix, pid, **options)
     try:
-        return _run(prefix, pid, as_json=as_json, verbose=verbose, watch=watch, emit=emit, sleep=sleep, clock=clock,
-                    polls=polls, close_with_game=True, game=game, wait_close=wait_close, rich_console=rich_console)
+        return _run(prefix, pid, **options)
     except KeyboardInterrupt:
         return 0
     except BaseException:   # noqa: BLE001 - shown, not swallowed: the window must not vanish with the reason
@@ -378,8 +475,8 @@ def run(prefix: str | None, pid: int | None, *, as_json: bool, verbose: bool = F
         return 1
 
 
-def _run(prefix, pid, *, as_json, verbose, watch, emit, sleep, clock, polls, close_with_game, game, wait_close,
-         rich_console) -> int:
+def _run(prefix, pid, *, as_json, details, verbose, watch, emit, sleep, clock, polls, close_with_game, game,
+         wait_close, rich_console, set_title, symbols) -> int:
     emit_given = emit is not None
     emit = emit or (lambda text: print(text, flush=True))
     mutex = None
@@ -408,16 +505,34 @@ def _run(prefix, pid, *, as_json, verbose, watch, emit, sleep, clock, polls, clo
     elif not as_json:
         _enable_ansi()
 
-    def show(snapshot, footer=None, level_=''):
-        if live is not None:
-            live.update(console_rich.screen(snapshot, events, prefix=prefix, pid=pid, verbose=verbose,
-                                            footer=footer, footer_level=level_, height=styled.height),
-                        refresh=True)
-        else:
-            emit(CLEAR + render(snapshot, events, prefix=prefix, pid=pid, verbose=verbose, footer=footer))
+    if set_title is None and not emit_given and rich_console is None and not as_json:
+        set_title = set_window_title
+    if symbols is None:
+        encoding = styled.encoding if styled is not None else getattr(sys.stdout, 'encoding', '') or ''
+        symbols = words.pick_symbols(encoding, getattr(styled, 'legacy_windows', False))
+    titled = None
 
-    events = Events()
-    errors: list[tuple[int, str]] = []   # (ms, text) of each error message, for the keep-open rule
+    def show(snapshot, footer=None, level_='', closed=False):
+        nonlocal titled
+        if set_title is not None and window_title(snapshot) != titled:
+            titled = window_title(snapshot)
+            set_title(titled)
+        if live is not None:
+            if details:
+                screen = console_rich.screen(snapshot, events, prefix=prefix, pid=pid, verbose=verbose, footer=footer,
+                                             footer_level=level_, height=styled.height)
+            else:
+                screen = console_rich.player_screen(snapshot, events, symbols=symbols, width=styled.width,
+                                                    footer=footer, footer_level=level_, closed=closed,
+                                                    height=styled.height)
+            live.update(screen, refresh=True)
+        elif details:
+            emit(CLEAR + render(snapshot, events, prefix=prefix, pid=pid, verbose=verbose, footer=footer))
+        else:
+            emit(CLEAR + render_player(snapshot, events, symbols=symbols, footer=footer, closed=closed))
+
+    events = Events() if details else words.PlayerEvents()
+    errors: list[tuple[int, str, str]] = []   # (ms, raw text, shown text) per error message: the keep-open rule
     last_snapshot, snapshot_at, waiting_said = None, None, False
     followed = None   # the followed pid's agent in the last snapshot
     exiting = False   # the Watch said the followed process exited: its agent leaving is no stop
@@ -426,7 +541,7 @@ def _run(prefix, pid, *, as_json, verbose, watch, emit, sleep, clock, polls, clo
         while polls is None or count < polls:
             count += 1
             if close_with_game and game.exited():
-                return _game_exited(game, followed, errors, as_json=as_json, emit=emit, show=show,
+                return _game_exited(game, followed, errors, as_json=as_json, details=details, emit=emit, show=show,
                                     snapshot=watch.snapshot(), live=live, sleep=sleep, wait_close=wait_close,
                                     release_mutex=release_mutex, prefix=prefix, pid=pid)
             messages = watch.poll()
@@ -434,8 +549,13 @@ def _run(prefix, pid, *, as_json, verbose, watch, emit, sleep, clock, polls, clo
             now = clock()
             now_ms = tick_count_ms()
             for message in messages:
-                if level(message) == 'error':
-                    errors.append((message.get('ms', now_ms), event_text(message, now_ms)))
+                lvl = level(message)
+                shown = None
+                if not as_json:
+                    shown = events.add(message, now_ms) if details else events.add(message, now_ms, lvl)
+                if lvl == 'error':
+                    raw = event_text(message, now_ms)
+                    errors.append((message.get('ms', now_ms), raw, shown or raw))
             del errors[:-50]
             if close_with_game:
                 exiting = exiting or any(
@@ -459,8 +579,6 @@ def _run(prefix, pid, *, as_json, verbose, watch, emit, sleep, clock, polls, clo
                         emit(_line(snapshot))
                         last_snapshot, snapshot_at = snapshot, now
             else:
-                for message in messages:
-                    events.add(message, now_ms)
                 show(snapshot)
             if polls is None or count < polls:
                 sleep(POLL)
@@ -476,21 +594,30 @@ def _run(prefix, pid, *, as_json, verbose, watch, emit, sleep, clock, polls, clo
     return 0
 
 
-def _game_exited(game, followed, errors, *, as_json, emit, show, snapshot, live, sleep, wait_close, release_mutex,
-                 prefix, pid) -> int:
+def _game_exited(game, followed, errors, *, as_json, details, emit, show, snapshot, live, sleep, wait_close,
+                 release_mutex, prefix, pid) -> int:
     """The followed game exited: close after GRACE s, or say why not and wait for the user."""
     code = game.exit_code()
-    reasons = keep_open_reasons(code, followed, errors, tick_count_ms())
+    now_ms = tick_count_ms()
+    reasons = keep_open_reasons(code, followed, [(ms, raw) for ms, raw, _ in errors], now_ms)
     if as_json:
         emit(_line({'type': 'game', 'event': 'exited', 'prefix': prefix, 'pid': pid, 'exit_code': code,
                     'keep_open': reasons}))
         return 0
+    if not details and followed is not None and all(agent['pid'] != pid for agent in snapshot['agents']):
+        snapshot = {**snapshot, 'agents': snapshot['agents'] + [followed]}   # the game's block stays, closed
     if not reasons:
-        show(snapshot, [f'game exited (pid {pid}); closing in {GRACE:g} s'], 'ok')
+        show(snapshot, [f'game exited (pid {pid}); closing in {GRACE:g} s'] if details else
+             [f'Game closed. This window closes in {GRACE:g} s.'], 'ok', closed=True)
         sleep(GRACE)
         return 0
-    footer = [f'game exited (pid {pid}); this window stays open:'] + [f'  - {reason}' for reason in reasons]
-    show(snapshot, footer + ['Press Enter to close.'], 'error')
+    if details:
+        footer = [f'game exited (pid {pid}); this window stays open:'] + [f'  - {reason}' for reason in reasons]
+    else:
+        said = words.closing_reasons(crash_text(code), followed, [(ms, shown) for ms, _, shown in errors], now_ms,
+                                     RECENT_MS)
+        footer = ['Game closed. Something went wrong:'] + [f'  - {reason}' for reason in said]
+    show(snapshot, footer + ['Press Enter to close.'], 'error', closed=True)
     if live is not None:
         live.stop()
     release_mutex()   # the game is gone: a new process with its pid may get a console while this one waits

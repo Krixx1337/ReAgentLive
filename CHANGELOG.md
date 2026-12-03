@@ -37,7 +37,12 @@ line each.
   strikes, restarts, cost, uptime), and a live tail of errors, restarts and
   notes, a mod's repeated notes on one line, in colour (mod states, errors
   red; Rich is now installed with ReAgentLive). Read-only: it never connects
-  or slows the game; `--verbose` adds owners, calls and the endpoint,
+  or slows the game. It opens in a **player view**: each game's state in
+  a word, its mods in plain words (broken first, with what to do: "line 3
+  has a typo. Fix the file, then re-inject."), the mods' share of a frame,
+  and what just happened, in the game's own titled window
+  ([mods](docs/mods.md#the-status-window)). `--details` shows the raw
+  developer view, `--verbose` adds owners, calls and the endpoint,
   `--json` streams every field for other tools.
 - **A status window on every load:** the Unreal DLL opens the console
   when it loads, so you see your mods start and fail without a terminal.

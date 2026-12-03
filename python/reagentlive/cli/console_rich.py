@@ -1,6 +1,7 @@
-"""The console's Rich screen (`reagentlive console` on a terminal with Rich): the plain screen's content
-(console.py) with colour. Per agent a panel: a header (exe, pid, connected/waiting/gone, uptime, tick armed and
-its rate, the mods' share of the tick, Lua used/cap) and its sessions as a table, the state coloured (running
+"""The console's Rich screens (`reagentlive console` on a terminal with Rich). player_screen: the player view
+(console.player_lines) styled. screen (--details): the plain screen's content (console.py) with colour. Per
+agent a panel: a header (exe, pid, connected/waiting/gone, uptime, tick armed and its rate, the mods' share of
+the tick, Lua used/cap) and its sessions as a table, the state coloured (running
 green; waiting, paused, held yellow; off, stopping red; starting cyan); then the latest events, errors red and
 warnings yellow, a session's repeated notes folded ("x12"); and the footer of a console closing with its game.
 
@@ -17,6 +18,7 @@ from rich.table import Table
 from rich.text import Text
 
 from . import console
+from . import console_words as words
 
 STATE_STYLES = {'running': 'green', 'starting': 'cyan', 'waiting': 'yellow', 'paused': 'yellow', 'held': 'yellow',
                 'off': 'bold red', 'stopping': 'red', 'stopped': 'red', 'queued': 'dim', 'idle': 'dim',
@@ -39,7 +41,7 @@ def header(agent: dict, verbose: bool) -> Text:
     if agent.get('why'):
         out.append(f": {agent['why']}", style=AGENT_STYLES.get(state, ''))
     if agent.get('uptime_ms') is not None:
-        out.append(f"  up {console._span(agent['uptime_ms'])}")
+        out.append(f"  up {words.span(agent['uptime_ms'])}")
     if 'tick' in agent:
         age, rate = agent.get('last_engine_tick_age_ms'), agent.get('ticks_per_second')
         armed = age is not None and age < console.ARMED_MS
@@ -134,3 +136,17 @@ def screen(snapshot: dict, events, *, prefix: str | None, pid: int | None, verbo
         style = LEVEL_STYLES.get(footer_level, '')
         parts.append(Panel(Text('\n'.join(footer)), box=box.ROUNDED, border_style=style, style=style))
     return Group(*parts)
+
+
+def player_screen(snapshot: dict, events, *, symbols: dict, width: int = 80, footer: list[str] | None = None,
+                  footer_level: str = '', closed: bool = False, height: int | None = None) -> Group:
+    """The player view (console.player_lines) as Text lines, each piece styled; game text stays literal."""
+    lines = console.player_lines(snapshot, events, symbols=symbols, width=width, footer=footer,
+                                 footer_level=footer_level, closed=closed, height=height)
+    out = []
+    for line in lines:
+        text = Text()
+        for piece, style in line:
+            text.append(piece, style=style or None)
+        out.append(text)
+    return Group(*out)

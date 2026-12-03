@@ -206,8 +206,17 @@ Tell installed checks apart from a live check:
 │  ✓ MCP       reagentlive (<client / manual step>)     │
 │  ✓ Loader    <path, user's own, or skipped>           │
 │  ✓ IDA       <state or skipped>                       │
+│  ✓ Mods      %USERPROFILE%\.reagentlive\mods\         │
+│              <game exe>\: drop .lua files here;       │
+│              they start on inject (the folder         │
+│              appears after the first inject)          │
+│  ✓ Window    a status window opens on inject          │
+│              (on/off: "console" in console.json)      │
 │                                                       │
 │  ⚡ Reload MCP in <project>, load the DLL into your   │
 │     offline target, and ask what to inspect.          │
 └───────────────────────────────────────────────────────┘
 ```
+
+For the Mods and Window lines, point a player at the gamer guide,
+[mods](../mods.md): the folder, what the window shows and its common errors.

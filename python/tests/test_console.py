@@ -103,7 +103,7 @@ def test_run_draws_the_rich_view_and_falls_back_to_plain(fake, monkeypatch):
     fake.board.row(0, 'mod:fly', state='mod_running', owner=0, ticks=40, started_ms=1, note='speed 2')
     out = recording()
     watch = Watch(fake.prefix)
-    assert console.run(fake.prefix, None, as_json=False, watch=watch, rich_console=out, sleep=lambda s: None,
+    assert console.run(fake.prefix, None, as_json=False, details=True, watch=watch, rich_console=out, sleep=lambda s: None,
                        polls=2) == 0
     text = out.export_text()
     assert 'mod:fly' in text and 'running' in text and 'speed 2' in text and 'events' in text
@@ -129,9 +129,9 @@ class FakeGame:
         return self.code
 
 
-def close_with_game(fake, game, *, as_json=False, wait=None):
+def close_with_game(fake, game, *, as_json=False, wait=None, details=True):
     screens, slept, waited = [], [], []
-    code = console.run(fake.prefix, fake.pid, as_json=as_json, watch=Watch(fake.prefix, fake.pid),
+    code = console.run(fake.prefix, fake.pid, as_json=as_json, details=details, watch=Watch(fake.prefix, fake.pid),
                        emit=screens.append, sleep=slept.append, close_with_game=True, game=game,
                        wait_close=wait or (lambda: waited.append(True)), polls=50)
     return code, screens, slept, waited
@@ -275,7 +275,7 @@ def test_an_agent_that_leaves_because_the_process_exited_is_no_stop():
         watch = ScriptedWatch([([], [live]),
                                ([{'type': 'agent', 'event': 'gone', 'prefix': 'p', 'pid': 12, 'why': why}], [])])
         screens, waited = [], []
-        console.run('p', 12, as_json=False, watch=watch, emit=screens.append, sleep=lambda s: None,
+        console.run('p', 12, as_json=False, details=True, watch=watch, emit=screens.append, sleep=lambda s: None,
                     close_with_game=True, game=FakeGame(2), wait_close=lambda: waited.append(True), polls=10)
         return screens, waited
     screens, waited = follow('the process exited')
