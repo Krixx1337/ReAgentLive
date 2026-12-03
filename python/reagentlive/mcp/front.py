@@ -63,8 +63,10 @@ def tool_error(kind: str, message: str) -> dict:
     return {'content': [{'type': 'text', 'text': text}], 'isError': True}
 
 
-def tool_names(tools: list) -> list[str]:
-    return sorted(tool.get('name') for tool in tools if isinstance(tool, dict) and isinstance(tool.get('name'), str))
+def tool_map(tools: list) -> dict[str, str]:
+    """Each tool's name to its whole definition (description and schemas too), as canonical JSON."""
+    return {tool['name']: json.dumps(tool, sort_keys=True) for tool in tools
+            if isinstance(tool, dict) and isinstance(tool.get('name'), str)}
 
 
 def with_note(message: dict, changed: dict) -> bool:
@@ -113,7 +115,7 @@ class Front:
         self.initialize: dict | None = None   # the client's initialize request
         self.initialized = False          # the client sent notifications/initialized
         self.tools: list | None = None    # the worker's last tool list, as the client got it
-        self.client_tools: list | None = None   # the tool names the client last listed
+        self.client_tools: dict | None = None   # the tools the client last listed (tool_map)
         self.tools_told: tuple | None = None    # the change last noted in a call's answer
         self.calls: dict = {}             # client request id -> tool name, for tools/call
         self.sessions: set[str] = set()   # named by the client's calls
@@ -215,7 +217,7 @@ class Front:
                 tools = message['result'].get('tools')
                 if isinstance(tools, list):
                     self.tools = tools
-                    self.client_tools = tool_names(tools)
+                    self.client_tools = tool_map(tools)
                     message['result']['tools'] = tools + [RELOAD_TOOL]
                     self.send(message)
                     return
@@ -228,18 +230,20 @@ class Front:
 
     def _tools_changed(self, tool: str | None) -> dict | None:
         """What an envelope client cannot learn by notification: the worker's tools differ from the list the
-        client took. Said on every `status`, and once per change on any other call."""
+        client took (names, descriptions or schemas). Said on every `status`, and once per change on any
+        other call."""
         if self.era != 'envelope' or self.client_tools is None or self.tools is None:
             return None
-        now = tool_names(self.tools)
-        if now == self.client_tools:
+        now, then = tool_map(self.tools), self.client_tools
+        if now == then:
             return None
-        change = (tuple(now), tuple(self.client_tools))
+        change = (tuple(sorted(now.items())), tuple(sorted(then.items())))
         if tool != 'status' and self.tools_told == change:
             return None
         self.tools_told = change
-        return {'added': sorted(set(now) - set(self.client_tools)),
-                'removed': sorted(set(self.client_tools) - set(now)),
+        return {'added': sorted(set(now) - set(then)),
+                'removed': sorted(set(then) - set(now)),
+                'changed': sorted(name for name in set(now) & set(then) if now[name] != then[name]),
                 'note': 'the server reloaded with a different tool list; this client reads tools only when it '
                         'connects: reconnect the MCP server (or restart the client) to use them'}
 

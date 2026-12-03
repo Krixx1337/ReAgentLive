@@ -61,7 +61,8 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   second turns the mod off at once, no strikes. A map change gives
   `stale_ref` on the old refs, and the free restart runs `on_start()` to
   find them again. A failure at the session's memory cap (`session
-  memory`) restarts in a fresh session: the mod's globals start over.
+  memory`: the soft cap, 12 MiB by default, or the hard cap, 16 MiB) is a
+  strike too, and restarts in a fresh session: the mod's globals start over.
   At the soft cap `on_stop()` still runs first, closing the old session;
   at the hard cap it is skipped, so `on_start()` may save the mod's own
   values as originals. Its text, `on_start()` and `on_stop()` each get 10 s at

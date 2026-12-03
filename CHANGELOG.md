@@ -127,6 +127,26 @@ line each.
   whole shipped library in one frame (about 5 ms) before running; it now
   compiles over a couple of frames within the tick budget,
   so other calls and mods still run meanwhile.
+- **Arrays of structs holding id wrappers can be written:** `unreal.set`,
+  `add`, `remove`, `unique` and `ue.array_set` take elements whose
+  struct members the engine never destroys (no destructor) though it does
+  not mark them zero-constructed, such as an id wrapper around an
+  unreflected integer; they go through the engine's own copy, and a kept
+  element keeps its unreflected bytes.
+- **Array refusals name the real reason:** the member that fails and why
+  (no reflected member at an offset, a static array, a destroyed struct),
+  instead of a generic rule list; a Blueprint member shows by its short
+  name (`Attachment`, not `Attachment_4_<GUID>`) when no other member
+  shares it, in packing errors too. The `add`/`remove`/`unique` refusal
+  warns that `unreal.set` of the whole array drops every element's
+  arrays and strings, instead of suggesting it.
+- **A stale tool list is reported on reworded tools too:** `tools_changed`
+  (for clients that take no `list_changed`) now also lists `changed`:
+  tools whose description or parameters changed, not only added or
+  removed ones.
+- **The held-tick status names engine time only when it matters:** "(Lua
+  X us, Y us in engine calls)" only when the engine took a tenth of the
+  tick or more, instead of "the rest in engine calls" over a few us.
 
 ### Breaking
 

@@ -195,6 +195,20 @@ end
 
 function P.short_pick(names, want) return (pick(names, want)) end
 
+-- Member m of members as a message names it: its display name, else its short name when no other member has
+-- that short name (any case; a path takes it), else its raw name.
+function P.member_label(m, members)
+  local shown = P.display_member(m)
+  if shown then return shown end
+  local short = P.short_name(m.name)
+  if short == m.name then return short end
+  local lower = slower(short)
+  for _, o in ipairs(members) do
+    if o ~= m and slower(P.short_name(o.name)) == lower then return m.name end
+  end
+  return short
+end
+
 -- The member of list whose display name is want, or nil (an identity with no map).
 function P.find_member(list, want)
   if not P.names_map or type(want) ~= 'string' then return nil end

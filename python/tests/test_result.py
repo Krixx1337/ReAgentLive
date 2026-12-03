@@ -22,8 +22,11 @@ def test_status_spanned_ticks_and_held_over_budget():
     assert out.text == ('{"status":"spanned 3 ticks; held one tick 6200 us, over the 4000 us tick budget (soft: '
                         'no error; rl.yield() between slow steps spreads it)","result":1}')
     engine = render(envelope(1, held_us=26000, held_lua_us=1200))
-    assert engine.text == ('{"status":"held one tick 26000 us (Lua 1200 us, the rest in engine calls), over the 4000 us '
+    assert engine.text == ('{"status":"held one tick 26000 us (Lua 1200 us, 24800 us in engine calls), over the 4000 us '
                            'tick budget (soft: no error; rl.yield() between slow steps spreads it)","result":1}')
+    lua = render(envelope(1, held_us=5410, held_lua_us=5407))   # a few us in the engine: not worth a word
+    assert lua.text == ('{"status":"held one tick 5410 us, over the 4000 us tick budget (soft: no error; rl.yield() '
+                        'between slow steps spreads it)","result":1}')
     held = render(envelope(1, held_us=6200), options=Options(tick_budget_us=8000))
     assert held.text == '1'
 

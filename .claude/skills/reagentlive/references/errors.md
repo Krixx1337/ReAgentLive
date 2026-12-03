@@ -27,8 +27,9 @@ what runs (`stale_files`). `reload: auto`
 reloads by itself once no call runs; `reload` reloads now and ends named
 sessions (tick mods run in the agent and go on). `reload: off` (`--no-reload`): the user
 restarts the server. `front_stale`: the user restarts the MCP client. Lua
-is read per call, never stale. `tools_changed` {added, removed} in an
-answer: the server has tools your tool list lacks (or dropped some); ask
+is read per call, never stale. `tools_changed` {added, removed, changed} in an
+answer: the server's tools differ from your tool list (new, dropped, or
+reworded or with other parameters: `changed`); ask
 the user to reconnect the MCP server or restart the client, and meanwhile
 reach the feature through `lua_read` (most tools are a library function).
 
@@ -86,6 +87,10 @@ between them.
   once; `replace: true` stops it and loads the new text.
 - `limit` `the agent's Lua memory is past half its cap`: stop a mod or
   close named sessions first.
+- `limit` `session memory: ...` in a mod's `last_error`: it kept more than
+  the session's soft cap (12 MiB by default; the hard cap is 16 MiB) alive.
+  A strike: it restarts in a fresh session, and 3 turn it off. Keep less
+  state between ticks (no growing tables).
 - `mod: the mod defines no on_tick()`: the start failed, the mod is off;
   any error in its first second is the same (no restarts).
 - `mod: <step> ran past its 10000 ms cap`: its text, `on_start()` or

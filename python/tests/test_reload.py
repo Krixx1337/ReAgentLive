@@ -68,6 +68,15 @@ def test_a_change_reaches_the_next_call_and_list_changed_is_sent(server_of, fake
     assert ok and json.loads(text)['code']['stale'] is False
 
 
+def test_a_description_change_alone_sends_list_changed(server_of, fake, project):
+    server = server_of('--prefix', fake.prefix, '--project', str(project))
+    assert 'probe' in server.tools()
+    (project / 'verbs.py').write_text(VERBS.format(version='first', extra='').replace('Answers its version.',
+                                                                                      'Answers its version, reworded.'),
+                                      encoding='utf-8')
+    assert server.wait_notification('notifications/tools/list_changed')
+
+
 def test_a_call_cut_by_reload_fails_clearly_and_one_during_it_waits(server_of, fake):
     async def slow(request, conn):
         await asyncio.sleep(3)
@@ -198,4 +207,20 @@ def test_an_envelope_client_is_told_when_its_tool_list_went_stale(server_of, fak
     ok, text = server.value('probe')   # another call: said once per change, and status already said it
     assert ok and text == '["second"]'
     assert 'added' in server.tools()   # the client listed again: nothing more to say
+    assert told() is None
+
+
+def test_an_envelope_client_is_told_when_a_tool_description_changed(server_of, fake, project):
+    server = server_of('--prefix', fake.prefix, '--project', str(project), envelope=True)
+    assert 'probe' in server.tools()
+    (project / 'verbs.py').write_text(VERBS.format(version='first', extra='').replace('Answers its version.',
+                                                                                      'Answers its version, reworded.'),
+                                      encoding='utf-8')
+
+    def told():
+        ok, text = server.call('status')
+        return json.loads(text).get('tools_changed') if ok else None
+    changed = wait_for(told)
+    assert changed and changed['changed'] == ['probe'] and changed['added'] == changed['removed'] == [], changed
+    server.tools()   # the client listed again: nothing more to say
     assert told() is None

@@ -55,8 +55,9 @@ def status(envelope: dict, cut: str | None, session: str | None, options: Option
     held = envelope.get('held_us')
     if isinstance(held, (int, float)) and held > options.tick_budget_us:
         lua = envelope.get('held_lua_us')
-        part = (f' (Lua {lua} us, the rest in engine calls)' if isinstance(lua, (int, float)) and lua < held
-                else '')
+        engine = held - lua if isinstance(lua, (int, float)) else 0
+        # Engine time is named only when it is a real share of the tick (a tenth or more), else it is noise.
+        part = f' (Lua {lua} us, {engine} us in engine calls)' if engine * 10 >= held and engine > 0 else ''
         parts.append(f'held one tick {held} us{part}, over the {options.tick_budget_us} us tick budget '
                      '(soft: no error; rl.yield() between slow steps spreads it)')
     return '; '.join(parts) if parts else None

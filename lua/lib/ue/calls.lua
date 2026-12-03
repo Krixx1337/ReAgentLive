@@ -16,9 +16,10 @@
 --   first of each equal element, returns removed, count. Arrays of plain
 --   elements (numbers, bools, enums, names, objects, classes and structs of
 --   those the engine marks no-destructor and zero-constructed; a rewritten
---   struct keeps its unreflected bytes), or of structs owning memory only
---   through arrays and strings, which each element gives empty (left out,
---   {} or '': all zero bytes, nothing to free). Plain elements within the
+--   struct keeps its unreflected bytes), of structs the engine never
+--   destroys, or of structs owning memory only through arrays and strings,
+--   which each element gives empty (left out, {} or '': all zero bytes,
+--   nothing to free); a refusal names the member that fails and why. Plain elements within the
 --   array's capacity are written in place; past it (set, add), and owning
 --   ones always, the engine copies the whole new content in (op
 --   ue.array_set) on its own allocator, sized as it likes (at least the
@@ -173,7 +174,8 @@ local function pack_struct(prop, value, name, depth, strings, base_offset)
     if v == nil then v = value[i] end
     if v ~= nil then
       used = used + 1
-      local piece = pack_value(m, v, name .. '.' .. m.name, depth + 1, strings, (base_offset or 0) + m.offset)
+      local piece = pack_value(m, v, name .. '.' .. P.member_label(m, members), depth + 1, strings,
+                               (base_offset or 0) + m.offset)
       if m.type == 'BoolProperty' then
         local old = sbyte(bytes, m.offset + 1)
         piece = schar((old & ~m.mask) | sbyte(piece))
@@ -328,7 +330,7 @@ local function looked_up(prop, v, depth, name)
     local key, item = m.name, v[m.name]
     if item == nil then key, item = i, v[i] end
     if item ~= nil then
-      local new = looked_up(m, item, depth + 1, name .. '.' .. m.name)
+      local new = looked_up(m, item, depth + 1, name .. '.' .. P.member_label(m, members))
       if new ~= item then
         if not out then
           out = {}
@@ -483,8 +485,10 @@ end
 -- frees nothing and leaks nothing. A struct is plain only when the engine
 -- says so (its property's no-destructor flag, and zero-constructed or plain
 -- old data): its reflected members alone cannot show unreflected fields
--- that own memory. Owning elements (empty_owning) always go through the
--- engine's copy, which frees the old ones itself.
+-- that own memory. Owning elements (owning_refusal) always go through the
+-- engine's copy, which frees the old ones itself. A struct the engine
+-- never destroys (no_destructor) owns nothing, unreflected bytes included:
+-- it goes through the engine's copy too, since zero need not be its value.
 local MaxArrayBytes = 1 << 20
 local ZeroConstructor, PlainOldData, NoDestructor = 0x200, 0x40000000, 0x1000000000
 local PlainTypes = {BoolProperty = true, ByteProperty = true, EnumProperty = true, NameProperty = true,
@@ -502,25 +506,56 @@ local function plain_element(prop, depth)
   return true
 end
 
--- A struct owning memory only through arrays and strings (zero bytes: an
--- empty one), plain members beside them, or such structs; every 8-aligned
--- qword holds a reflected member (no unreflected pointer can sit there). The
--- engine copies it (ue.array_set, the same rule): it destroys the old
--- elements, and the new ones' containers are given empty.
-local function empty_owning(prop, depth)
+-- A struct the engine never destroys (its property's no-destructor flag),
+-- members plain or such structs: whatever its unreflected bytes hold, it
+-- owns nothing (a destroy frees nothing), so the engine's copy of it frees
+-- and duplicates nothing either. Not zero-constructed: zero may be no
+-- value of it, so it is never written in place.
+local function no_destructor(prop, depth)
   if prop.type ~= 'StructProperty' or not prop.struct or depth >= MaxStructDepth then return false end
-  local covered = {}
+  if ((prop.flags or 0) & NoDestructor) == 0 then return false end
   for _, m in ipairs(P.members(prop.struct)) do
-    local container = (m.type == 'ArrayProperty' or m.type == 'StrProperty') and m.elem_size == 16
-    if not (container or plain_element(m, depth + 1) or ((m.dim or 1) == 1 and empty_owning(m, depth + 1))) then
-      return false
-    end
-    for at = m.offset, m.offset + m.size - 1 do covered[at // 8] = true end
-  end
-  for q = 0, prop.elem_size // 8 - 1 do
-    if not covered[q] then return false end
+    if not (plain_element(m, depth + 1) or ((m.dim or 1) == 1 and no_destructor(m, depth + 1))) then return false end
   end
   return true
+end
+
+-- Why the engine's copy (ue.array_set, the same rule) cannot take struct
+-- elements of prop, named path: nil when it can. It takes a struct
+-- owning memory only through arrays and strings (zero bytes: an empty
+-- one), beside plain members, no-destructor structs or such structs, with
+-- every 8-aligned qword a reflected member (no unreflected pointer can sit
+-- there), or a no-destructor struct itself. The engine destroys the old
+-- elements; the new ones' containers are given empty.
+local function owning_refusal(prop, path, depth)
+  if prop.type ~= 'StructProperty' or not prop.struct then
+    return sformat('%s is a %s, which owns memory', path, tostring(prop.type))
+  end
+  if depth >= MaxStructDepth then return sformat('%s nests structs too deep to check', path) end
+  if no_destructor(prop, depth) then return nil end
+  local members, covered = P.members(prop.struct), {}
+  if #members == 0 then
+    return sformat('%s has no reflected members and the engine runs its destructor (no NoDestructor flag)', path)
+  end
+  for _, m in ipairs(members) do
+    local at = path .. '.' .. P.member_label(m, members)
+    local container = (m.type == 'ArrayProperty' or m.type == 'StrProperty') and m.elem_size == 16
+    if not (container or plain_element(m, depth + 1) or ((m.dim or 1) == 1 and no_destructor(m, depth + 1))) then
+      if (m.dim or 1) ~= 1 then
+        return sformat('%s is a static array of %s, which own memory', at, tostring(m.type))
+      end
+      local why = owning_refusal(m, at, depth + 1)
+      if why then return why end
+    end
+    for byte = m.offset, m.offset + m.size - 1 do covered[byte // 8] = true end
+  end
+  for q = 0, prop.elem_size // 8 - 1 do
+    if not covered[q] then
+      return sformat('%s has no reflected member at +0x%x (8 bytes where an unreflected pointer owning memory '
+                     .. 'could sit) and the engine runs its destructor (no NoDestructor flag)', path, q * 8)
+    end
+  end
+  return nil
 end
 
 -- A packed element laid over base (the element's bytes in memory): the
@@ -557,11 +592,12 @@ local function array_at(x, path, where)
   end
   local inner = prop.inner
   local owning = not plain_element(inner, 0)
-  if owning and not empty_owning(inner, 0) then
-    error(sformat('%s: %s holds %s elements, which own memory (or hold what does): only arrays of numbers, bools, '
-                  .. 'enums, names, objects, classes, structs the engine marks plain (no destructor, '
-                  .. 'zero-constructed), and structs owning memory only through arrays and strings given empty '
-                  .. '(every qword a reflected member) are written', where, path, inner.type), 3)
+  local why = owning and owning_refusal(inner, path .. '[]', 0)
+  if why then
+    error(sformat('%s: %s holds %s elements, which own memory (or hold what does): %s. Written are arrays of '
+                  .. 'numbers, bools, enums, names, objects, classes, structs the engine never destroys, and '
+                  .. 'structs owning memory only through arrays and strings given empty', where, path,
+                  inner.type, why), 3)
   end
   local grow = holder and prop.offset and at == base + prop.offset and {holder, prop.name, prop.offset, owning} or nil
   if owning and not grow then
@@ -584,8 +620,9 @@ end
 -- not empty: its member path under name, or nil.
 local function filled_container(prop, piece, name, depth)
   if prop.type ~= 'StructProperty' or not prop.struct or depth >= MaxStructDepth then return nil end
-  for _, m in ipairs(P.members(prop.struct)) do
-    local at = name .. '.' .. m.name
+  local members = P.members(prop.struct)
+  for _, m in ipairs(members) do
+    local at = name .. '.' .. P.member_label(m, members)
     if (m.type == 'ArrayProperty' or m.type == 'StrProperty') and m.elem_size == 16 then
       if ssub(piece, m.offset + 1, m.offset + m.size) ~= srep('\0', m.size) then return at end
     elseif m.type == 'StructProperty' then
@@ -602,8 +639,9 @@ local function check_resent(inner, piece, path, i, where)
   local filled = filled_container(inner, piece, sformat('%s[%d]', path, i), 0)
   if filled then
     error(sformat("%s: %s is not empty: %s sends the existing elements of %s again through the engine's copy, "
-                  .. 'which takes their arrays and strings only empty; unreal.set replaces the whole array '
-                  .. "(its elements' arrays and strings given empty)", where, filled, where, path), 0)
+                  .. 'which takes their arrays and strings only empty. unreal.set of the whole array would drop '
+                  .. "every element's arrays and strings (their existing contents lost), so only use it when "
+                  .. 'that is meant', where, filled, where, path), 0)
   end
 end
 
