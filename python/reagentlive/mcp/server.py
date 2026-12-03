@@ -130,14 +130,15 @@ MOD_START_TEXT = ("Starts a tick mod the agent runs until a mod_stop, whoever st
                   "world(), find()) in on_start() and only read or call them through proxies in on_tick(). Return "
                   "'not_ready' from either to wait without a strike. An error or a deadline overrun is a strike and "
                   'restarts it (on_stop(), then its text and on_start() again), 3 strikes turn it off; a failure in '
-                  'the first second turns it off at once. With no game tick (a loading screen) it pauses. At most 4 '
+                  'the first second turns it off at once. It runs on game ticks only: before the tick is armed or with '
+                  'none (a loading screen) it pauses, saying why. At most 4 '
                   'run at once; replace: true stops one running under the name first. Answers once it left '
                   'starting: its row (running, waiting or paused), or the error that turned it off.')
 MOD_STOP_TEXT = ("Stops a tick mod, any client's (a read-only server too): its running call killed, then on_stop() "
                  "with a full deadline, closing its session; '*' stops every mod. An off mod is only forgotten. "
                  'Answers once on_stop ended: the row, with on_stop_error when it failed.')
 MOD_LIST_TEXT = ('Every tick mod in the agent, whoever started it: id (one per start), state (starting, running, '
-                 'held, waiting, paused, stopping, off, stopped), why it waits (a restart too), strikes, restarts, ticks run and skipped, uptime, '
+                 'held, waiting, paused, stopping, off, stopped), why it waits (a restart too) or pauses, strikes, restarts, ticks run and skipped, uptime, '
                  'started_by, per-tick cost (cost_avg_us, cost_max_us), note, last_error, on_stop_error.')
 
 STATUS_TEXT = ('The live agent: build, generation, tick counter and rate, the last tick\'s kind and age, the '

@@ -41,6 +41,11 @@ line each.
 - **The agent's board:** any program can read the same live view from a
   shared section, no connection needed ([protocol](docs/protocol.md#the-board)).
 - **`rl.note(text [, event])`:** a session's own status line on the board.
+- **Mods that start on their own:** drop a mod's `.lua` file into
+  `.reagentlive\mods\<game exe>\` in your user folder and the Unreal DLL
+  starts it on every load, arming its game tick for it; a broken file
+  shows `off` with why, and a crash during the start skips the mods once
+  ([mods](docs/mods.md)).
 - **Mods can wait:** return `'not_ready'` from `on_start()` or `on_tick()`
   and the mod waits and retries instead of striking out, so it can start
   in a menu ([tick mods](.claude/skills/reagentlive/references/tick-mods.md)).
@@ -85,6 +90,10 @@ line each.
   when done; a reload or a server exit leaves them running.
 - **`run --file lib.lua -e chunk`** now runs the `-e` chunk first, as a
   preamble the files see: put setup in `-e`, the work in the file.
+- **Mods run on game ticks only, from the start:** before the game tick
+  is armed a new mod shows `paused` with why (`paused`: `tick not armed:
+  ...`) instead of running off the game thread; arm it (`game_thread`) and
+  it starts. On the core DLL, which has no game tick, mods stay paused.
 - **`unreal.alive`** rechecks a held object with the engine every 250 ms,
   not on every call; a pending-kill answer stays false.
 

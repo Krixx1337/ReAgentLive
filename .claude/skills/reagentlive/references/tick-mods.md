@@ -18,7 +18,7 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   (`on_stop_error` when it failed). `mod_list`: `id` (one per start),
   state (`starting`, `running`, `held`, `waiting`, `paused`, `stopping`,
   `off`, `stopped`), `waiting` (why; `restarting: <error>` during a
-  restart), strikes, restarts, ticks run and skipped, uptime, `started_by`,
+  restart), `paused` (why), strikes, restarts, ticks run and skipped, uptime, `started_by`,
   per-tick cost (`cost_avg_us`, `cost_max_us`), note, `last_error`. At
   most 4 run at once.
 - **Budget:** `on_tick()` runs only when the tick's share
@@ -59,9 +59,11 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   find them again. Its text, `on_start()` and `on_stop()` each get 10 s at
   most (then killed, a strike), counted only while they could run: a
   loading screen or a stalled frame pauses that clock.
-- **No game tick is a pause:** once the agent has seen a game-thread tick,
-  a mod runs only on those. A disarmed tick or a loading screen shows the
-  mod `paused` (no strike); it resumes with the ticks.
+- **No game tick is a pause:** a mod runs on game-thread ticks only. Before
+  the tick is armed, a disarmed tick or a loading screen shows the mod
+  `paused` (no strike) with why in `paused` (`tick not armed: ...` or
+  `no game tick`); it starts or resumes with the ticks. On a host with no
+  game tick (the core DLL) mods stay paused.
 - **Not ready is no strike:** when what the mod needs is not there yet (no
   pawn: loading, a menu), return `'not_ready'` (and a reason) from
   `on_start()` or `on_tick()`, never raise. The mod goes `waiting` and
@@ -120,3 +122,31 @@ function on_stop()                               -- may run after a map change: 
   flying = false
 end
 ```
+
+## Mods that start on their own
+
+- **The folder:** `%USERPROFILE%\.reagentlive\mods\<exe name without
+  .exe>\` (`REAGENTLIVE_HOME` replaces `%USERPROFILE%\.reagentlive`), made
+  on inject and named in a board event (`autoload: folder ...`). Every
+  `.lua` directly in it is one mod named after its file (characters
+  outside `A-Z a-z 0-9 _ . -` as `_`, 32 at most), started in name order
+  on every inject. Disable one by renaming it (`fly.lua.off`) or moving it
+  into a subfolder; nothing else is read. Two games with one exe name
+  share a folder.
+- **Consent:** dropping a mod file there is the user's consent to arm the
+  game tick: the host arms it (the checked arm, never forced) only when
+  the folder holds a `.lua`, and the mods sit `paused` until it runs. To
+  save a finished mod, write its file there, saying so; no further
+  approval at inject.
+- **What they get:** the shipped library, but not the host's names
+  prelude (no host display names). One file per mod, at most 1 MiB, UTF-8
+  (a BOM is fine; UTF-16 is refused). They are ordinary mods: listed, any
+  client stops them, at most 4 (a file past that is `off`).
+- **Failures:** a file that cannot be read or started is an `off` row with
+  its `last_error`; the rest still load.
+- **Crash guard:** a marker in the folder lives from the start until the
+  mods ran about 5 s of game ticks. Found on the next inject (another
+  process), autoload is skipped once (`autoload: skipped once because the
+  last start crashed`): fix or disable the mod, inject again. A crash after
+  those 5 s (a mod that waits `not_ready` through a long menu, then
+  crashes in the world) is not caught.

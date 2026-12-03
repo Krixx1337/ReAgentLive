@@ -60,7 +60,7 @@ and shows its mod's state:
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u32 | lock (the row's seqlock word) |
-| 4 | u32 | state: 0 free, 1 queued, 2 running, 3 idle, 4 closing; a tick mod: 5 starting, 6 running, 7 waiting (a restart too), 8 paused, 9 stopping, 10 off, 11 held (running, held back this tick: the mods' half of the tick is full) |
+| 4 | u32 | state: 0 free, 1 queued, 2 running, 3 idle, 4 closing; a tick mod: 5 starting, 6 running, 7 waiting (a restart too), 8 paused (no game tick, a starting mod too), 9 stopping, 10 off, 11 held (running, held back this tick: the mods' half of the tick is full) |
 | 8 | u64 | owner: the owning connection's id |
 | 16 | u64 | calls started in the session |
 | 24 | u64 | ticks a call of it ran on (a tick mod: ticks `on_tick` ran) |
@@ -81,7 +81,7 @@ and shows its mod's state:
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u32 | lock (the event's seqlock word) |
-| 4 | u32 | kind: 1 agent, 2 call failed, 3 session open, 4 session close, 5 note, 6 tick mod (started, running, waiting, ready, paused, resumed, restart, off, stopping, stopped) |
+| 4 | u32 | kind: 1 agent (an event, a failed check, or a host line such as `autoload: ...`), 2 call failed, 3 session open, 4 session close, 5 note, 6 tick mod (started, running, waiting, ready, paused, resumed, restart, off, stopping, stopped) |
 | 8 | u64 | seq: which event the slot holds |
 | 16 | u64 | the agent tick it happened on |
 | 24 | u64 | when, as `GetTickCount64` |

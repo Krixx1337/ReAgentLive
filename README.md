@@ -97,6 +97,7 @@ question.
 |---|---|
 | Install and connect | [Setup](docs/agents/setup.md) |
 | Update | [Update](docs/agents/update.md) |
+| Mods that start on their own | [Mods](docs/mods.md) |
 | Your own scripts and commands | [Extensions](docs/extensions.md) |
 | Display names, native members, labels | [Host names](docs/host-names.md) |
 | IDA integration | [IDA loader](docs/ida-loader.md) |
