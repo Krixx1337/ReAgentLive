@@ -1,7 +1,7 @@
 """The MCP server: `lua_read`, `lua_write`, `describe`, `status`, the code verbs
 (`disasm`, `xrefs`, `touches`, `disp_scan`, `vcalls`, `sig_check`, `sig_bytes`, `labels_sign`, `labels_port`,
 `labels_check`, in the code helper on image snapshots), `ida_workspace` (the IDA database to open for this build)
-the tick mods (`mod_start`, `mod_stop`, `mod_list`, which loop in this process) and each engine module's tools
+the tick mods (`mod_start`, `mod_stop`, `mod_list`: the agent runs them) and each engine module's tools
 (engines.py) on one client.
 
     python -m reagentlive mcp [--read-only] [--pid N] [--prefix P] [--project DIR] [--no-reload]
@@ -11,7 +11,7 @@ its Python changes; `--no-reload` serves here in one process.
 
 `lua_write` is `lua_read` with the run request's `mutating` bit set, so a
 harness can allow one and prompt on the other; `--read-only` serves no
-`lua_write` and no mod tools, and never sets the bit. `--project DIR` adds a host's verbs (DIR/verbs.py, one tool each) and its
+`lua_write` and no `mod_start` (it still lists and stops mods), and never sets the bit. `--project DIR` adds a host's verbs (DIR/verbs.py, one tool each) and its
 scripts (DIR/lua/) (verbs/project.py). Needs the MCP Python SDK 2 (`mcp>=2`).
 """
 from __future__ import annotations
@@ -122,21 +122,23 @@ IDA_WORKSPACE_TEXT = ("The IDA database to open for the target build: mode share
                       'agent (pass agent= to rl.fetch, rl.name, rl.finish), created, seeded and ported counts. '
                       'Writes only local files.')
 
-MOD_START_TEXT = ('Starts a tick mod: Lua (chunk and/or file) defining on_tick(), and optionally on_start() and '
-                  'on_stop(), in its own session through the writing path (it may write: announce it as for '
-                  'lua_write). on_tick() runs once a game tick while the tick has room (and gives way to waiting calls '
-                  'when it costs more than its share), at most 2 ms a tick (a yield is no strike, but skips ticks): find objects '
-                  '(unreal.pawn(), world(), find()) in on_start() and only read or call them through proxies in '
-                  'on_tick(). An error or a deadline overrun is a strike and restarts it (on_stop(), then its text and '
-                  'on_start() again), a stale_ref or a stall restarts it free, 3 strikes turn it off; a failure in '
-                  'the first lap turns it off at once. At most 2 run at once. Answers after on_start() and the first lap (1 s): '
-                  'its row, or the error that stopped it. Mods live in this server and end with it or its connection; '
-                  'another client is fine, only a new agent takes over.')
-MOD_STOP_TEXT = ("Stops a tick mod: cancels its loop, runs on_stop() with a full deadline and closes its session "
-                 '(it finishes even if this request is cancelled); an off mod is only forgotten.')
-MOD_LIST_TEXT = ('The tick mods: state (running, waiting, stopping or off), ticks run and skipped (live), per-tick cost '
-                 '(cost_avg_us, cost_max_us), strikes, restarts, last error, uptime; mods another client runs show '
-                 'as owner: other.')
+MOD_START_TEXT = ("Starts a tick mod the agent runs until a mod_stop, whoever started it, across this server's "
+                  'restarts: Lua (chunk and/or file) defining on_tick(), and optionally on_start() and on_stop(), '
+                  'in its own session mod:<name> through the writing path (it may write: announce it as for '
+                  'lua_write, once; the mod then runs unasked). on_tick() runs once a game tick while the tick has '
+                  'room, at most 2 ms a tick (a yield is no strike, but skips ticks): find objects (unreal.pawn(), '
+                  "world(), find()) in on_start() and only read or call them through proxies in on_tick(). Return "
+                  "'not_ready' from either to wait without a strike. An error or a deadline overrun is a strike and "
+                  'restarts it (on_stop(), then its text and on_start() again), 3 strikes turn it off; a failure in '
+                  'the first second turns it off at once. With no game tick (a loading screen) it pauses. At most 4 '
+                  'run at once; replace: true stops one running under the name first. Answers once it left '
+                  'starting: its row (running, waiting or paused), or the error that turned it off.')
+MOD_STOP_TEXT = ("Stops a tick mod, any client's (a read-only server too): its running call killed, then on_stop() "
+                 "with a full deadline, closing its session; '*' stops every mod. An off mod is only forgotten. "
+                 'Answers once on_stop ended: the row, with on_stop_error when it failed.')
+MOD_LIST_TEXT = ('Every tick mod in the agent, whoever started it: state (starting, running, waiting, paused, '
+                 'stopping, off, stopped), why it waits, strikes, restarts, ticks run and skipped, uptime, '
+                 'started_by, per-tick cost (cost_avg_us, cost_max_us), note, last_error, on_stop_error.')
 
 STATUS_TEXT = ('The live agent: build, generation, tick counter and rate, the last tick\'s kind and age, the '
                'last game-thread tick, modules and their state, connections, and every named session on its '
@@ -242,10 +244,14 @@ def mod_schemas() -> dict:
             'properties': {'name': name,
                            'chunk': {'type': 'string', 'description': 'Lua text defining the mod; runs after file.'},
                            'file': {'anyOf': [{'type': 'string'}, {'type': 'array', 'items': {'type': 'string'}}],
-                                    'description': 'A .lua path, or several, read once at start.'}}}),
+                                    'description': 'A .lua path, or several, read once at start.'},
+                           'replace': {'type': 'boolean',
+                                       'description': 'Stop a mod running under the name first.'}}}),
         'mod_stop': (MOD_STOP_TEXT, {'type': 'object', 'additionalProperties': False, 'required': ['name'],
-                                     'properties': {'name': name}}),
-        'mod_list': (MOD_LIST_TEXT, {'type': 'object', 'additionalProperties': False, 'properties': {}}),
+                                     'properties': {'name': {'type': 'string',
+                                                             'description': "The mod, or '*' for every mod"}}}),
+        'mod_list': (MOD_LIST_TEXT, {'type': 'object', 'additionalProperties': False,
+                                     'properties': {'name': {'type': 'string', 'description': 'Only this mod'}}}),
     }
 
 
@@ -266,11 +272,13 @@ def tool_list(read_only: bool, native: bool = False) -> list[types.Tool]:
                                       annotations=annotations)))
     ranked.append((43, types.Tool(name='ida_workspace', description=IDA_WORKSPACE_TEXT,
                                   input_schema=ida_workspace_schema(), annotations=file_write)))
-    if not read_only:
-        for name, (description, schema) in mod_schemas().items():
-            annotations = read if name == 'mod_list' else types.ToolAnnotations(read_only_hint=False,
-                                                                                 destructive_hint=True)
-            ranked.append((50, types.Tool(name=name, description=description, input_schema=schema,
+    for name, (description, schema) in mod_schemas().items():
+        if name == 'mod_start' and read_only:
+            continue
+        annotations = (types.ToolAnnotations(read_only_hint=False, destructive_hint=True) if name == 'mod_start'
+                       else read if name == 'mod_list'
+                       else types.ToolAnnotations(read_only_hint=False, destructive_hint=False))
+        ranked.append((50, types.Tool(name=name, description=description, input_schema=schema,
                                           annotations=annotations)))
     ranked.append((90, types.Tool(name='status', description=STATUS_TEXT,
                                   input_schema={'type': 'object', 'additionalProperties': False, 'properties': {}},
@@ -339,8 +347,7 @@ class Dispatch:
     async def call(self, name_: str, arguments: dict) -> Answer:
         tools, read_only, schemas = self.tools, self.read_only, self.schemas
         if name_ not in schemas:
-            extra = (' (this server is read-only)' if read_only and (name_ == 'lua_write' or name_ in mod_schemas())
-                     else '')
+            extra = ' (this server is read-only)' if read_only and name_ in ('lua_write', 'mod_start') else ''
             return self.refused(f'no tool {name_}{extra}')
         if refused := check_arguments(schemas[name_], arguments):
             return self.refused(refused)
@@ -355,11 +362,12 @@ class Dispatch:
         if name_ == 'mod_start':
             if 'chunk' not in arguments and 'file' not in arguments:
                 return self.refused('mod_start needs chunk or file')
-            return await tools.mod_start(arguments['name'], chunk=arguments.get('chunk'), file=arguments.get('file'))
+            return await tools.mod_start(arguments['name'], chunk=arguments.get('chunk'), file=arguments.get('file'),
+                                         replace=bool(arguments.get('replace')))
         if name_ == 'mod_stop':
             return await tools.mod_stop(arguments['name'])
         if name_ == 'mod_list':
-            return tools.mod_list()
+            return await tools.mod_list(arguments.get('name'))
         if name_ in self.engine_tools:
             try:
                 return await self.engine_tools[name_].call(tools, arguments)
@@ -385,7 +393,7 @@ class Dispatch:
 def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', project: Project | None = None,
           worker: bool = False) -> Server:
     """The server. `worker`: run under the reloading front (front.py), which calls the unlisted `__state`
-    (running mods and the code identity) and lists its own `reload`."""
+    (the code identity) and lists its own `reload`."""
     dispatch = Dispatch(tools, read_only=read_only, project=project)
 
     def result(answer) -> types.CallToolResult:
@@ -403,27 +411,25 @@ def build(tools: Tools, *, read_only: bool = False, name: str = 'reagentlive', p
     verbs = dispatch.verbs
     extra = f' Host verbs: {", ".join(verbs)} (each runs a project script).' if verbs else ''
     return Server(name, instructions=INSTRUCTIONS + extra + (' This server is read-only: it serves no lua_write '
-                                                             'and no mod tools.'
+                                                             'and no mod_start.'
                                                              if read_only else ''),
                   on_list_tools=list_tools, on_call_tool=call_tool)
 
 
-CLOSE_WAIT = 5.0   # seconds for the mods and the code helper to end when the server exits
+CLOSE_WAIT = 5.0   # seconds for the code helper to end when the server exits
 
 
 async def serve(server: Server, tools: Tools | None = None, parent: ParentWatch | None = None, *,
                 worker: bool = False):
     """Serves `server` on stdio until stdin ends or, with `parent`, until the process that started this one
-    exits (its stdin may never end then: a pipe handle another process inherited). Either way running mods
-    stop first (on_stop runs while the connection lives), then the code helper, bounded by CLOSE_WAIT. A gone
+    exits (its stdin may never end then: a pipe handle another process inherited). Either way the code helper
+    stops, bounded by CLOSE_WAIT (tick mods run in the agent and go on). A gone
     parent ends the process at once after that: the SDK's stdin thread may sit in a read that never returns.
     `worker`: serving the front, so the tool list may change between workers (listChanged)."""
     from mcp.server.stdio import stdio_server
 
     async def close():
         if tools is not None:
-            with anyio.move_on_after(CLOSE_WAIT, shield=True):
-                await tools.mods.stop_all()
             with anyio.move_on_after(CLOSE_WAIT, shield=True):
                 await tools.close()
 

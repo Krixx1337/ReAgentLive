@@ -58,7 +58,7 @@ def test_the_tool_list_and_the_read_only_server(fake):
     assert full['lua_read'].annotations.read_only_hint and full['lua_write'].annotations.destructive_hint
     assert full['lua_read'].input_schema['additionalProperties'] is False
     assert set(mcp_session(fake, tools, read_only=True)) == (
-        {'lua_read', 'describe', 'game_thread', 'status'} | typed | code | exports)
+        {'lua_read', 'describe', 'game_thread', 'status', 'mod_stop', 'mod_list'} | typed | code | exports)
 
     async def sneaky(mcp):
         return await mcp.call_tool('lua_write', {'chunk': 'return 1'})
@@ -493,24 +493,9 @@ def test_cli_tool_reaches_every_mcp_tool_through_one_path(fake, capsys):
     assert error_of(capsys.readouterr().out)['kind'] == 'usage'
     assert cli(fake, 'tool', 'find', 'oops') == 2
     assert 'key=value' in error_of(capsys.readouterr().out)['message']
-    for name in ('mod_start', 'mod_stop'):
-        assert cli(fake, 'tool', name, 'name=x') == 2
-        assert 'mod run' in error_of(capsys.readouterr().out)['message']
-
     assert cli(fake, 'tool', '--list') == 0
     listed = {tool['name']: tool for tool in json.loads(capsys.readouterr().out)['tools']}
-    assert {'lua_read', 'lua_write', 'find', 'get', 'each', 'script', 'disasm', 'mod_list', 'status'} <= set(listed)
-    assert not {'mod_start', 'mod_stop'} & set(listed)
+    assert {'lua_read', 'lua_write', 'find', 'get', 'each', 'script', 'disasm', 'mod_start', 'mod_stop', 'mod_list',
+            'status'} <= set(listed)
     assert listed['find']['read_only'] and not listed['lua_write']['read_only']
     assert 'class' in listed['find']['input_schema']['properties']
-
-
-def test_cli_mod_list_reads_the_board_without_a_call(fake, capsys):
-    fake.board.row(0, 'mod:theirs', state='running', owner=77, cost=(5, 6, 7), note='ticks=11 skipped=0')
-    fake.board.row(1, 'scan', owner=77)
-    before = len(fake.requests)
-    assert cli_main(['mod', 'list', '--prefix', fake.prefix, '--pid', str(fake.pid), '--log', '']) == 0
-    assert json.loads(capsys.readouterr().out) == {'mods': [{'name': 'theirs', 'owner': 'other', 'state': 'running',
-                                                             'cost_avg_us': 6, 'cost_max_us': 7,
-                                                             'note': 'ticks=11 skipped=0', 'lap_ticks': 11}]}
-    assert len(fake.requests) == before

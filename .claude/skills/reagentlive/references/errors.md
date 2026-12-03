@@ -24,9 +24,8 @@
 `status` `code`: `version`, `python` and `lua` hashes, and `stale` when
 the Python or the host config (`reagentlive.json`) on disk differs from
 what runs (`stale_files`). `reload: auto`
-reloads by itself once no call runs; running tick mods hold it off
-(`note`): `mod_stop` them or call `reload`, which stops them (`on_stop`
-runs) and ends named sessions. `reload: off` (`--no-reload`): the user
+reloads by itself once no call runs; `reload` reloads now and ends named
+sessions (tick mods run in the agent and go on). `reload: off` (`--no-reload`): the user
 restarts the server. `front_stale`: the user restarts the MCP client. Lua
 is read per call, never stale. `tools_changed` {added, removed} in an
 answer: the server has tools your tool list lacks (or dropped some); ask
@@ -83,16 +82,22 @@ that does not yield then holds one frame of the game that long.
 
 ## Tick mods
 
-- `limit` `at most 2 mods run at once (...)`: `mod_stop` one first.
-- `mod X is running: mod_stop it first`: a name runs once; stop it to
-  load new text.
+- `limit` `at most 4 mods run at once (...)`: `mod_stop` one first.
+- `mod X is running: mod_stop it first (or opts.replace)`: a name runs
+  once; `replace: true` stops it and loads the new text.
+- `limit` `the agent's Lua memory is past half its cap`: stop a mod or
+  close named sessions first.
 - `mod: the mod defines no on_tick()`: the start failed, the mod is off;
-  any error before the first lap ends is the same (no restarts).
+  any error in its first second is the same (no restarts).
+- `mod: <step> ran past its 10000 ms cap`: its text, `on_start()` or
+  `on_stop()` never ended (a loop with no exit); a strike.
+- `mod: sessions belong to the agent's tick mods`: a call into a `mod:`
+  session; use `mod_list`, `mod_stop` or `rl.note` from the mod.
 - `mod_list` `state: off` with `strikes: 3`: its `last_error` is the third
   error or overrun (`deadline (N us)`: `on_tick` did too much in a tick);
-  fix the mod and `mod_start` it again. `off` with an `agent` error and no
-  strikes: the connection dropped or was replaced (a new agent took over,
-  the game closed); `on_stop` did not run. Another client never does this.
+  fix the mod and `mod_start` it again (an off row gives way). A mod that stays `paused`: no game-thread tick (the tick
+  is disarmed, or a loading screen); it resumes with the ticks.
 - `on_stop_error`: `on_stop` failed, so its undo may not have run: check
-  the values it restores. `no on_tick() in this session`: the mod's text
-  never loaded there (its start failed first), so there was nothing to undo.
+  the values it restores. `no game tick: on_stop did not run`: the stop
+  waited 5 s for a game tick; restore by hand. `out of time: on_stop did
+  not finish`: the agent was stopping (a takeover or an unload).

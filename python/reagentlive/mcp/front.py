@@ -9,11 +9,12 @@ Design and rejected alternatives: the private ADR "the MCP server reloads its Py
   client's envelope rides on the front's own requests), track requests in flight, answer `reload` itself
   (and list it in `tools/list`), and note the session names `tools/call` uses;
 - a change on disk (`identity.code_files`: the Python and the host config; polled by stat key every `POLL` s,
-  settled `SETTLE` s) reloads the worker once no call is in flight and it runs no mod; `reload` reloads now;
+  settled `SETTLE` s) reloads the worker once no call is in flight; `reload` reloads now (tick mods run in
+  the agent and go on across it);
   a worker that exits is started again by the next message;
 - a call sent to a worker that then stops fails (`agent`, "reloading ..."), never re-sent; a call that
   arrives while a worker starts waits for it;
-- the old worker gets end of file on stdin: it stops its mods (`on_stop`) and the code helper, then exits.
+- the old worker gets end of file on stdin: it stops the code helper, then exits.
 
 The front runs only this file, `runtime` and `identity` (`identity.FRONT_FILES`; the CLI's start imports more,
 unused here), so it seldom needs a reload itself; `status` says when it does (`code.front_stale`).
@@ -33,9 +34,8 @@ from .. import identity, runtime
 
 POLL = 1.0             # seconds between looks at the files' stat keys
 SETTLE = 0.5           # seconds the files stay unchanged before a reload (an editor saves several)
-MODS_RECHECK = 5.0     # seconds between asking a worker with mods running whether they stopped
 START_WAIT = 60.0      # seconds for a new worker to answer initialize
-STOP_WAIT = 8.0        # seconds for an old worker to stop its mods and exit before it is killed
+STOP_WAIT = 8.0        # seconds for an old worker to exit before it is killed
 LINE_LIMIT = 1 << 29   # the longest line a worker may send (a result with max_chars 0)
 STDERR_LINES = 30
 INTERNAL = 'rl-front-'
@@ -49,8 +49,8 @@ ENVELOPE_PREFIX = 'io.modelcontextprotocol/'
 RELOAD_TOOL = {
     'name': 'reload',
     'description': ("Restarts this server's Python (its tools, verbs and renderer) from the files on disk; "
-                    'automatic on a change unless a call or a tick mod is running. Ends running tick mods '
-                    '(on_stop runs), the code helper and named sessions; calls still running fail. Answers the '
+                    'automatic on a change unless a call is running. Ends the code helper and named sessions '
+                    '(tick mods run in the agent and go on); calls still running fail. Answers the '
                     "loaded code's identity and whether the tool list changed."),
     'inputSchema': {'type': 'object', 'additionalProperties': False, 'properties': {}},
     'annotations': {'readOnlyHint': False, 'destructiveHint': False},
@@ -125,10 +125,8 @@ class Front:
         self.restart_why = ''             # why the last worker stopped: the new one's lost-session notice
         self.failure: str | None = None   # why the last start failed
         self.reloading = False
-        self.mods_block: tuple | None = None   # the files' stamp a reload waits on while mods run
         self.front_files = identity.digest(identity.snapshot([identity.PACKAGE / name
                                                               for name in identity.FRONT_FILES]))
-        self.mods_checked = 0.0
 
     # Output to the client
     def send(self, message: dict | bytes):
@@ -431,7 +429,7 @@ class Front:
             value, sort_keys=True, ensure_ascii=False, separators=(',', ':'))}], 'isError': False})
 
     async def _state(self, worker: Worker) -> dict | None:
-        """The worker's hidden `__state`: its running mods and its code identity."""
+        """The worker's hidden `__state`: its code identity."""
         answer = None
         try:
             answer = await self._internal(worker, 'tools/call', {'name': '__state', 'arguments': {}}, 10.0)
@@ -469,13 +467,6 @@ class Front:
                 worker.stamp = stamp
                 continue
             if self.pending or self.backlog:
-                continue
-            if self.mods_block == stamp and now - self.mods_checked < MODS_RECHECK:
-                continue
-            # No client request yet: no era to ask in, and no mod can run, so reload unasked.
-            state = await self._state(worker) if self.era is not None else {'mods_running': 0}
-            if state is None or state.get('mods_running'):
-                self.mods_checked, self.mods_block = time.monotonic(), stamp
                 continue
             if self.worker is worker and not self.pending and not self.backlog:
                 await self.reload('the Python or host config on disk changed')

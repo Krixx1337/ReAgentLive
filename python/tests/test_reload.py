@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from reagentlive.verbs.mods import DRIVER, STOP_CHUNK
+from reagentlive.verbs.mods import START_CHUNK
 from stdio_server import Server
 
 VERBS = '''\
@@ -95,25 +95,18 @@ def test_sessions_after_reload_say_they_are_new(server_of, fake):
     assert any('session s is new' in notice and 'reloaded' in notice for notice in notices)
 
 
-def test_running_mods_hold_off_the_automatic_reload_and_reload_stops_them(server_of, fake, project):
-    async def lap(request, conn):
-        await asyncio.sleep(0.3)
-        return {'ticks': 1, 'skipped': 0}
-    fake.on(DRIVER, lap)
+def test_a_reload_leaves_tick_mods_to_the_agent(server_of, fake, project):
+    """Mods run in the agent: a reload neither waits for them nor stops them."""
+    async def started(request, conn):
+        return {'name': request.args[0], 'state': 'running'}
+    fake.on(START_CHUNK, started)
     server = server_of('--prefix', fake.prefix, '--project', str(project))
     ok, text = server.call('mod_start', {'name': 'm', 'chunk': 'function on_tick() end'})
     assert ok and json.loads(text)['state'] == 'running', text
+    sent = len(fake.requests)
     write_verbs(project, 'second')
-    code = wait_for(lambda: json.loads(server.call('status')[1])['code'].get('stale') and
-                    json.loads(server.call('status')[1])['code'], 10)
-    assert code['stale'] is True and 'mods run' in code['note']
-    time.sleep(2.5)   # past the settle time: still the old code, the mod still running
-    assert server.call('probe') == (True, '["first"]')
-    assert json.loads(server.call('mod_list')[1])['mods'][0]['state'] == 'running'
-    assert server.call('reload')[0]
-    assert any(request.chunk == STOP_CHUNK for request in fake.requests)   # on_stop ran
-    assert server.call('probe') == (True, '["second"]')
-    assert json.loads(server.call('mod_list')[1])['mods'] == []
+    assert wait_for(lambda: server.call('probe') == (True, '["second"]'), 10)   # reloaded unasked
+    assert not any('mod_stop' in (request.chunk or '') for request in fake.requests[sent:])
 
 
 def test_a_worker_that_fails_to_load_says_why_and_recovers(server_of, fake, project):

@@ -10,8 +10,9 @@
                                                      sig-check, sig-bytes, labels-sign, labels-port, labels-check
     python -m reagentlive ida-workspace [--fresh] [--seed] [--addr A] [--save F] [--module M]   the IDA database to open
     python -m reagentlive verb <name> [key=value...]       a --project host verb (verbs/project.py)
-    python -m reagentlive mod run <file.lua>... [--name N]...   tick mods in the foreground until Ctrl+C (mod_run.py)
-    python -m reagentlive mod list                         every client's mods, from the agent's board
+    python -m reagentlive mod start <file.lua>... [--name N] [--replace]   a tick mod the agent runs until stopped
+    python -m reagentlive mod stop <name | --all>          any client's mod (on_stop runs)
+    python -m reagentlive mod list [name]                  every mod in the agent
     python -m reagentlive mcp [--read-only]
     python -m reagentlive <engine command> ...             each engine module's own (engines.py)
 
@@ -20,14 +21,13 @@ Every command takes --pid (else the one process with a live agent) and
 so it names no session: nothing outlives it. A code verb takes the verb's args as
 key=value (save.file=x.jsonl nests; values are hex, numbers, JSON or text, as
 run's args) and runs in the code helper on the cache's snapshots. Every command prints one JSON
-document, as the MCP tools answer (a usage error too: {"error": {"kind": "usage", ...}}); `mod run` prints
-one JSON object per line while it runs. Exit codes: 0 answered, 1 the call failed, 2 a usage error.
+document, as the MCP tools answer (a usage error too: {"error": {"kind": "usage", ...}}). Exit codes: 0
+answered, 1 the call failed, 2 a usage error. A tick mod is the agent's: `mod start` answers once it runs
+(or waits, or went off) and the mod goes on after this process ends.
 
 `tool` reaches every tool the MCP server lists through the server's own dispatch (mcp/server.py Dispatch),
 so there is no CLI subcommand per tool. Its args are key=value (a dotted key nests; a value is JSON when it
 parses and the tool's schema takes more than text, else text) and/or --json (one object; pairs add to it).
-`mod_start` and `mod_stop` are refused there: a one-shot CLI process would end the mods it started, and holds
-none to stop; `mod run` keeps mods running, and `mod list` (the board) shows everyone's.
 """
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 
 from ..budget import DEFAULT_MAX_CHARS
 from ..budget.result import refusal
@@ -44,7 +45,7 @@ from .. import engines, identity, runtime
 from ..log import CallLog
 from ..runtime import ParentWatch
 from ..verbs import Tools
-from . import console, mod_run
+from . import console
 
 
 def parse_arg(text: str):
@@ -160,12 +161,16 @@ def parser() -> argparse.ArgumentParser:
     engine_commands(85)
     mod = commands.add_parser('mod', help='tick mods from a terminal')
     mod_commands = mod.add_subparsers(dest='mod_command', required=True)
-    run_mod = mod_commands.add_parser('run', parents=[common],
-                                      help='run tick mods until Ctrl+C, then stop them (on_stop runs)')
-    run_mod.add_argument('files', nargs='+', metavar='file.lua', help='one mod per file')
-    run_mod.add_argument('--name', action='append', default=[],
-                         help="a mod's name, once per file in order (default: each file's stem)")
-    mod_commands.add_parser('list', parents=[common], help="every client's mods, from the agent's board (no call)")
+    start_mod = mod_commands.add_parser('start', parents=[common],
+                                        help='start a tick mod the agent runs until a mod stop (it writes)')
+    start_mod.add_argument('files', nargs='+', metavar='file.lua', help="the mod's files, loaded in order")
+    start_mod.add_argument('--name', default=None, help="the mod's name (default: the last file's stem)")
+    start_mod.add_argument('--replace', action='store_true', help='stop a mod running under the name first')
+    stop_mod = mod_commands.add_parser('stop', parents=[common], help="stop any client's tick mod (on_stop runs)")
+    stop_mod.add_argument('name', nargs='?', default=None)
+    stop_mod.add_argument('--all', action='store_true', help='every mod')
+    list_mod = mod_commands.add_parser('list', parents=[common], help='every tick mod in the agent')
+    list_mod.add_argument('name', nargs='?', default=None)
     engine_commands(90)
     mcp = commands.add_parser('mcp', parents=[common], help='serve the MCP tools on stdio')
     mcp.add_argument('--read-only', action='store_true', help='serve no lua_write')
@@ -176,12 +181,6 @@ def parser() -> argparse.ArgumentParser:
     mcp.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)   # started by the front
     engine_commands(1 << 31)
     return top
-
-
-# The tools a one-shot process cannot serve: a mod lives in the process that started it.
-NOT_ONE_SHOT = {'mod_start': 'a mod lives in the process that starts it, and this one ends now: use `mod run`',
-                'mod_stop': "this process runs no mods (each CLI call is its own): stop them where they run "
-                            "(Ctrl+C in `mod run`, or that client's mod_stop); `mod list` shows them"}
 
 
 def tool_args(pairs: list[str], arguments: str | None, schema: dict) -> dict:
@@ -226,14 +225,11 @@ async def call_tool(args, tools):
         print(json.dumps({'tools': [{'name': tool.name, 'description': tool.description,
                                      'input_schema': tool.input_schema,
                                      'read_only': bool(tool.annotations and tool.annotations.read_only_hint)}
-                                    for tool in dispatch.listed if tool.name not in NOT_ONE_SHOT]},
+                                    for tool in dispatch.listed]},
                          ensure_ascii=False, separators=(',', ':')))
         return 0
     if not args.name:
         usage('tool needs a tool name (tool --list names them)')
-        return 2
-    if args.name in NOT_ONE_SHOT:
-        usage(f'tool {args.name}: {NOT_ONE_SHOT[args.name]}')
         return 2
     schema = dispatch.schemas.get(args.name)
     if schema is None:
@@ -304,10 +300,12 @@ async def _command(args, tools, client) -> int:
             return 2
         answer = await tools.code_verb(args.command, verb_args, live=args.live, timeout=args.timeout,
                                        max_chars=args.max_chars)
-    elif args.command == 'mod' and args.mod_command == 'list':
-        answer = tools.mod_list()
+    elif args.command == 'mod' and args.mod_command == 'start':
+        answer = await tools.mod_start(args.mod_name, file=args.files, replace=args.replace)
+    elif args.command == 'mod' and args.mod_command == 'stop':
+        answer = await tools.mod_stop('*' if args.all else args.name)
     elif args.command == 'mod':
-        return await mod_run.run(tools, args.mods)
+        answer = await tools.mod_list(args.name)
     elif args.command == 'tool':
         answer = await call_tool(args, tools)
         if isinstance(answer, int):
@@ -384,11 +382,14 @@ def main(argv=None) -> int:
     utf8_output()
     if args.command == 'console':
         return console.run(args.prefix, args.pid, as_json=args.json, verbose=args.verbose)
-    if args.command == 'mod' and args.mod_command == 'run':
-        try:
-            args.mods = mod_run.plan(args.files, args.name)
-        except ValueError as error:
-            usage(str(error))
+    if args.command == 'mod' and args.mod_command == 'start':
+        args.mod_name = args.name or Path(args.files[-1]).stem
+        missing = [file for file in args.files if not Path(file).is_file()]
+        if missing:
+            usage(f'mod start: no file {missing[0]!r}')
             return 2
+    if args.command == 'mod' and args.mod_command == 'stop' and args.all == (args.name is not None):
+        usage('mod stop: give a name or --all')
+        return 2
     args.loaded_project = load_project(args)  # its lua/ joins the scripts describe lists
     return runtime.run(command(args))

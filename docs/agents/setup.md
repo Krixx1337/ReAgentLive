@@ -20,7 +20,7 @@ missing in **one message**:
    | Answer | Mode | Behaviour |
    |---|---|---|
    | safe changes (default) | `auto` | Writes values and calls functions, saying what each does; asks before patching code, read-only data, vtables, hook slots, or arming the game thread |
-   | never | `read-only` | MCP server runs with `--read-only` (no `lua_write`, no tick mods) |
+   | never | `read-only` | MCP server runs with `--read-only` (no `lua_write`, no `mod_start`; it can still stop mods) |
    | everything (offline target) | `bypass` | Acts without asking |
 
 4. **MCP client:** `claude-code` or `copilot` (`.mcp.json`), `cursor`

@@ -42,7 +42,8 @@ answers. The project's host notes win over this skill.
 - **Never guess** an op's or a library function's arguments: `describe`.
 - **A mod writes:** `mod_start` loads through the writing path, so it
   follows the same approval rule as `lua_write`; say what it changes each
-  tick and how `on_stop` puts it back before starting it.
+  tick and how `on_stop` puts it back before starting it. The agent then
+  runs it until a `mod_stop`, after your session ends too.
 
 ## The loop
 
@@ -82,9 +83,9 @@ raw keys; a decoded struct also reads by display name): compare through
 
 Use one when a change must hold every tick (a toggle, a value the game
 keeps resetting); a one-off write is `lua_write`. `mod_start` runs Lua
-defining `on_tick()` (optional `on_start()`, `on_stop()`) each tick, at
-most 2 at once; errors restart it, 3 turn it off; `mod_stop` runs
-`on_stop()`. Find objects (`unreal.pawn()`, `find`) in `on_start()`;
+defining `on_tick()` (optional `on_start()`, `on_stop()`) each game tick,
+in the agent until stopped, at most 4 at once; errors restart it, 3 turn
+it off; any client's `mod_stop` runs `on_stop()`. Find objects (`unreal.pawn()`, `find`) in `on_start()`;
 `on_tick()` only reads and calls them through proxies. Read
 [references/tick-mods.md](references/tick-mods.md) first.
 

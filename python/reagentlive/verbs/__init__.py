@@ -9,7 +9,7 @@ An engine module's verbs are functions of a Tools in its own package (engines.py
 through `answer` and `local_answer`. The code verbs (`code`: disasm, xrefs and the rest)
 run in the code helper on image snapshots (reagentlive.code). A host's own verbs come from its `--project`
 folder (verbs/project.py), each a project Lua file run like lua_read. Tick mods (`mod_start`, `mod_stop`,
-`mod_list`) run in this process (verbs/mods.py).
+`mod_list`) run in the agent; each verb is one call (verbs/mods.py).
 """
 from __future__ import annotations
 
@@ -72,9 +72,6 @@ class Tools:
         if out['stale']:
             if self.reload == 'off':
                 out['note'] = 'restart the MCP server to load the changed Python (it runs with --no-reload)'
-            elif self.mods.running():
-                out['note'] = ('the reload waits while tick mods run: mod_stop them, or call reload (it stops '
-                               'them, on_stop runs)')
             else:
                 out['note'] = 'reloads once no call runs (or call reload)'
         front = os.environ.get('REAGENTLIVE_FRONT')
@@ -85,8 +82,8 @@ class Tools:
         return out
 
     def worker_state(self) -> Answer:
-        """The front's `__state`: running mods (a reload waits for them) and the code identity."""
-        return self._json({'mods_running': len(self.mods.running()), 'code': self.code_report()})
+        """The front's `__state`: the code identity."""
+        return self._json({'code': self.code_report()})
 
     def answer(self, tool: str, outcome: Outcome, *, session: str | None, kept: bool, max_chars: int | None,
                 options: Options | None = None, rename: bool = False, more: str | None = None, **extra) -> Answer:
@@ -165,8 +162,7 @@ class Tools:
                            more=LOCAL_MORE)
 
     async def close(self):
-        """Ends the mods' loops (no on_stop) and the code helper, if one started."""
-        await self.mods.close()
+        """Ends the code helper, if one started (tick mods run in the agent and go on)."""
         await self.code.close()
 
     def _json(self, value, ok: bool = True) -> Answer:
@@ -176,42 +172,25 @@ class Tools:
         return self.answer(tool, Outcome(failed(0, error.kind, error.message), 0, None), session=None, kept=False,
                             max_chars=None)
 
-    async def mod_start(self, name: str, *, chunk: str | None = None, file=None) -> Answer:
-        """Starts a tick mod (verbs/mods.py) and answers after its first lap: its row, or the error that stopped it."""
+    async def _mod(self, tool: str, call) -> Answer:
         try:
-            started = await self.mods.start(name, chunk=chunk, file=file)
+            outcome = await call
         except CallFailed as error:
-            return self.refused('mod_start', error)
-        if isinstance(started, Outcome):
-            return self.answer('mod_start', started, session=None, kept=False, max_chars=None)
-        return self._json(started)
+            return self.refused(tool, error)
+        return self.answer(tool, outcome, session=None, kept=False, max_chars=None)
+
+    async def mod_start(self, name: str, *, chunk: str | None = None, file=None, replace: bool = False) -> Answer:
+        """Starts a tick mod in the agent (verbs/mods.py): its row once it left `starting`, or the error that
+        turned it off."""
+        return await self._mod('mod_start', self.mods.start(name, chunk=chunk, file=file, replace=replace))
 
     async def mod_stop(self, name: str) -> Answer:
-        """Stops a mod (cancel its loop, on_stop, close its session), or forgets an off one: its last row."""
-        try:
-            row, clean = await self.mods.stop(name)
-        except CallFailed as error:
-            return self.refused('mod_stop', error)
-        return self._json(row, clean)
+        """Stops a tick mod (any client's; '*' every one): its row once on_stop ended."""
+        return await self._mod('mod_stop', self.mods.stop(name))
 
-    def board_rows(self) -> list | None:
-        """The agent's board rows (reagentlive.board), or None with no agent or board to read. Read-only: no call."""
-        view = self.client.view
-        if view is None:
-            try:
-                view = self.client._status()
-            except (CallFailed, StatusError):
-                return None
-        try:
-            board = view.board()
-            return board.rows() if board is not None and board.header() is not None else None
-        except StatusError:
-            return None
-
-    def mod_list(self) -> Answer:
-        """Every mod this process runs or turned off (state, ticks run and skipped, per-tick cost, strikes, last
-        error, uptime), and the mods other clients run, from the agent's board."""
-        return self._json({'mods': self.mods.list(self.board_rows())})
+    async def mod_list(self, name: str | None = None) -> Answer:
+        """Every tick mod the agent runs or turned off, whoever started it: one call, not writing."""
+        return await self._mod('mod_list', self.mods.list(name))
 
     async def describe(self, filter: str | None = None, *, examples: bool = False, session: str | None = None,
                        timeout: float | None = None, max_chars: int | None = None) -> Answer:

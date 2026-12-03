@@ -25,6 +25,11 @@ line each.
 
 ### New
 
+- **Mods keep running:** the agent runs tick mods itself, so a mod goes on
+  after the AI session, MCP server or terminal that started it ends, until
+  any client stops it (`mod_stop`, a read-only server too). Up to 4 at
+  once; a loading screen pauses them instead of striking them out
+  ([tick mods](.claude/skills/reagentlive/references/tick-mods.md)).
 - **Watch everything live:** `python -m reagentlive console` shows every
   running agent (exe, uptime, tick armed, the mods' share of the tick, Lua
   memory), its sessions and tick mods (state, why one waits or went off,
@@ -39,16 +44,15 @@ line each.
   and the mod waits and retries instead of striking out, so it can start
   in a menu ([tick mods](.claude/skills/reagentlive/references/tick-mods.md)).
 - **Every MCP tool from the command line:** `python -m reagentlive tool
-  <name> key=value` (`tool --list` shows them), and `mod list` shows every
-  client's mods.
+  <name> key=value` (`tool --list` shows them).
 - **Edit arrays:** `unreal.set` takes a whole array as a Lua list, and
   `unreal.add`, `unreal.remove` and `unreal.unique` change one in place,
   within its capacity ([writes](.claude/skills/reagentlive/references/engine-calls-and-writes.md#writes)).
 
 ### Improved
 
-- **`mod_list` is live:** ticks update every second, with per-tick cost,
-  and mods another client runs show as `owner: other`.
+- **`mod_list` shows every mod** in the agent, whoever started it: state,
+  why it waits, strikes, restarts, ticks, cost and uptime.
 - **`status` lists every session** on the agent, from any client, with its
   owner, cost and note.
 - **Cheaper mods:** proxy field reads cost 2 to 5 times less, and
@@ -69,6 +73,12 @@ line each.
 - **Re-inject the agent** built from this release: the console, live
   `mod_list` and `status` sessions read its board, which older agents
   lack.
+- **`mod run` is gone:** use `mod start <file.lua>... [--name N]`, which
+  returns once the mod runs; `mod stop <name>` (or `--all`) and `mod list`
+  work from any terminal later. `mod_start` answers once the mod left
+  `starting` and takes `replace: true` instead of a stop first.
+- **Mods no longer end with their client:** stop them with `mod_stop`
+  when done; a reload or a server exit leaves them running.
 - **`run --file lib.lua -e chunk`** now runs the `-e` chunk first, as a
   preamble the files see: put setup in `-e`, the work in the file.
 - **`unreal.alive`** rechecks a held object with the engine every 250 ms,
