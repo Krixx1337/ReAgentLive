@@ -7,9 +7,11 @@ labels files whose confirmed names annotate the code tools. All three come from 
 
 Paths are relative to that file. `targets` (optional): the exe names (without .exe, any case) the names apply
 to; other agents get none. Without it, every agent. `enabled` false (a blind test), no `names` section, or an
-agent the names do not serve: none of them anywhere. The agent may still hold a names file it loaded (an
-earlier run wrote it): every chunk call and every mod a client starts then carries `NAMES_OFF`, which turns the
-library's names off in that session (`P.names_use(nil)`), so its results show raw names only.
+agent the names do not serve: the client sends and shows none of them. The agent may still hold a names file it
+loaded (an earlier run wrote it): every chunk call and every mod a client starts then carries `NAMES_OFF`, which
+turns the library's names off in that session (`P.names_use(nil)`), so its results show raw names only. A mod
+the agent starts from its folder has no client: it still uses `names.txt` when the file is there (the DLL alone
+is the player's product). `targets` reports the agent's `agent_rows` with names off too.
 
 The names map is a neutral file the host produces; ReAgentLive knows nothing of where its names came from:
 
