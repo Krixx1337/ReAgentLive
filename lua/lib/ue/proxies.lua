@@ -208,18 +208,21 @@ local function chain_field(entry, key, lower)
 end
 
 -- Every field of the type's chain, the most derived first, a name once (made
--- on demand: a miss's hints, pairs, a struct's warm-up).
+-- on demand: a short or display name, a miss's hints, pairs, a struct's
+-- warm-up; kept on the type's entry, never changed after).
 local function list_of(entry)
-  local out, seen = {}, {}
-  while entry do
-    for _, p in ipairs(entry.own) do
+  if entry.list then return entry.list end
+  local out, seen, at = {}, {}, entry
+  while at do
+    for _, p in ipairs(at.own) do
       if not seen[p.name] then
         seen[p.name] = true
         out[#out + 1] = p
       end
     end
-    entry = entry.super
+    at = at.super
   end
+  entry.list = out
   return out
 end
 

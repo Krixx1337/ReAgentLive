@@ -61,8 +61,10 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   second turns the mod off at once, no strikes. A map change gives
   `stale_ref` on the old refs, and the free restart runs `on_start()` to
   find them again. A failure at the session's memory cap (`session
-  memory`) restarts in a fresh session, without `on_stop()` (it cannot
-  run there): the mod's globals start over. Its text, `on_start()` and `on_stop()` each get 10 s at
+  memory`) restarts in a fresh session: the mod's globals start over.
+  At the soft cap `on_stop()` still runs first, closing the old session;
+  at the hard cap it is skipped, so `on_start()` may save the mod's own
+  values as originals. Its text, `on_start()` and `on_stop()` each get 10 s at
   most (then killed, a strike), counted only while they could run: a
   loading screen or a stalled frame pauses that clock.
 - **No game tick is a pause:** a mod runs on game-thread ticks only. Before

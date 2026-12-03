@@ -74,12 +74,13 @@ line each.
 - **Edit arrays:** `unreal.set` takes a whole array as a Lua list, and
   `unreal.add`, `unreal.remove` and `unreal.unique` change one, for
   elements that own no memory (structs the engine marks plain), and for
-  structs whose arrays and strings are given empty. `set` and `add` grow
+  structs whose arrays and strings are given empty (for `add`, `remove`
+  and `unique`, the existing elements' too). `set` and `add` grow
   an object's own array past its capacity through the game's own copy, no
   game function needed ([writes](.claude/skills/reagentlive/references/engine-calls-and-writes.md#writes)).
 - **Read a whole array at once:** `unreal.array_bytes(x, path)` gives
   every element's raw bytes in one read (316 elements in a quarter of a
-  millisecond), with the count and element size.
+  millisecond, 8 MiB at most), with the count and element size.
 
 ### Improved
 
@@ -117,7 +118,7 @@ line each.
 - **A session stuck over its memory cap closes:** a call with `close`
   always runs, and the session collects its garbage after a cap kill. A
   mod failing at the cap restarts in a fresh session instead of failing
-  three times in a second.
+  three times in a second; at the soft cap its `on_stop()` runs first.
 - **Every mod runs when the tick is busy:** calls take turns starting
   first once the tick budget is spent, instead of the newest mods
   waiting.

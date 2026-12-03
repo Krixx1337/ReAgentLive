@@ -67,6 +67,7 @@ local MaxElements = 256
 local DefaultElements = 16
 local MaxStringChars = 4096
 local MaxReadBytes = 16 << 20  -- element reads in one call
+local MaxArrayBytes = 8 << 20  -- unreal.array_bytes: one string, under a session's 12 MiB soft cap
 
 -- Scalar types: their unpack format and size.
 local Scalars = {
@@ -792,7 +793,7 @@ end
 
 -- unreal.array_bytes(x, path): every element of an array as one string of
 -- bytes (count elements of size bytes each, in order), then count and size:
--- one read for a whole array (16 MiB at most), to unpack with string.unpack
+-- one read for a whole array (8 MiB at most), to unpack with string.unpack
 -- at the offsets unreal.field gives. The path resolves first (may yield);
 -- the header and the elements are then read on one tick.
 function U.array_bytes(x, path)
@@ -811,8 +812,9 @@ function U.array_bytes(x, path)
     if num < 0 or max < num or (num > 0 and data == 0) then
       error(sformat('unreal.array_bytes: %s does not hold a valid array header', path), 0)
     end
-    if num * each > MaxReadBytes then
-      rl.limit(sformat('unreal.array_bytes: %s holds %d elements of %d bytes, past 16 MiB', path, num, each), 0)
+    if num * each > MaxArrayBytes then
+      rl.limit(sformat('unreal.array_bytes: %s holds %d elements of %d bytes, past its 8 MiB (one string under the '
+                       .. "session's soft memory cap); page it with unreal.entries", path, num, each), 0)
     end
     return num > 0 and mem.read(data, num * each) or '', num, each
   end)

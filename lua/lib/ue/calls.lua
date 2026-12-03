@@ -580,6 +580,33 @@ local function looked(prop, value, path, where)
   return out
 end
 
+-- The first array or string in an owning element's bytes (piece) that is
+-- not empty: its member path under name, or nil.
+local function filled_container(prop, piece, name, depth)
+  if prop.type ~= 'StructProperty' or not prop.struct or depth >= MaxStructDepth then return nil end
+  for _, m in ipairs(P.members(prop.struct)) do
+    local at = name .. '.' .. m.name
+    if (m.type == 'ArrayProperty' or m.type == 'StrProperty') and m.elem_size == 16 then
+      if ssub(piece, m.offset + 1, m.offset + m.size) ~= srep('\0', m.size) then return at end
+    elseif m.type == 'StructProperty' then
+      local inner = filled_container(m, ssub(piece, m.offset + 1, m.offset + m.size), at, depth + 1)
+      if inner then return inner end
+    end
+  end
+  return nil
+end
+
+-- add, remove and unique on owning elements send the kept elements again
+-- (the engine's copy), which takes their arrays and strings only empty.
+local function check_resent(inner, piece, path, i, where)
+  local filled = filled_container(inner, piece, sformat('%s[%d]', path, i), 0)
+  if filled then
+    error(sformat("%s: %s is not empty: %s sends the existing elements of %s again through the engine's copy, "
+                  .. 'which takes their arrays and strings only empty; unreal.set replaces the whole array '
+                  .. "(its elements' arrays and strings given empty)", where, filled, where, path), 0)
+  end
+end
+
 -- One element's bytes from a Lua value.
 local function element(inner, value, path, where)
   local ok, piece = pcall(pack_value, inner, value, path, 0, Element, 0)
@@ -697,6 +724,9 @@ function U.add(x, path, value)
       local now, at, size, grow = array_at(x, path, 'unreal.add')
       local piece = element(now.inner, v, path, 'unreal.add')
       local header, data, num, max, raw = array_now(at, size, path, 'unreal.add')
+      if grow and grow[4] then
+        for i = 0, num - 1 do check_resent(now.inner, ssub(raw, i * size + 1, (i + 1) * size), path, i, 'unreal.add') end
+      end
       return array_write(at, size, header, data, num, max, raw .. piece, path, 'unreal.add', grow)
     end)
   end)
@@ -704,12 +734,19 @@ function U.add(x, path, value)
   return count
 end
 
--- The elements of raw (size bytes each) kept by keep(piece, i), joined, and how many were dropped.
-local function filtered(raw, size, keep)
+-- The elements of raw (size bytes each) kept by keep(piece, i), joined, and
+-- how many were dropped. check: owning elements (grow[4]) are sent again,
+-- each kept one checked (check_resent).
+local function filtered(raw, size, keep, check)
   local out, dropped = {}, 0
   for i = 0, #raw // size - 1 do
     local piece = ssub(raw, i * size + 1, (i + 1) * size)
-    if keep(piece, i) then out[#out + 1] = piece else dropped = dropped + 1 end
+    if keep(piece, i) then
+      if check then check(piece, i) end
+      out[#out + 1] = piece
+    else
+      dropped = dropped + 1
+    end
   end
   return tconcat(out), dropped
 end
@@ -740,7 +777,7 @@ function U.remove(x, path, value)
       local kept, dropped = filtered(raw, size, function(p, i)
         if index then return i ~= index end
         return overlay(inner, piece, p, 0) ~= p
-      end)
+      end, grow and grow[4] and function(p, i) check_resent(inner, p, path, i, 'unreal.remove') end)
       return dropped, array_write(at, size, header, data, num, max, kept, path, 'unreal.remove', grow)
     end)
   end)
@@ -754,14 +791,14 @@ function U.unique(x, path)
   local ok, removed, count = pcall(function()
     array_at(x, path, 'unreal.unique')
     return P.atomic(function()
-      local _, at, size, grow = array_at(x, path, 'unreal.unique')
+      local now, at, size, grow = array_at(x, path, 'unreal.unique')
       local header, data, num, max, raw = array_now(at, size, path, 'unreal.unique')
       local seen = {}
       local kept, dropped = filtered(raw, size, function(p)
         if seen[p] then return false end
         seen[p] = true
         return true
-      end)
+      end, grow and grow[4] and function(p, i) check_resent(now.inner, p, path, i, 'unreal.unique') end)
       return dropped, array_write(at, size, header, data, num, max, kept, path, 'unreal.unique', grow)
     end)
   end)

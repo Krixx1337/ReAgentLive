@@ -139,7 +139,7 @@ return {hp = pawn.Health, x = loc.X, team = pawn.PlayerState.TeamId}
   arrays, sets and maps as `unreal.get` shapes them (`{count, rows, next?}`),
   frozen: not a list, so `#a` and `a[1]` raise (use `a.count`,
   `a.rows[i]`); 16 elements (every one: `unreal.array_bytes(pawn,
-  'Field')`, raw bytes in one read; decoded: `unreal.entries(pawn, 'Field', first, n)`;
+  'Field')`, raw bytes in one read, 8 MiB at most; decoded: `unreal.entries(pawn, 'Field', first, n)`;
   `n` pages that container only: containers nested in its rows keep 16
   unless its fifth argument gives `{elements}`; or read a nested one by
   its path, `'Field[3].Inner'`).
