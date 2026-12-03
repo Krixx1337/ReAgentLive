@@ -6,11 +6,9 @@ build) is read as a seqlock: magic and generation, the fields, then magic and
 generation again, retrying while a takeover writes. The tick fields (the
 counter, the last tick's kind and times) change every tick and are read whole,
 with no retry. Every field is naturally aligned, so each load is one x64 load,
-which is an acquire on x64. A view also maps the agent's board (`reagentlive.board`)
-and holds it, as it holds the status section.
+which is an acquire on x64.
 
-`agents()` finds every live agent by listing the session's named sections (the status sections are its
-discovery: the board is never needed).
+`agents()` finds every live agent by listing the session's named sections.
 """
 from __future__ import annotations
 
@@ -152,27 +150,8 @@ class StatusView:
             error = ctypes.get_last_error()
             self.close()
             raise StatusError(f'cannot map {self.name}: error {error}')
-        self._board = None
-        self.board_error: str | None = None   # why board() is None: no board, or one of another layout
-        self.board()   # held from now on: with released agent handles, clients keep both names alive
-
-    def board(self):
-        """The board beside this section (reagentlive.board.BoardView), mapped on first use; None when the
-        agent has none (yet)."""
-        if self._board is None and self._view:
-            from ..board import BoardError, BoardView
-            try:
-                self._board = BoardView(self.prefix, self.pid)
-                self.board_error = None
-            except BoardError as error:
-                self.board_error = str(error)
-                return None
-        return self._board
 
     def close(self):
-        if getattr(self, '_board', None) is not None:
-            self._board.close()
-            self._board = None
         if getattr(self, '_view', None):
             _k32.UnmapViewOfFile(self._view)
             self._view = None

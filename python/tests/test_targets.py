@@ -115,9 +115,9 @@ def test_live_lists_the_fake_with_its_exe_name(fakes):
     assert live(fake.prefix) == [Agent(fake.prefix, fake.pid, me())]
 
 
-def test_discovery_needs_no_board_and_skips_other_sections(fakes):
+def test_discovery_skips_other_sections(fakes):
     import mmap
-    fake = fakes(board=False, prefix=f'rl-test-{uuid.uuid4().hex[:8]}')   # a prefix with dashes
+    fake = fakes(prefix=f'rl-test-{uuid.uuid4().hex[:8]}')   # a prefix with dashes
     assert live(fake.prefix) == [Agent(fake.prefix, fake.pid, me())]
     assert (fake.prefix, fake.pid) in status.agents()
     # Another app's section that matches the name pattern holds no status header: not an agent.

@@ -38,8 +38,6 @@ line each.
   once; a loading screen or a stalled frame pauses them (their 10 s
   start and stop caps too) instead of striking them out
   ([tick mods](.claude/skills/reagentlive/references/tick-mods.md)).
-- **The agent's board:** any program can read the same live view from a
-  shared section, no connection needed ([protocol](docs/protocol.md#the-board)).
 - **A log of your mods:** each inject of a prebuilt DLL writes `log.txt`
   in the game's mods folder, in plain words: the mods found, the game
   tick, each mod's start, errors (with the line), restarts and stops. The
@@ -153,7 +151,8 @@ line each.
   read `log.txt` in the game's mods folder instead
   ([mods](docs/mods.md#the-log)), or `mod_list`. Delete `console.json`
   from your `.reagentlive` folder; setup no longer writes it, and Rich is
-  no longer installed.
+  no longer installed. The agent publishes no board section any more:
+  custom clients read `mod_list` or the status section.
 - **Fewer tools; a chunk does the rest.** The MCP tools are now
   `lua_read`, `lua_write`, `describe`, `targets`, `bytecode`, the code
   tools, `export_labels`, `export_layout`, `ida_workspace`, `sdk_dump`,
@@ -189,8 +188,8 @@ line each.
   several agents live, a call without `target` fails and lists them.
 - **CLI:** `--prefix` and `--pid` only filter; pick an agent with
   `--target`.
-- **Re-inject the agent** built from this release: the console, live
-  `mod_list` read its board, which older agents lack.
+- **Re-inject the agent** built from this release: clients find it by
+  its status section, and it writes `log.txt`.
 - **`mod_start` answers once the mod left `starting`** and takes
   `replace: true` instead of a stop first.
 - **Mods no longer end with their client:** stop them with `mod_stop`
@@ -206,9 +205,6 @@ line each.
 - **`rl.dict_get` and `rl.dict_keys` on a dict that is not loaded return
   nothing, and `rl.dict_search` returns `{}, false`,** instead of raising:
   check `rl.dict_size` to tell a missing dict from a missing key.
-- **Board layout 4:** a mod row has `overruns` and `start_us` instead of
-  ticks skipped, and no `held` state: update board readers
-  ([protocol](docs/protocol.md)).
 - **`unreal.alive`** rechecks a held object with the engine every 250 ms,
   not on every call; a pending-kill answer stays false.
 
@@ -219,7 +215,7 @@ line each.
   them: `tonumber(row.offset:sub(2))` for a number.
 - **`ue.call` and `ue.call_pure`** return a third value, the string
   outputs' texts by parameter offset.
-- **Agents are found by their status sections, not their boards;** the
+- **Agents are found by their status sections;** the
   status section carries the uptime. A `targets` row's `mods` comes with
   `modules` from the short call (a busy agent has none). Custom clients:
   status protocol major 2 ([protocol](docs/protocol.md)).

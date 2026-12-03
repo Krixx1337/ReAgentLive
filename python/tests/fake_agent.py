@@ -18,10 +18,7 @@ mirrored here. It keeps the real agent's rules where they are cheap
   past either the connection is dropped), the 8 MiB request cap (`limit`),
   an id still in flight (`agent`), and the 2 MiB unsent cap that paces sending;
 - takeover writes the stop request, the old agent's acknowledgement, then
-  the next generation;
-- a board beside the section (`FakeBoard`, laid out as `board.h` says), whose
-  rows and events a test sets; a new generation rewrites its header and frees
-  its rows, as the agent does.
+  the next generation.
 
 Behaviour is scripted per chunk text: `fake.on(chunk, handler)` with `async
 def handler(request, conn)` returning the value, an `Error`, an envelope dict
@@ -58,84 +55,6 @@ NO_ANSWER = object()
 class Error:
     def __init__(self, kind, message, **fields):
         self.body = {'kind': kind, 'message': message, **fields}
-
-
-BOARD_MAGIC = 0x64624C52
-BOARD_HEADER, BOARD_ROW, BOARD_EVENT = 96, 328, 256
-BOARD_EVENTS_AT = BOARD_HEADER + 16 * BOARD_ROW
-BOARD_BYTES = BOARD_EVENTS_AT + 256 * BOARD_EVENT
-# mod_*: a tick mod's session showing its mod's state.
-BOARD_STATES = {'queued': 1, 'running': 2, 'idle': 3, 'closing': 4, 'mod_starting': 5, 'mod_running': 6,
-                'mod_waiting': 7, 'mod_paused': 8, 'mod_stopping': 9, 'mod_off': 10, 'mod_held': 11}
-BOARD_KINDS = {'agent': 1, 'call_failed': 2, 'session_open': 3, 'session_close': 4, 'note': 5, 'mod': 6}
-
-
-class FakeBoard:
-    """`Local\\<prefix>-<pid>-board<layout>`, written with the agent's seqlocks (docs/protocol.md, "The board").
-    A layout other than 4 stands for another build's board (only its header's first words are meant)."""
-
-    def __init__(self, prefix, pid, layout=4):
-        self.name = f'Local\\{prefix}-{pid}-board{layout}'
-        self.layout = layout
-        self.section = mmap.mmap(-1, BOARD_BYTES, tagname=self.name)
-        self.next = 1
-
-    def _put(self, fmt, offset, *values):
-        struct.pack_into(fmt, self.section, offset, *values)
-
-    def _lock(self, offset):
-        return struct.unpack_from('<I', self.section, offset)[0]
-
-    def live(self, pid, generation, agent_id, tick_budget_us=8000, lua_cap_bytes=256 << 20):
-        self._put('<I', 0, 0)
-        for slot in range(16):
-            self.free(slot)
-        self._put('<9I', 4, self.layout, BOARD_BYTES, pid, generation, agent_id, 0, 0, 16, 256)
-        self._put('<QQQQIII', 40, self.next, int(_tick_count()), 0, lua_cap_bytes, tick_budget_us, 0, 0)
-        self._put('<I', 0, BOARD_MAGIC)
-
-    def counts(self, connections, sessions):
-        self._put('<II', 24, connections, sessions)
-
-    def agent(self, lua_bytes, mods, mod_cost_us):
-        self._put('<Q', 56, lua_bytes)
-        self._put('<II', 76, mods, mod_cost_us)
-
-    def row(self, slot, name, state='idle', owner=1, calls=1, ticks=0, last_tick=0, cost=(0, 0, 0), note='',
-            strikes=0, restarts=0, overruns=0, start_us=0, started_ms=0, reason=''):
-        at = BOARD_HEADER + slot * BOARD_ROW
-        lock = self._lock(at)
-        self._put('<I', at, lock | 1)
-        self._put('<IQQQQIIIHH', at + 4, BOARD_STATES[state], owner, calls, ticks, last_tick, *cost, strikes,
-                  restarts)
-        self.section[at + 56:at + 120] = name.encode()[:63].ljust(64, b'\0')
-        self.section[at + 120:at + 216] = note.encode()[:95].ljust(96, b'\0')
-        self._put('<IIQ', at + 216, overruns, start_us, started_ms)
-        self.section[at + 232:at + 328] = reason.encode()[:95].ljust(96, b'\0')
-        self._put('<I', at, (lock | 1) + 1)
-
-    def free(self, slot):
-        at = BOARD_HEADER + slot * BOARD_ROW
-        lock = self._lock(at)
-        self._put('<I', at, lock | 1)
-        self.section[at + 4:at + BOARD_ROW] = bytes(BOARD_ROW - 4)
-        self._put('<I', at, (lock | 1) + 1)
-
-    def push(self, kind, text, session='', tick=0):
-        seq = self.next
-        self.next += 1
-        self._put('<Q', 40, self.next)
-        at = BOARD_EVENTS_AT + (seq % 256) * BOARD_EVENT
-        lock = self._lock(at)
-        self._put('<I', at, lock | 1)
-        self._put('<IQQQ', at + 4, BOARD_KINDS[kind], seq, tick, int(_tick_count()))
-        self.section[at + 32:at + 96] = session.encode()[:63].ljust(64, b'\0')
-        self.section[at + 96:at + 256] = text.encode()[:159].ljust(160, b'\0')
-        self._put('<I', at, (lock | 1) + 1)
-        return seq
-
-    def close(self):
-        self.section.close()
 
 
 class Request:
@@ -362,12 +281,11 @@ class FakeConn(asyncio.Protocol):
 
 
 class FakeAgent:
-    def __init__(self, tick_ms: float = 5, prefix: str | None = None, board: bool = True):
+    def __init__(self, tick_ms: float = 5, prefix: str | None = None):
         self.prefix = prefix or f'rltest-{uuid.uuid4().hex[:10]}'
         self.pid = os.getpid()
         self.section_name = f'Local\\{self.prefix}-{self.pid}'
         self.section = mmap.mmap(-1, 360, tagname=self.section_name)
-        self.board = FakeBoard(self.prefix, self.pid) if board else None
         self.tick_ms = tick_ms
         self.tick = 0
         self.frozen = False
@@ -410,8 +328,6 @@ class FakeAgent:
     async def _live(self, generation, listen=True):
         self.generation = generation
         self.write_header(self.endpoint)
-        if self.board is not None:
-            self.board.live(self.pid, generation, self.agent_id)
         if listen:
             generation = self.generation
             self.servers = await self.loop.start_serving_pipe(lambda: FakeConn(self, generation),
@@ -489,5 +405,3 @@ class FakeAgent:
             self.thread.join(5)
             self.loop.close()
             self.section.close()
-            if self.board is not None:
-                self.board.close()
