@@ -61,9 +61,9 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   loading screen or a stalled frame pauses that clock.
 - **No game tick is a pause:** a mod runs on game-thread ticks only. Before
   the tick is armed, a disarmed tick or a loading screen shows the mod
-  `paused` (no strike) with why in `paused` (`tick not armed: ...` or
-  `no game tick`); it starts or resumes with the ticks. On a host with no
-  game tick (the core DLL) mods stay paused.
+  `paused` (no strike) with why in `paused` (`arming: ...`, `tick not
+  armed: ...` or `no game tick`); it starts or resumes with the ticks. On
+  a host with no game tick (the core DLL) mods stay paused.
 - **Not ready is no strike:** when what the mod needs is not there yet (no
   pawn: loading, a menu), return `'not_ready'` (and a reason) from
   `on_start()` or `on_tick()`, never raise. The mod goes `waiting` and

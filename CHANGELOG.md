@@ -76,6 +76,9 @@ line each.
   `unreal.player_controller()` when a call's deadline is under its share of
   the tick: they yield in time.
 - **`unreal.set` errors** name `unreal.set`, not `unreal.call`.
+- **No more frame hitch on a new session:** its first call compiled the
+  whole shipped library in one frame (about 5 ms) before running; it now
+  compiles over a couple of frames within the tick budget.
 
 ### Breaking
 
@@ -91,9 +94,9 @@ line each.
 - **`run --file lib.lua -e chunk`** now runs the `-e` chunk first, as a
   preamble the files see: put setup in `-e`, the work in the file.
 - **Mods run on game ticks only, from the start:** before the game tick
-  is armed a new mod shows `paused` with why (`paused`: `tick not armed:
-  ...`) instead of running off the game thread; arm it (`game_thread`) and
-  it starts. On the core DLL, which has no game tick, mods stay paused.
+  is armed a new mod shows `paused` with why (`paused`: `arming: ...` or
+  `tick not armed: ...`) instead of running off the game thread; arm it
+  (`game_thread`) and it starts. On the core DLL, which has no game tick, mods stay paused.
 - **`unreal.alive`** rechecks a held object with the engine every 250 ms,
   not on every call; a pending-kill answer stays false.
 
