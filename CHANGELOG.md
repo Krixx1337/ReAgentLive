@@ -239,7 +239,10 @@ line each.
   display names from `mods/<exe>/names.txt`, which the MCP server writes
   from the project's `names.map` ([host names](docs/host-names.md)). A
   changed map needs a re-inject; mods get no native members. `targets`
-  `names` shows `file` (the names file's rows) instead of `map`.
+  `names` shows `agent_rows` (the rows the agent holds) and `file_rows`
+  (the names file's now; a different count: re-inject) instead of `map`.
+  Names off (`enabled: false`, or a game outside `names.targets`) hides
+  the names file's names from chunks and from mods a client starts.
 
 ## 0.8.0
 

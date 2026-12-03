@@ -436,6 +436,7 @@ function U.native_line(x, offset, text)
   return out
 end
 
--- The agent's names (the dict the agent loads from its names file), on whenever held.
+-- The agent's names (the dict the agent loads from its names file), on whenever held. A client whose host
+-- has names off turns them off again after this (P.names_use(nil), its NAMES_OFF).
 P.NamesId = 'names'
 if dict_size and dict_size(P.NamesId) then P.names_use(P.NamesId) end

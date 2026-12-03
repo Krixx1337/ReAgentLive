@@ -127,6 +127,20 @@ def test_discovery_needs_no_board_and_skips_other_sections(fakes):
         assert live(other) == [] and all(prefix != other for prefix, _ in status.agents())
     finally:
         stranger.close()
+    # One whose pages are only reserved (SEC_RESERVE) is never read: reading it would fault this process.
+    import ctypes
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    k32.CreateFileMappingW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+                                       ctypes.c_uint32, ctypes.c_wchar_p]
+    k32.CreateFileMappingW.restype = ctypes.c_void_p
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    reserved = k32.CreateFileMappingW(ctypes.c_void_p(-1), None, 0x04 | 0x4000000, 0, 1 << 20,   # PAGE_READWRITE, SEC_RESERVE
+                                      f'Local\\{other}-{os.getpid()}')
+    assert reserved
+    try:
+        assert live(other) == []
+    finally:
+        k32.CloseHandle(reserved)
 
     async def body(mcp):
         return await mcp.call_tool('targets', {})
@@ -340,11 +354,11 @@ def test_the_project_names_apply_only_where_it_serves(fakes, monkeypatch):
     assert named == [pool.names] and published == [me()]   # its names file, for the game's next agent
 
 
-def test_targets_counts_the_agents_names_file(fakes, tmp_path):
+def test_targets_counts_the_agents_names_and_its_names_file(fakes, tmp_path):
     from reagentlive import names
     from reagentlive.verbs import MODULES_CHUNK
     fake = fakes()
-    answering(fake, {'modules': [], 'mods': 0}, MODULES_CHUNK)
+    answering(fake, {'modules': [], 'mods': 0, 'names': 3}, MODULES_CHUNK)   # loaded an older file
     path = pathlib.Path(names.names_file(me()))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('_a\tA\n_b\tB\n', encoding='utf-8')
@@ -356,7 +370,7 @@ def test_targets_counts_the_agents_names_file(fakes, tmp_path):
         finally:
             await pool.close()
     [row] = asyncio.run(go())
-    assert row['names'] == {'file': 2}
+    assert row['names'] == {'agent_rows': 3, 'file_rows': 2}
 
 
 def test_a_read_only_server_takes_target_and_still_serves_no_lua_write(fakes):

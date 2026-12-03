@@ -6,7 +6,10 @@ labels files whose confirmed names annotate the code tools. All three come from 
               "targets": ["Game"]}
 
 Paths are relative to that file. `targets` (optional): the exe names (without .exe, any case) the names apply
-to; other agents get none. Without it, every agent. `enabled` false (a blind test) exposes none of them anywhere and sends nothing.
+to; other agents get none. Without it, every agent. `enabled` false (a blind test), no `names` section, or an
+agent the names do not serve: none of them anywhere. The agent may still hold a names file it loaded (an
+earlier run wrote it): every chunk call and every mod a client starts then carries `NAMES_OFF`, which turns the
+library's names off in that session (`P.names_use(nil)`), so its results show raw names only.
 
 The names map is a neutral file the host produces; ReAgentLive knows nothing of where its names came from:
 
@@ -40,6 +43,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 from dataclasses import dataclass, field
 
 from . import paths
@@ -50,6 +54,8 @@ IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 ROW_NAME_KEYS = ('name', 'field')
 MEMBER_LINE = re.compile(r'^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)$')
 NAMES_FILE = 'names.txt'   # in <home>/mods/<exe>/: the agent's names (its dict `names`)
+# What a session runs after the library when the host's names are off for its agent: no display names in it.
+NAMES_OFF = 'local P = unreal and unreal._\nif P and P.names_use then P.names_use(nil) end\n'
 CONTROL = re.compile(r'[\x00-\x1f]')
 
 
@@ -300,8 +306,10 @@ class HostNames:
 
     def publish(self, exe: str | None) -> str | None:
         """Writes the map to exe's names file (names_file) when its text differs, so an agent injected later
-        loads it; once per map version and exe. The path written, or None (no exe, no map, an empty or broken
-        map, the same text there, or a write that failed)."""
+        loads it; once per map version and exe. It overwrites whatever names file that exe had (on a dev machine
+        the host's map is the one source), through a temporary file in the same folder replaced in one step. The
+        path written, or None (no exe, no map, an empty or broken map, the same text there, or a write that
+        failed)."""
         if not exe or self.map is None:
             return None
         text = self.map.text()
@@ -316,12 +324,19 @@ class HostNames:
                     return None
         except (OSError, UnicodeDecodeError):
             pass
+        temporary = None
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path + '.tmp', 'w', encoding='utf-8', newline='') as handle:
+            descriptor, temporary = tempfile.mkstemp(prefix=NAMES_FILE + '.', suffix='.tmp', dir=os.path.dirname(path))
+            with open(descriptor, 'w', encoding='utf-8', newline='') as handle:
                 handle.write(text)
-            os.replace(path + '.tmp', path)
+            os.replace(temporary, path)
         except OSError:
+            if temporary is not None:
+                try:
+                    os.remove(temporary)
+                except OSError:
+                    pass
             return None
         return path
 
@@ -486,5 +501,5 @@ def load(folder: str) -> HostNames | None:
     return host
 
 
-__all__ = ['CONFIG', 'NAMES_FILE', 'Entry', 'HostNames', 'Member', 'NameMap', 'NamesError', 'NativeFile', 'bare',
+__all__ = ['CONFIG', 'NAMES_FILE', 'NAMES_OFF', 'Entry', 'HostNames', 'Member', 'NameMap', 'NamesError', 'NativeFile', 'bare',
            'file_rows', 'find_config', 'load', 'lua_text', 'names_file']

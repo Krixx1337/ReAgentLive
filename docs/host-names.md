@@ -17,12 +17,16 @@ one above it), paths relative to that file:
 
 `enabled` is required and switches all three.
 An optional `"targets": ["Game"]` lists the exe names (without `.exe`) the
-names apply to; without it they serve every agent. With `false` (a blind test)
-nothing about names is sent or shown: no display names, no native members,
-no `unreal.native_line` result, no labels on code tools (delete a names file
-already written). `targets` shows the counts under `names` (`file`: the
-agent's names file rows; native members) for a live agent; bad lines are
-reported there too. Files are read again when they change.
+names apply to; without it they serve every agent. With `false` (a blind test),
+and for an agent the names do not serve, nothing about names is sent or
+shown: no display names, no native members, no `unreal.native_line` result,
+no labels on code tools. An agent that loaded a names file anyway (written
+by an earlier run) holds it, but every chunk call and every mod the client
+starts turns its names off first. `targets` shows the counts under `names`
+for a live agent (`agent_rows`: the rows the agent holds; `file_rows`: its
+names file's rows now, so a different count means re-inject; native
+members); bad lines are reported there too. Files are read again when they
+change.
 
 ## Names map
 
@@ -47,7 +51,7 @@ named run's compare.
 The map reaches the target as one file beside its mods,
 `~/.reagentlive/mods/<exe>/names.txt` (`REAGENTLIVE_HOME` moves it): the
 host writes it from the map for each `targets` exe and for each agent the
-names serve. An agent loads it once, at its first call or mod, and keeps
+names serve, replacing the file that is there. An agent loads it once, at its first call or mod, and keeps
 it for its life, so chunks, mods a client starts and mods dropped in the
 folder all see the same names. A changed map reaches a new agent
 (re-inject). Ship the file with a mod and a player gets the names with no

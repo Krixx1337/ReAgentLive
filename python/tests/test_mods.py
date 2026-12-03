@@ -17,6 +17,7 @@ from reagentlive.log import CallLog
 from reagentlive.mcp import build
 from reagentlive.verbs import Tools
 from reagentlive.verbs.targets import Pool
+from reagentlive.names import NAMES_OFF
 from reagentlive.verbs.mods import LIST_CHUNK, START_CHUNK, STOP_CHUNK
 
 MOD = 'function on_tick() end'
@@ -67,7 +68,11 @@ def test_start_is_one_writing_call_carrying_the_mods_files(fake, tmp_path):
     assert request.body['mutating'] is True and request.session is None
     name, files, chunk, opts, wait_us = request.args
     assert (name, chunk, opts, wait_us) == ('fly', 'X = 2', {'replace': True}, 20_000_000)
-    assert len(files) == 2   # no library, no prelude: a mod runs as it would from the mods folder
+    # No library, no prelude: a mod runs as it would from the mods folder, but with the host's names off
+    # (none configured here) its session turns the agent's names off first.
+    assert [file['name'] for file in files[:1]] == ['names-off'] and files[0]['text'] == NAMES_OFF
+    files = files[1:]
+    assert len(files) == 2
     assert files[0]['name'].endswith('helper.lua') and files[1]['name'].endswith('fly.lua')
     assert files[0]['text'] == 'H = 1' and files[1]['text'] == MOD
 

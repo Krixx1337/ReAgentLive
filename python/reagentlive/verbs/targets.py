@@ -154,13 +154,14 @@ def summary(agent: Agent) -> dict:
 
 
 def names_count(agent: Agent, names) -> dict:
-    """The agent's names in short: the rows of its names file (`file`, what the agent loads) and, with the host's
-    names (a names.HostNames, or None), the map's error and the native members. Never raises."""
+    """The agent's names in short, from disk: the rows of its exe's names file now (`file_rows`; the agent's own
+    count, `agent_rows`, comes from its modules call) and, with the host's names (a names.HostNames, or None), the
+    map's error and the native members. Never raises."""
     out = {}
     try:
         rows = names_module.file_rows(agent.name) if agent.name else None
         if rows is not None:
-            out['file'] = rows
+            out['file_rows'] = rows
         if names is not None and names.map is not None:
             names.map.fresh()
             if names.map.error:
@@ -268,7 +269,8 @@ class Pool:
 
     async def targets(self) -> list[dict]:
         """Every live agent's summary row; a live one adds its modules' state, its tick mods' count (`mods`)
-        and, where the host's names apply, their counts. The modules calls run at once, each within TARGETS_TIMEOUT, so the answer comes in
+        and its names: `agent_rows` (the rows the agent holds), `file_rows` (its names file now: a different
+        count means the agent loaded an older file, re-inject) and, where the host's names apply, their counts. The modules calls run at once, each within TARGETS_TIMEOUT, so the answer comes in
         about that time however many agents are busy; an agent with a stale tick is not asked. A row whose call
         did not answer keeps `modules: {"unknown": why}`."""
         rows, asks = [], []
@@ -292,6 +294,8 @@ class Pool:
             for (row, _), answer in zip(asks, answers):
                 if isinstance(answer, dict) and 'modules' in answer:
                     row['modules'], row['mods'] = answer['modules'], answer.get('mods')
+                    if isinstance(answer.get('names'), int):
+                        row.setdefault('names', {})['agent_rows'] = answer['names']
                 else:
                     row['modules'] = answer
         return rows

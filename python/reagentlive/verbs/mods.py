@@ -4,7 +4,8 @@ only starts, stops and lists them, one call each.
 A mod is Lua (files and/or a chunk) that defines `on_tick()`, and optionally `on_start()` and `on_stop()`.
 `start` sends the mod's files as arguments of `rl.mod_start` (the agent loads them into the mod's session
 `mod:<name>`, after the shipped library it embeds and with its names file's names, as a mod a player drops in
-its folder runs), then yields until the mod leaves `starting`:
+its folder runs; with the host's names off, `names.NAMES_OFF` goes first), then yields until the mod leaves
+`starting`:
 its row (running, waiting or paused), or off with the error that stopped it. A mod outlives the client
 that started it; any client, a read-only one too, lists and stops any mod.
 """
@@ -14,6 +15,7 @@ import re
 
 from ..client.client import Client, Outcome, Source, read_sources
 from ..client.connection import CallFailed
+from ..names import NAMES_OFF
 
 NAME = re.compile(r'[A-Za-z0-9_.-]{1,32}')
 START_WAIT_S = 20.0   # the most `start` waits for the mod to leave `starting`
@@ -52,11 +54,13 @@ def _name(name, star: bool = False) -> str:
 class Mods:
     def __init__(self, client: Client, *, start_wait: float = START_WAIT_S, stop_wait: float = STOP_WAIT_S):
         self.client, self.start_wait, self.stop_wait = client, start_wait, stop_wait
+        self.names_off = True   # the host's names are off for this agent (Tools.use_names)
 
-    @staticmethod
-    def files(sources: list[Source]) -> list[dict]:
-        """What the mod's session loads after the agent's own library: the mod's files alone."""
-        return [{'name': source.name, 'text': source.text} for source in sources]
+    def files(self, sources: list[Source]) -> list[dict]:
+        """What the mod's session loads after the agent's own library: the mod's files, after NAMES_OFF when
+        the host's names are off."""
+        off = [{'name': 'names-off', 'text': NAMES_OFF}] if self.names_off else []
+        return off + [{'name': source.name, 'text': source.text} for source in sources]
 
     async def start(self, name, *, chunk: str | None = None, file=None, replace: bool = False) -> Outcome:
         """One writing call: the mod's row once it left `starting` (an off row: the outcome fails)."""

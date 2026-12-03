@@ -162,8 +162,11 @@ def test_the_server_sends_the_natives_and_renames_results(fake, host):
 
 
 def test_names_off_exposes_nothing(fake):
+    seen = []
+
     async def get(request, conn):
-        return {'_aaa': 75, 'files': [f['name'] for f in request.body.get('files', [])]}
+        seen.append({f['name']: f['text'] for f in request.body.get('files', [])})
+        return {'_aaa': 75}
     fake.on(GET, get)
 
     async def body(mcp):
@@ -171,7 +174,8 @@ def test_names_off_exposes_nothing(fake):
     got = mcp_session(fake, None, body)
     value = json.loads(got.content[0].text)
     assert 'names' not in value and '_aaa' in value
-    assert 'prelude' not in value['files']
+    # A names file the agent loaded anyway (an earlier run wrote it) is turned off in the call's session.
+    assert seen[0]['prelude'] == names.NAMES_OFF and 'P.names_use(nil)' in names.NAMES_OFF
 
 
 def test_the_names_file_holds_the_map_as_dict_rows(host):
@@ -187,6 +191,7 @@ def test_the_names_file_holds_the_map_as_dict_rows(host):
     write(pathlib.Path(host.map.path), {'names': {'_r1': 'One'}})
     assert host.publish('game').lower() == path.lower() and names.file_rows('Game') == 1   # a changed map: written again
     assert host.publish(None) is None
+    assert sorted(path.name for path in pathlib.Path(path).parent.iterdir()) == ['names.txt']   # no temporary left
 
 
 def test_the_natives_prelude(host):

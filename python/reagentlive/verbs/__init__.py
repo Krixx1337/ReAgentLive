@@ -22,6 +22,7 @@ from dataclasses import dataclass, replace
 
 from .. import ida_workspace as ida_workspace_module
 from .. import identity, scripts
+from ..names import NAMES_OFF
 from ..budget import DEFAULT_MAX_CHARS, DEFAULT_OPTIONS, Options, render
 from ..client.client import Client, Outcome, convert_args, failed
 from ..client.connection import CallFailed
@@ -31,7 +32,7 @@ from .mods import Mods
 
 DESCRIBE_CHUNK = 'local filter, options = ...\nreturn rl.describe(filter, options)'
 # The targets call: the agent's modules (no op name holds '?') and the count of tick mods it lists.
-MODULES_CHUNK = "return {modules = rl.describe('?').modules, mods = #rl.mods()}"
+MODULES_CHUNK = "return {modules = rl.describe('?').modules, mods = #rl.mods(), names = rl.dict_size('names')}"
 STATUS_TIMEOUT = 3.0
 LOCAL_MORE = 'its value is built here, never kept as `last`'   # A cut local verb's digest: no session to refine in.
 
@@ -63,6 +64,10 @@ def code_report(loaded: identity.Loaded | None, reload: str) -> dict | None:
     return out
 
 
+def _names_off() -> str:
+    return NAMES_OFF
+
+
 class Tools:
     def __init__(self, client: Client, log: CallLog | None = None, *, max_chars: int = DEFAULT_MAX_CHARS,
                  options: Options = DEFAULT_OPTIONS, helper=None, cache=None):
@@ -76,13 +81,16 @@ class Tools:
         self.loaded: identity.Loaded | None = None   # the Python this process loaded (targets' `code`)
         self.reload = 'off'                          # 'auto' under the reloading front (mcp/front.py)
         self.names = None                            # the host's names (names.HostNames), when on
+        self.client.prelude = _names_off             # off until use_names turns them on
 
     def use_names(self, host):
         """Turns the host's names on (a names.HostNames) or off (None): the native members every chunk call
         carries, display names in results and error messages, the SDK file's readable names and the code tools'
-        labels. The target's own display names come from its names file (names.py)."""
+        labels. The target's own display names come from its names file (names.py); off, every chunk call and
+        every mod this client starts turns them off in its session (names.NAMES_OFF)."""
         self.names = host
-        self.client.prelude = host.prelude if host is not None else None
+        self.client.prelude = host.prelude if host is not None else _names_off
+        self.mods.names_off = host is None
         self.code.labels = host.labels if host is not None else []
 
     def code_report(self) -> dict | None:
@@ -217,8 +225,9 @@ class Tools:
         return self.answer('describe', outcome, session=session or None, kept=False, max_chars=max_chars)
 
     async def modules(self, timeout: float = STATUS_TIMEOUT) -> list | dict | None:
-        """The agent's modules and their state, and its tick mods' count, from a short call (the targets rows'
-        `modules` and `mods`): {"modules", "mods"}, or {"error"}."""
+        """The agent's modules and their state, its tick mods' count and the rows of its names dict, from a
+        short call (the targets rows' `modules`, `mods` and `names.agent_rows`): {"modules", "mods", "names"?}, or
+        {"error"}."""
         try:
             outcome = await self.client.run(chunk=MODULES_CHUNK, timeout=timeout)
         except CallFailed as error:

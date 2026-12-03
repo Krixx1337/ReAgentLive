@@ -37,6 +37,15 @@ FILE_MAP_READ = 0x0004
 SYNCHRONIZE = 0x00100000
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 WAIT_TIMEOUT = 0x102
+MEM_COMMIT = 0x1000
+
+
+class _MemoryInfo(ctypes.Structure):
+    """MEMORY_BASIC_INFORMATION (64-bit)."""
+    _fields_ = [('BaseAddress', ctypes.c_void_p), ('AllocationBase', ctypes.c_void_p),
+                ('AllocationProtect', wintypes.DWORD), ('PartitionId', wintypes.WORD), ('RegionSize', ctypes.c_size_t),
+                ('State', wintypes.DWORD), ('Protect', wintypes.DWORD), ('Type', wintypes.DWORD)]
+
 
 if sys.platform == 'win32':
     # Our own WinDLL: argtypes set here never clash with another library's use of
@@ -48,6 +57,8 @@ if sys.platform == 'win32':
     _k32.MapViewOfFile.restype = ctypes.c_void_p
     _k32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
     _k32.UnmapViewOfFile.restype = wintypes.BOOL
+    _k32.VirtualQuery.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MemoryInfo), ctypes.c_size_t]
+    _k32.VirtualQuery.restype = ctypes.c_size_t
     _k32.CloseHandle.argtypes = [wintypes.HANDLE]
     _k32.CloseHandle.restype = wintypes.BOOL
     _k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
@@ -337,15 +348,20 @@ def process_name(pid: int) -> str | None:
 
 def _is_agent(name: str) -> bool:
     """Whether the section `name` (listed, so without `Local\\`) holds an agent's status header: other apps'
-    sections can match the name pattern."""
+    sections can match the name pattern, so the view is read only when it is committed and holds a whole status
+    section (a reserved-only or short foreign section must not fault this process)."""
     mapping = _k32.OpenFileMappingW(FILE_MAP_READ, False, 'Local\\' + name)
     if not mapping:
         return False
     try:
-        view = _k32.MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 4)
+        view = _k32.MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, SECTION_BYTES)
         if not view:
             return False
         try:
+            info = _MemoryInfo()
+            if not _k32.VirtualQuery(view, ctypes.byref(info), ctypes.sizeof(info)) or info.State != MEM_COMMIT or \
+                    info.RegionSize < SECTION_BYTES:
+                return False
             return ctypes.c_uint32.from_address(view).value == MAGIC
         finally:
             _k32.UnmapViewOfFile(view)
