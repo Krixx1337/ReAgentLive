@@ -687,7 +687,7 @@ class CodeTools:
             entry = dict(module)
             snap = snapshots.get(module['base'])
             if snap is not None:
-                entry.update(image=snap.path, key=snap.key)
+                entry['image'] = snap.path
             entries.append(entry)
         pieces = list(pieces) + await self._refresh(list(snapshots.values()), notices)
         ranges, live_used = await self._live(verb, args, modules, wanted, live, notices, pieces)
@@ -828,36 +828,6 @@ class CodeTools:
                 notices.append(f'labels: a new build of {snap.module}: ported {result["ported"]} names from older '
                                f'builds into {path} ({result["missing"]} missing, {result["ambiguous"]} ambiguous)')
         return done
-
-    async def label_names(self, addresses, notices: list[str]) -> dict[int, str]:
-        """The label names of addresses outside the code verbs (peek's values), as `_known` gives them. A module
-        is snapshotted (once per build) only when a labels file holds a signed row of its name at one of the
-        addresses, so a call that shows none costs one modules read."""
-        addresses = {a for a in addresses if isinstance(a, int) and not isinstance(a, bool)}
-        if not self.labels or not addresses:
-            return {}
-        rows = []
-        for path in self.labels:
-            try:
-                with open(path, encoding='utf-8') as handle:
-                    rows += [row for row in map(json.loads, filter(str.strip, handle)) if isinstance(row, dict)]
-            except (OSError, ValueError):
-                continue
-        modules = await self._value(MODULES_CHUNK)
-        snapshots = []
-        for module in modules:
-            base, size, name = module['base'], module['size'], str(module['name']).lower()
-            inside = {a - base for a in addresses if base <= a < base + size}
-            if not inside or not any('sig' in row and str(row.get('module', '')).lower() == name
-                                     and _number(row.get('rva')) in inside for row in rows):
-                continue
-            try:
-                snapshots.append(await self.cache.get(self.client, base))
-            except CopyFailed as error:
-                notices.append(f'labels: no snapshot of {module["name"]} ({error.message}); no names from it')
-        if not snapshots:
-            return {}
-        return await self._known([f'{a:#x}' for a in sorted(addresses)], snapshots, notices)
 
     async def call(self, verb: str, args: dict | None = None, *, live=None, timeout: float | None = None,
                    max_chars: int | None = None) -> Answer:
