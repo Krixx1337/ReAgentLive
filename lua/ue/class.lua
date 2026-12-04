@@ -18,7 +18,7 @@ for _, p in ipairs(unreal.fields(t)) do
     out.fields[#out.fields + 1] = {name = p.name, type = p.type, offset = p.offset, size = p.size, owner = p.owner}
   end
 end
-if d.class == 'Class' or d.class == 'BlueprintGeneratedClass' then
+if (ue.info(t).class_cast & 0x20) ~= 0 then  -- CASTCLASS_UClass: any class kind, blueprint ones too
   for _, f in ipairs(unreal.functions(t)) do
     if keep(f.name) then
       out.functions[#out.functions + 1] = {name = f.name, owner = f.owner, flags = f.flags, interface = f.interface}
