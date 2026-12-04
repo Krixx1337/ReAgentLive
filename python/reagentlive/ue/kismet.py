@@ -20,6 +20,7 @@ listed stops the decode (`stopped`); nothing is guessed. Pure.
 """
 from __future__ import annotations
 
+import decimal
 import math
 import struct
 from dataclasses import dataclass, field
@@ -173,21 +174,13 @@ class Reader:
         return ''.join(out)
 
     def utf16(self) -> str:
-        """EX_UnicodeStringConst: UTF-16; a surrogate pair is one code point, an unpaired surrogate U+FFFD."""
-        out = []
-        while not self.failed:
-            c = self.u16()
-            if not c:
-                break
-            if 0xD800 <= c <= 0xDBFF and self.at <= len(self.data) and len(self.data) - self.at >= 2:
-                low = struct.unpack_from('<H', self.data, self.at)[0]
-                if 0xDC00 <= low <= 0xDFFF:
-                    self.at += 2
-                    c = 0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00)
-            if 0xD800 <= c <= 0xDFFF:
-                c = 0xFFFD
-            out.append(chr(c))
-        return ''.join(out)
+        """EX_UnicodeStringConst: UTF-16 to its terminator; a surrogate pair is one code point, an unpaired
+        surrogate U+FFFD (a truncated one: the units read)."""
+        start = self.at
+        while not self.failed and self.u16():
+            pass
+        end = self.at if self.failed else self.at - 2   # without the terminator
+        return self.data[start:end].decode('utf-16-le', 'replace')
 
     def expression(self, e: Expr, depth: int = 0) -> bool:
         """One expression; False (with `error`) when it cannot be read."""
@@ -476,8 +469,8 @@ class Symbols:
 
 
 def _shortest(value: float, single: bool) -> str:
-    """std::format("{}") of a float or double: the shortest round-trip digits, fixed or
-    scientific (e+XX), whichever is shorter (fixed on a tie)."""
+    """std::format("{}") of a float or double: the shortest round-trip digits (a double's as repr gives them, a
+    float's searched), fixed or scientific (e+XX), whichever is shorter (fixed on a tie)."""
     if math.isnan(value):
         return '-nan' if math.copysign(1.0, value) < 0 else 'nan'
     if math.isinf(value):
@@ -492,15 +485,12 @@ def _shortest(value: float, single: bool) -> str:
             shown = f'{value:.{precision - 1}e}'
             if struct.pack('<f', float(shown)) == packed:
                 break
+        mantissa, _, exponent = shown.partition('e')
+        digits, power = mantissa.replace('.', '').rstrip('0') or '0', int(exponent)
     else:
-        shown = f'{value:.16e}'
-        for precision in range(1, 18):
-            candidate = f'{value:.{precision - 1}e}'
-            if float(candidate) == value:
-                shown = candidate
-                break
-    mantissa, _, exponent = shown.partition('e')
-    digits, power = mantissa.replace('.', '').rstrip('0') or '0', int(exponent)
+        exact = decimal.Decimal(repr(value)).as_tuple()
+        digits = ''.join(map(str, exact.digits)).rstrip('0') or '0'
+        power = exact.exponent + len(exact.digits) - 1
     scientific = (digits[0] + ('.' + digits[1:] if len(digits) > 1 else '')
                   + f'e{"-" if power < 0 else "+"}{abs(power):02d}')
     if power >= 0:
