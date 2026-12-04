@@ -1,9 +1,17 @@
-"""Names round trip: labels files in (import_labels), your names out (export_names)."""
+"""Names round trip: labels files in (import_labels), your names out (export_names). Rows parse and rank as
+the client's (reagentlive.labels, from the install or the sibling checkout's python/ folder)."""
+import importlib.util
 import json
 import re
+import sys
 
+from .client import SOURCE
 from .database import _NODE, _auto_name
 from .save import sanitize
+
+if importlib.util.find_spec('reagentlive') is None and (SOURCE / 'reagentlive' / '__init__.py').is_file():
+    sys.path.insert(0, str(SOURCE))
+from reagentlive.labels import best, parse, rva  # noqa: E402
 
 # Names IDA or the loader make up: never exported as yours. An address name
 # (sub_, a switch's def_ and jpt_ ...), a jump table, and the compiler's and
@@ -22,17 +30,10 @@ def made_up(name):
 def load(lines):
     """Rows {module, module_size, timestamp, rva (int), name, kind} from JSON lines; malformed ones skipped."""
     rows = []
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            row = json.loads(line)
-            row['rva'] = int(row['rva'], 16)
-            if row['name'] and row['module'] and row['module_size'] and 'timestamp' in row:
-                rows.append(row)
-        except (ValueError, KeyError, TypeError):
-            continue
+    for row in map(parse, lines):
+        at = rva(row.get('rva')) if row is not None else None
+        if at is not None and row.get('name') and row.get('module') and row.get('module_size') and 'timestamp' in row:
+            rows.append(dict(row, rva=at))
     return rows
 
 
@@ -45,19 +46,6 @@ def of_build(rows, image_size, timestamp):
         builds = sorted({(row['module_size'], row['timestamp']) for row in rows})
         return f'no labels for this build ({image_size}, {timestamp}); the file has {builds}'
     return mine
-
-
-_RANK = {'user': 0, 'global': 1, 'exec': 2, 'interface': 3}
-
-
-def best(rows):
-    """One row per RVA: the highest-ranked kind (user, global, exec, interface, the rest), as the console merges."""
-    out = {}
-    for row in rows:
-        kept = out.get(row['rva'])
-        if kept is None or _RANK.get(row['kind'], 4) < _RANK.get(kept['kind'], 4):
-            out[row['rva']] = row
-    return [out[rva] for rva in sorted(out)]
 
 
 def plan(rows, existing):

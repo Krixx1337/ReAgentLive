@@ -27,6 +27,7 @@ import shutil
 import tempfile
 import time
 
+from . import labels
 from .fs import LockTimeout, lock_file, write_atomic
 from .paths import under
 
@@ -175,15 +176,9 @@ def build_rows(paths: list[str], build: dict) -> list[dict]:
     for path in paths:
         try:
             with open(path, encoding='utf-8') as handle:
-                for line in handle:
-                    try:
-                        row = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(row, dict) and str(row.get('module', '')).lower() == build['module'].lower() \
-                            and row.get('module_size') == build['module_size'] \
-                            and row.get('timestamp') == build['timestamp']:
-                        out.append(row)
+                out += [row for row in map(labels.parse, handle)
+                        if row is not None and labels.of_build(row, build['module'], build['module_size'],
+                                                               build['timestamp'])]
         except OSError:
             continue
     return out
@@ -198,9 +193,8 @@ def seed_addresses(rows: list[dict], base: int) -> list[int]:
         kind = row.get('kind')
         if kind not in rank:
             continue
-        try:
-            rva = int(str(row['rva']), 16)
-        except (KeyError, ValueError):
+        rva = labels.rva(row.get('rva'))
+        if rva is None:
             continue
         best[rva] = min(best.get(rva, 9), rank[kind])
     return [base + rva for rva, _ in sorted(best.items(), key=lambda item: (item[1], item[0]))]

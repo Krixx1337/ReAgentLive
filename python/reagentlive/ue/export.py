@@ -24,13 +24,13 @@ import os
 import time
 from collections import deque
 
+from .. import labels
 from ..client.connection import CallFailed
 from ..client.snapshot import IMAGE_KEY, build_key
 from ..fs import write_atomic
 from ..paths import under
 
 LABEL_KINDS = frozenset({'exec', 'vtable'})
-LABEL_RANK = {'user': 0, 'global': 1, 'exec': 2, 'interface': 3}
 LABEL_BASE_KEYS = frozenset({'module', 'module_size', 'timestamp', 'rva', 'name', 'kind'})
 MAX_LAYOUT_TYPES = 1024
 LAYOUT_BATCH = 32
@@ -200,63 +200,26 @@ def _parse_kinds(kinds) -> set[str]:
     return set(items)
 
 
-def _parse_rva(value, module_size: int) -> int | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        rva = value
-    elif isinstance(value, str):
-        try:
-            rva = int(value, 0)
-        except ValueError:
-            return None
-    else:
-        return None
-    return rva if 0 <= rva < module_size else None
-
-
 def _keep_labels(lines: list[str], module: str, module_size: int, timestamp: int, regenerated: set[str]):
     """Splits existing labels file lines into kept rows for this build (kinds not being regenerated,
     extra fields preserved) and verbatim lines for other builds. Malformed lines are dropped."""
     kept: list[dict] = []
     other_builds: list[str] = []
-    mod_lower = module.lower()
     for raw in lines:
-        line = raw.strip()
-        if not line:
+        row = labels.parse(raw)
+        if row is None:
             continue
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(row, dict):
-            continue
-        row_mod = row.get('module')
-        if (isinstance(row_mod, str) and row_mod.lower() == mod_lower
-                and row.get('module_size') == module_size and row.get('timestamp') == timestamp):
-            rva = _parse_rva(row.get('rva'), module_size)
+        if labels.of_build(row, module, module_size, timestamp):
+            rva = labels.rva(row.get('rva'))
             name, kind = row.get('name'), row.get('kind')
-            if rva is not None and isinstance(name, str) and name and isinstance(kind, str) and kind:
-                if kind not in regenerated:
-                    extra = {k: v for k, v in row.items() if k not in LABEL_BASE_KEYS}
-                    kept.append({'rva': rva, 'name': name, 'kind': kind, 'extra': extra})
+            if (rva is not None and 0 <= rva < module_size and isinstance(name, str) and name
+                    and isinstance(kind, str) and kind and kind not in regenerated):
+                extra = {k: v for k, v in row.items() if k not in LABEL_BASE_KEYS}
+                kept.append({'rva': rva, 'name': name, 'kind': kind, 'extra': extra})
             continue
         if 'rva' in row and 'name' in row and 'timestamp' in row:
             other_builds.append(raw.rstrip('\r\n'))
     return kept, other_builds
-
-
-def merge_labels(rows: list[dict]) -> list[dict]:
-    """One row per RVA, sorted by RVA: user < global < exec < interface < vtable/other."""
-    ordered = sorted(rows, key=lambda row: (row['rva'], LABEL_RANK.get(row['kind'], 4)))
-    out: list[dict] = []
-    last_rva = None
-    for row in ordered:
-        if row['rva'] == last_rva:
-            continue
-        last_rva = row['rva']
-        out.append(row)
-    return out
 
 
 async def export_labels(client, path: str, *, module=None, kinds=('exec', 'vtable'),
@@ -302,7 +265,7 @@ async def export_labels(client, path: str, *, module=None, kinds=('exec', 'vtabl
                 rows.append({'rva': rva, 'name': name, 'kind': 'vtable', 'extra': {}})
                 vtable_count += 1
 
-    merged = merge_labels(rows)
+    merged = labels.best(rows)
     out_lines = list(other_builds)
     for row in merged:
         record = {'kind': row['kind'], 'module': mod_name, 'module_size': mod_size,
@@ -941,6 +904,6 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
 __all__ = [
     'DEFAULT_LABELS_TIMEOUT', 'DEFAULT_LAYOUT_TIMEOUT', 'DEFAULT_SDK_TIMEOUT', 'EXEC_LABELS_CHUNK', 'LABEL_KINDS',
     'LAYOUT_ENUMS_CHUNK', 'LAYOUT_TYPES_CHUNK', 'MAX_LAYOUT_TYPES', 'SDK_GLOBALS_CHUNK',
-    'SDK_FUNCTIONS', 'SDK_GLOBAL_NAMES', 'SDK_GLOBALS_PATH', 'SDK_PAGE_CHUNK', 'SDK_TICK_CHUNK', 'VTABLE_LABELS_CHUNK', 'dump_sdk', 'export_labels', 'export_layout', 'merge_labels', 'readable_row',
+    'SDK_FUNCTIONS', 'SDK_GLOBAL_NAMES', 'SDK_GLOBALS_PATH', 'SDK_PAGE_CHUNK', 'SDK_TICK_CHUNK', 'VTABLE_LABELS_CHUNK', 'dump_sdk', 'export_labels', 'export_layout', 'readable_row',
     'sdk_path',
 ]

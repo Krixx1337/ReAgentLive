@@ -56,7 +56,7 @@ from ..budget.render import dumps
 from ..client.client import Client, Outcome, failed
 from ..client.connection import CallFailed
 from ..client.snapshot import REFRESH_CAP, CopyFailed, SnapshotCache, copy_range, refresh
-from .. import ida_store
+from .. import ida_store, labels
 from ..log import CallLog
 from .helper import Helper
 
@@ -85,7 +85,6 @@ PAGED = frozenset({'xrefs', 'vcalls', 'touches'})   # the verbs whose rows this 
 PAGE_CACHE = 4            # paged queries whose whole answer this client keeps for their later pages
 NOTED = frozenset({'touches', 'disp-scan', 'vcalls'})   # the verbs whose `note` leads the notices
 LABELLED = frozenset({'disasm', 'xrefs', 'touches', 'disp-scan', 'vcalls'})   # the verbs whose addresses get label names
-LABEL_RANKS = {'user': 0, 'global': 1, 'exec': 2, 'interface': 3}
 _HEX_TEXT = re.compile(r'0x[0-9a-fA-F]{1,16}')
 DISASM_ROOM = 1000        # characters a disasm page leaves under max_chars for the status, notices and keys
 # How each verb narrows a result too big for max_chars (the digest's way on: these tools keep no session).
@@ -103,23 +102,14 @@ def _wants_port(path: str, build: dict) -> bool:
     """Whether a labels file holds signed rows of the build's module for other builds and none of this build."""
     try:
         with open(path, encoding='utf-8') as handle:
-            rows = [row for row in map(_row, handle) if row is not None]
+            rows = [row for row in map(labels.parse, handle) if row is not None]
     except OSError:
         return False
     module = build['module'].lower()
     mine = [row for row in rows if str(row.get('module', '')).lower() == module]
-    if any(row.get('module_size') == build['module_size'] and row.get('timestamp') == build['timestamp']
-           for row in mine):
+    if any(labels.of_build(row, None, build['module_size'], build['timestamp']) for row in mine):
         return False
     return any('sig' in row for row in mine)
-
-
-def _row(line: str):
-    try:
-        row = json.loads(line)
-    except ValueError:
-        return None
-    return row if isinstance(row, dict) else None
 
 
 @dataclass
@@ -763,16 +753,14 @@ class CodeTools:
             try:
                 info = os.stat(path)
                 with open(path, encoding='utf-8') as handle:
-                    rows = [json.loads(line) for line in handle if line.strip()]
-            except (OSError, ValueError):
+                    rows = [row for row in map(labels.parse, handle) if row is not None]
+            except OSError:
                 continue
             for snap in snapshots:
                 rvas = set()
                 for row in rows:
-                    if isinstance(row, dict) and 'sig' in row and isinstance(row.get('module'), str) and \
-                            row['module'].lower() == snap.module.lower() and row.get('module_size') == snap.size \
-                            and row.get('timestamp') == snap.timestamp and _number(row.get('rva')) is not None:
-                        rvas.add(_number(row['rva']))
+                    if 'sig' in row and labels.of_build(row, snap.module, snap.size, snap.timestamp)                             and labels.rva(row.get('rva')) is not None:
+                        rvas.add(labels.rva(row['rva']))
                 if not any(snap.base + rva in shown for rva in rvas):
                     continue
                 key = (path, info.st_mtime_ns, info.st_size, snap.key)
@@ -794,7 +782,7 @@ class CodeTools:
                                        f'{len(checked)} names in place')
                 for rva, (name, kind) in checked.items():
                     address = snap.base + rva
-                    rank = LABEL_RANKS.get(kind, len(LABEL_RANKS))
+                    rank = labels.rank(kind)
                     if address in shown and (address not in best or rank < best[address][0]):
                         best[address] = (rank, name)
         return {address: name for address, (_, name) in best.items()}
