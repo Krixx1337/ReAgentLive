@@ -61,16 +61,14 @@ array field: the engine copies the whole new content in (op
 past capacity may copy as many times: `set` a long list once. An array inside a
 struct or another container does not grow (the error says how much room
 there is), nor where the game lacks `KismetArrayLibrary`'s
-`SetArrayPropertyByName`. Structs owning memory only through arrays and
-strings go through that copy too (an object's own field), each such
-member given empty (left out, `{}`, `''`), and so do structs the engine
-never destroys (an id wrapper; a new one's unreflected bytes are zero);
-`add`, `remove` and `unique` send the existing elements again, so theirs
-must be empty too, else refused. `set` of the whole list then drops every
-element's arrays and strings (their contents lost): do it only when
-that is meant. Other memory-owning elements (strings themselves,
-`FText`, maps, a destroyed struct with an 8-aligned qword holding no
-reflected byte) are refused, naming the member and why. The lookups before a write (names, objects by name) may yield;
+`SetArrayPropertyByName`. The supported element and array shapes are
+the ones `describe('ue.array_set')` lists; every other is refused by
+name. Non-plain structs always go through that copy, their array and
+string members given empty (left out, `{}`, `''`); `add`, `remove` and
+`unique` send the existing elements again, so theirs must be empty too,
+else refused. `set` of the whole list then drops every element's arrays
+and strings (their contents lost): do it only when that is meant. The
+lookups before a write (names, objects by name) may yield;
 the write itself runs on one tick;
 a rewritten struct element keeps its unreflected bytes. Only reflected
 members are checked: unreflected bytes (kept ones, or any given to

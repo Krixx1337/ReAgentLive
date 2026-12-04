@@ -13,19 +13,18 @@
 --   its new count; unreal.remove(x, path [, value]): removes every element
 --   equal to value, or with no value the element path indexes
 --   ('Items[3]'), returns removed, count; unreal.unique(x, path): keeps the
---   first of each equal element, returns removed, count. Arrays of plain
---   elements (numbers, bools, enums, names, objects, classes and structs of
---   those the engine marks no-destructor and zero-constructed; a rewritten
---   struct keeps its unreflected bytes), of structs the engine never
---   destroys, or of structs owning memory only through arrays and strings,
---   which each element gives empty (left out, {} or '': all zero bytes,
---   nothing to free); a refusal names the member that fails and why. Plain elements within the
---   array's capacity are written in place; past it (set, add), and owning
---   ones always, the engine copies the whole new content in (op
---   ue.array_set) on its own allocator, sized as it likes (at least the
---   count): many single adds past capacity may copy as many times, so set a
---   long list once. Only an object's own array field grows (or takes owning
---   elements), not one inside a struct or another container. The lookups
+--   first of each equal element, returns removed, count. Element shapes:
+--   those describe('ue.array_set') lists, and no others (an array or
+--   string member given empty: left out, {} or ''); a refusal names the
+--   member that fails and why. Plain elements (structs the engine marks
+--   no-destructor and zero-constructed among them; a rewritten struct
+--   keeps its unreflected bytes) within the array's capacity are written in
+--   place; past it (set, add), and the others always, the engine copies the
+--   whole new content in (op ue.array_set) on its own allocator, sized as it
+--   likes (at least the count): many single adds past capacity may copy as
+--   many times, so set a long list once. Only an object's own array field
+--   grows (or takes non-plain elements), not one inside a struct or another
+--   container. The lookups
 --   before the write (names, objects by name) may yield; the write itself
 --   runs on one tick;
 -- unreal.name_index(text): a name's {index, number} in the pool, or nil.
@@ -532,9 +531,8 @@ end
 -- there), or a no-destructor struct itself. The engine destroys the old
 -- elements; the new ones' containers are given empty.
 local function owning_refusal(prop, path, depth)
-  if prop.type ~= 'StructProperty' or not prop.struct then
-    return sformat('%s is a %s, which owns memory', path, tostring(prop.type))
-  end
+  if prop.type ~= 'StructProperty' then return sformat('%s is a %s', path, tostring(prop.type)) end
+  if not prop.struct then return sformat('%s is a struct of no readable type or size', path) end
   if depth >= MaxStructDepth then return sformat('%s nests structs too deep to check', path) end
   if no_destructor(prop, depth) then return nil end
   local members, covered = P.members(prop.struct), {}
@@ -591,17 +589,25 @@ local function array_at(x, path, where)
   if type(path) ~= 'string' or path == '' then error(where .. ': give a field path', 3) end
   local ctx = P.context()
   local prop, at, holder, base = P.resolve(x, path, ctx.memo, ctx)
-  if prop.type ~= 'ArrayProperty' or not prop.inner then
-    error(sformat('%s: %s is no array (%s)', where, path, tostring(prop.type)), 3)
+  if prop.type ~= 'ArrayProperty' then
+    error(sformat('%s: %s is a %s, not an array: only array fields are supported (not maps, sets or others)',
+                  where, path, tostring(prop.type)), 3)
+  end
+  if (prop.dim or 1) ~= 1 then
+    error(sformat('%s: %s is a static array of %d arrays, which is not supported', where, path, prop.dim), 3)
   end
   local inner = prop.inner
+  if not inner then error(sformat("%s: %s's element property does not read", where, path), 3) end
+  if (inner.dim or 1) ~= 1 or (inner.elem_size or 0) <= 0 then
+    error(sformat('%s: %s holds %s elements of %d bytes in %d slots, which are not supported (an element must be '
+                  .. 'one sized value)', where, path, tostring(inner.type), inner.elem_size or 0, inner.dim or 1), 3)
+  end
   local owning = not plain_element(inner, 0)
   local why = owning and owning_refusal(inner, path .. '[]', 0)
   if why then
-    error(sformat('%s: %s holds %s elements, which own memory (or hold what does): %s. Written are arrays of '
-                  .. 'numbers, bools, enums, names, objects, classes, structs the engine never destroys, and '
-                  .. 'structs owning memory only through arrays and strings given empty', where, path,
-                  inner.type, why), 3)
+    error(sformat('%s: %s holds %s elements, which are not supported: %s. Supported: numbers, bools, enums, '
+                  .. 'names, objects, classes, structs the engine never destroys, and structs owning memory only '
+                  .. 'through arrays and strings given empty', where, path, inner.type, why), 3)
   end
   local grow = holder and prop.offset and at == base + prop.offset and {holder, prop.name, prop.offset, owning} or nil
   if owning and not grow then
