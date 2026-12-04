@@ -53,7 +53,6 @@ local DefaultRows, MaxRows = 32, 256
 local MaxSlots = 1 << 20
 local MaxRowBytes = 1 << 20
 local ChunkSlots = 1024  -- map elements read at once
-local Header = '<i8i4i4I4I4I4I4i8i4i4i4i4'  -- TSparseArray: Data, Num, Max; TBitArray: 4 inline words, secondary, NumBits, MaxBits; FirstFreeIndex, NumFreeIndices
 local HashSizeAt = 0x48  -- TSet: the sparse array (0x38), the hash allocator (inline id, pointer), HashSize
 
 local function refuse(why, ...)
@@ -109,40 +108,24 @@ local function read_map(r, at, bytes, memo, rs_at, rs_raw)
     not_stock('the class is 0x%x bytes, too small for it at 0x%x', class_size or 0, at)
   end
   local raw = ue.read(r, at, bytes)
-  local data, num, max, b0, b1, b2, b3, secondary, numBits, maxBits, firstFree, numFree = sunpack(Header, raw)
-  local hash = sunpack('<i4', raw, HashSizeAt + 1)
-  if num < 0 or max < num or num > MaxSlots or numFree < 0 or numFree > num or numBits ~= num or maxBits < numBits or
-     (num > 0 and data == 0) or (secondary == 0 and numBits > 128) then
-    not_stock('not a valid set header (num %d, max %d, bits %d of %d, free %d)', num, max, numBits, maxBits, numFree)
-  end
-  -- The free list ends in INDEX_NONE: no free slot, no first free index.
-  if (numFree == 0 and firstFree ~= -1) or (numFree > 0 and (firstFree < 0 or firstFree >= num)) then
-    not_stock('the free list does not hold (first free %d with %d free)', firstFree, numFree)
-  end
-  local live = num - numFree
-  if hash < 0 or (hash & (hash - 1)) ~= 0 or (live > 0 and hash == 0) then
-    not_stock('the hash size %d is not a power of two', hash)
-  end
-  local map = {data = data, hash = hash, holder = r, at = at, bytes = bytes, raw = raw,
+  local map = {hash = sunpack('<i4', raw, HashSizeAt + 1), holder = r, at = at, bytes = bytes, raw = raw,
                rs_at = rs_at, rs_raw = rs_raw}
-  local words = (num + 31) // 32
-  local bits = {b0, b1, b2, b3}
-  if secondary ~= 0 and words > 0 then
-    local ok, got = pcall(mem.read, secondary, words * 4)
-    if not ok then not_stock('its allocation bits are unreadable: %s', tostring(got)) end
-    map.bits_at, map.bits = secondary, got
-    for w = 1, words do
-      bits[w] = sunpack('<I4', got, (w - 1) * 4 + 1)
-      if (w & 255) == 0 and P.breathe() then P.map_still(map) end
+  local h, why = P.sparse_slots(raw, 0, {max = MaxSlots, step = function(h)
+    if P.breathe() then
+      map.bits_at, map.bits = h.bits_at, h.bits
+      P.map_still(map)
     end
+  end})
+  if not h then not_stock('%s', why) end
+  -- The free list ends in INDEX_NONE: no free slot, no first free index.
+  local free, first_free = h.num - h.live, h.first_free
+  if (free == 0 and first_free ~= -1) or (free > 0 and (first_free < 0 or first_free >= h.num)) then
+    not_stock('the free list does not hold (first free %d with %d free)', first_free, free)
   end
-  local slots = {}
-  for slot = 0, num - 1 do
-    if ((bits[slot // 32 + 1] or 0) >> (slot % 32)) & 1 == 1 then slots[#slots + 1] = slot end
-    if (slot & 255) == 255 and P.breathe() then P.map_still(map) end
+  if map.hash < 0 or (map.hash & (map.hash - 1)) ~= 0 or (h.live > 0 and map.hash == 0) then
+    not_stock('the hash size %d is not a power of two', map.hash)
   end
-  if #slots ~= live then not_stock('its allocation bits (%d set) disagree with the free count (%d live)', #slots, live) end
-  map.slots = slots
+  map.data, map.bits_at, map.bits, map.slots = h.data, h.bits_at, h.bits, h.slots
   return map
 end
 

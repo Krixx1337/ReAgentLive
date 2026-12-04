@@ -355,7 +355,62 @@ local function invocation_list(bytes, ctx)
   return out
 end
 
--- A set's or map's sparse header: {data, num, max, bits[4], secondary, numBits, maxBits, firstFree, numFree}.
+-- P.sparse_slots(bytes, off [, opts]): the TSparseArray heading a set or map
+-- (at off in bytes, 0-based: Data, Num, Max; the TBitArray's 4 inline words,
+-- secondary, NumBits, MaxBits; FirstFreeIndex, NumFreeIndices), checked, and
+-- its allocated slots in order. opts: max (Num's cap, default 1 << 20),
+-- read(address, n) for the secondary allocation bits (bytes, or nil and why;
+-- default mem.read), from and count (keep only the allocated slots numbered
+-- from + 1 to from + count), step(h) (called every 256 bit words and slots;
+-- h holds bits_at and bits once read). Returns h = {data, num, first_free,
+-- live, bits_at?, bits?, slots}, or nil and why.
+local SparseHeader = '<i8i4i4I4I4I4I4i8i4i4i4i4'
+local NoOptions = {}
+local function read_raw(a, n)
+  local ok, got = pcall(mem.read, a, n)
+  if ok then return got end
+  return nil, tostring(got)
+end
+function P.sparse_slots(bytes, off, opts)
+  opts = opts or NoOptions
+  if #bytes < off + 0x38 then return nil, 'too small for a set header' end
+  local data, num, max, b0, b1, b2, b3, secondary, numBits, maxBits, firstFree, numFree =
+    sunpack(SparseHeader, bytes, off + 1)
+  if num < 0 or max < num or num > (opts.max or (1 << 20)) or numFree < 0 or numFree > num or numBits ~= num or
+     maxBits < numBits or (num > 0 and data == 0) or (secondary == 0 and numBits > 128) then
+    return nil, sformat('not a valid set header (num %d, max %d, bits %d of %d, free %d)', num, max, numBits, maxBits,
+                        numFree)
+  end
+  local live, step = num - numFree, opts.step
+  local h = {data = data, num = num, first_free = firstFree, live = live}
+  local words, bits = (num + 31) // 32, {b0, b1, b2, b3}
+  if secondary ~= 0 and words > 0 then
+    local raw, why = (opts.read or read_raw)(secondary, words * 4)
+    if not raw then return nil, 'its allocation bits are unreadable: ' .. tostring(why) end
+    h.bits_at, h.bits = secondary, raw
+    for w = 1, words do
+      bits[w] = sunpack('<I4', raw, (w - 1) * 4 + 1)
+      if step and (w & 255) == 0 then step(h) end
+    end
+  end
+  local from = mmin(opts.from or 0, live)
+  local last = from + mmin(opts.count or live, live - from)
+  local slots, occupied = {}, 0
+  for slot = 0, num - 1 do
+    if ((bits[slot // 32 + 1] or 0) >> (slot % 32)) & 1 == 1 then
+      occupied = occupied + 1
+      if occupied > from and occupied <= last then slots[#slots + 1] = slot end
+    end
+    if step and (slot & 255) == 255 then step(h) end
+  end
+  if occupied ~= live then
+    return nil, sformat('its allocation bits (%d set) disagree with the free count (%d live)', occupied, live)
+  end
+  h.slots = slots
+  return h
+end
+
+-- A set or map: its sparse header's allocated slots, then their elements.
 local function container(prop, bytes, ctx, depth, from, limit)
   local map = prop.type == 'MapProperty'
   local function refused(why)
@@ -364,30 +419,11 @@ local function container(prop, bytes, ctx, depth, from, limit)
     out.container_error = why
     return out
   end
-  if #bytes < 0x38 then return refused('too small for a set header') end
-  local data, num, max, b0, b1, b2, b3, secondary, numBits, maxBits, firstFree, numFree =
-    sunpack('<i8i4i4I4I4I4I4i8i4i4i4i4', bytes)
-  if num < 0 or max < num or num > (1 << 20) or numFree < 0 or numFree > num or numBits ~= num or maxBits < numBits or
-     (num > 0 and data == 0) or (secondary == 0 and numBits > 128) then
-    return refused('not a valid set header')
-  end
-  local words = (num + 31) // 32
-  local bits = {b0, b1, b2, b3}
-  if secondary ~= 0 and words > 0 then
-    local raw, why = read(ctx, secondary, words * 4)
-    if not raw then return refused('allocation bits unreadable: ' .. why) end
-    for w = 1, words do bits[w] = sunpack('<I4', raw, (w - 1) * 4 + 1) end
-  end
-  local slots, occupied, count = {}, 0, num - numFree
-  from = mmin(from or 0, count)
-  local shown = mmin(limit or ctx.elements, count - from)
-  for slot = 0, num - 1 do
-    if ((bits[slot // 32 + 1] or 0) >> (slot % 32)) & 1 == 1 then
-      occupied = occupied + 1
-      if occupied > from and occupied <= from + shown then slots[#slots + 1] = slot end
-    end
-  end
-  if occupied ~= count then return refused('allocation bits disagree with the free count') end
+  local h, why = P.sparse_slots(bytes, 0, {
+    read = function(a, n) return read(ctx, a, n) end, from = from, count = limit or ctx.elements})
+  if not h then return refused(why) end
+  local data, slots, occupied, shown = h.data, h.slots, h.live, #h.slots
+  from = mmin(from or 0, occupied)
   if not prop.stride then
     -- The header still counts the elements; only their layout is unknown.
     ctx.truncated = true

@@ -64,29 +64,6 @@ local function edges_of(t, base, prefix, depth, out, memo)
   return out
 end
 
--- The allocated slots of a sparse set or map header (bytes at off), or nil.
-local function sparse_slots(bytes, off)
-  if #bytes < off + 0x38 then return nil end
-  local data, num, max, b0, b1, b2, b3, secondary, numBits, maxBits, _, numFree =
-    sunpack('<i8i4i4I4I4I4I4i8i4i4i4i4', bytes, off + 1)
-  if num < 0 or max < num or num > MaxElements or numFree < 0 or numFree > num or numBits ~= num or maxBits < numBits or
-     (num > 0 and data == 0) or (secondary == 0 and numBits > 128) then
-    return nil
-  end
-  local bits = {b0, b1, b2, b3}
-  if secondary ~= 0 and num > 0 then
-    local words = (num + 31) // 32
-    local ok, raw = pcall(mem.read, secondary, words * 4)
-    if not ok then return nil end
-    for w = 1, words do bits[w] = sunpack('<I4', raw, (w - 1) * 4 + 1) end
-  end
-  local slots = {}
-  for s = 0, num - 1 do
-    if ((bits[s // 32 + 1] or 0) >> (s % 32)) & 1 == 1 then slots[#slots + 1] = s end
-  end
-  return data, slots
-end
-
 -- unreal.route{target, from = {sources}, depth (8, at most 16), budget
 -- (objects visited: 50000, at most 65536), outer (follow Outer too)}: a
 -- breadth-first walk over reflected object references (object fields,
@@ -228,8 +205,9 @@ function U.route(args)
               end
             end
           else
-            local data, slots = sparse_slots(bytes, e.offset)
-            if data and #slots > 0 and (slots[#slots] + 1) * e.stride <= (1 << 20) then
+            local h = P.sparse_slots(bytes, e.offset, {max = MaxElements})
+            local data, slots = h and h.data, h and h.slots
+            if h and #slots > 0 and (slots[#slots] + 1) * e.stride <= (1 << 20) then
               local okr, elems = pcall(mem.read, data, (slots[#slots] + 1) * e.stride)
               if okr then
                 for k, s in ipairs(slots) do
