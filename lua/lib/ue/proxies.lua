@@ -254,8 +254,11 @@ local function warm(p, depth)
   if Softs[p.type] then P.soft_layout() end
   if p.type == 'StructProperty' and p.struct then
     local entry = type_of(p.struct)
-    if not entry.warm then
-      entry.warm = true
+    -- entry.warm: the shallowest depth it was warmed from (set first, so a
+    -- struct holding itself stops); one first met deeper had members cut off
+    -- at the cap, so a shallower read warms it again.
+    if not entry.warm or entry.warm > depth then
+      entry.warm = depth
       for _, m in ipairs(list_of(entry)) do warm(m, depth + 1) end
     end
   end

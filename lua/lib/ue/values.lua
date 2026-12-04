@@ -105,8 +105,10 @@ end
 -- by a walk of the object table: values_soft.lua) raises NeedSoft inside a
 -- value instead; P.one_value then looks it up, between values, and runs
 -- the read again from its start (its resolve checks its object again).
--- Outside P.one_value (a proxy's read, which warms it before P.atomic) the
--- lookup runs where it is met.
+-- The run again still defers: a layout whose struct went away in between
+-- raises LayoutGone instead of walking inside the value. Outside
+-- P.one_value (a proxy's read, which warms it before P.atomic) the lookup
+-- runs where it is met.
 local NeedSoft = "unreal: a soft pointer needs FSoftObjectPath's layout first (looked up between values)"
 P.NeedSoft = NeedSoft
 -- First runs in progress per thread (NeedSoft is raised, not looked up);
@@ -116,13 +118,18 @@ local running = coroutine.running
 function P.deferring()
   return deferring[running()] ~= nil
 end
-local function again(co, depth, fn, args, ok, ...)
+local LayoutGone = "unreal: FSoftObjectPath's struct went away while the value was read; read it again"
+local function settle(co, depth, ok, ...)
   deferring[co] = depth > 0 and depth or nil
   if ok then return ... end
   local why = ...
-  if why ~= NeedSoft then error(why, 0) end
-  P.soft_layout()
-  return fn(table.unpack(args, 1, args.n))
+  error(why == NeedSoft and LayoutGone or why, 0)
+end
+local function again(co, depth, fn, args, ok, ...)
+  if ok or ... ~= NeedSoft then return settle(co, depth, ok, ...) end
+  local found, why = pcall(P.soft_layout)
+  if not found then return settle(co, depth, false, why) end
+  return settle(co, depth, pcall(fn, table.unpack(args, 1, args.n)))
 end
 function P.one_value(fn, ...)
   local co = running()
