@@ -115,6 +115,10 @@ line each.
   first page's answer instead of scanning again.
 - **The code helper starts faster:** its Rizin libraries are copied once
   per version; a start hashes only the helper itself.
+- **`disasm` says where branches may be missing:** `whole` and `save` list
+  `jumps_unread`, the indirect jumps no switch table it reads answers, each
+  with a `reason` (`table_in_hole` may clear once holes fill)
+  ([code tools](.claude/skills/reagentlive/references/code-tools.md)).
 - `mem.modules()` rows carry the image `timestamp`; `native.module` results
   carry `size`.
 

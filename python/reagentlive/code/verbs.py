@@ -89,7 +89,7 @@ PAGE_CACHE = 4            # paged queries whose whole answer this client keeps f
 NOTED = frozenset({'touches', 'disp-scan', 'vcalls'})   # the verbs whose `note` leads the notices
 LABELLED = frozenset({'disasm', 'xrefs', 'touches', 'disp-scan', 'vcalls'})   # the verbs whose addresses get label names
 _HEX_TEXT = re.compile(r'0x[0-9a-fA-F]{1,16}')
-DISASM_ROOM = 1000        # characters a disasm page leaves under max_chars for the status, notices and keys
+DISASM_ROOM = 2000        # characters a disasm page leaves under max_chars for the status, notices and keys
 # How each verb narrows a result too big for max_chars (the digest's way on: these tools keep no session).
 HINT = 'narrow the arguments'
 HINTS = {'disasm': 'give a smaller count, or page with view {cursor: next_cursor}',
@@ -403,6 +403,19 @@ def explain_bounds(value: dict, args: dict, notices: list[str]):
         notices.insert(0, f'disasm whole at {address:#x} (bounds analysis): the function touches a snapshot hole '
                           f'(coverage {function["coverage"]}: {function.get("coverage_why", "")}): its blocks may '
                           f'stop short or hold missing bytes')
+
+
+def explain_unread(value: dict, notices: list[str]):
+    """A `whole` listing's or save's indirect jumps whose targets no switch table gives (`jumps_unread`): the
+    control flow it shows may miss branches there."""
+    unread = value.get('jumps_unread')
+    if not isinstance(unread, list) or not unread:
+        return
+    shown = ', '.join(f'{row.get("jump")} ({row.get("reason")})' for row in unread[:4] if isinstance(row, dict))
+    more = len(unread) - 4 + int(value.get('jumps_unread_more') or 0)
+    notices.append(f'disasm: {shown}{f" (+{more} more)" if more > 0 else ""}: indirect jumps whose targets no '
+                   f'switch table gives, so branches may be missing there. table_in_hole may clear once the holes '
+                   f'fill; the others need a static tool (save, then IDA)')
 
 
 def explain_near(value, notices: list[str]):
@@ -880,6 +893,7 @@ class CodeTools:
                                            self.max_chars if max_chars is None else max_chars, self.options, notices)
             if verb == 'disasm' and answer.get('ok') and isinstance(answer.get('value'), dict):
                 explain_bounds(answer['value'], args, notices)
+                explain_unread(answer['value'], notices)
                 answer['value'] = fit_disasm(answer['value'], self.max_chars if max_chars is None else max_chars,
                                              self.options, notices)
             envelope = {'ok': bool(answer.get('ok'))}

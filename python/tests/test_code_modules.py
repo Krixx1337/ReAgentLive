@@ -5,7 +5,7 @@ import pytest
 from reagentlive.client.connection import CallFailed
 from reagentlive.values import number
 from reagentlive.code.verbs import (_page, _view, address_of, explain_before, explain_holes, explain_near, explain_stop,
-                                    explain_bounds, explain_thunks, fit_rows, lift_note, outside_note, parse_live, touched)
+                                    explain_bounds, explain_thunks, explain_unread, fit_rows, lift_note, outside_note, parse_live, touched)
 
 MODULES = [{'name': 'Game.exe', 'base': 0x140000000, 'size': 0x1000000},
            {'name': 'kernel32.dll', 'base': 0x7ff800000000, 'size': 0x100000}]
@@ -260,3 +260,17 @@ def test_a_later_page_reads_the_kept_answer_only_while_its_query_and_snapshots_s
     assert page(2) == 3
     live = ['0x140002000:0x10']                     # live bytes may change between pages: never kept
     assert page(live=live) == 4 and page(2, live=live) == 5
+
+
+def test_unread_jumps_are_named_with_their_reasons():
+    notices = []
+    explain_unread({'jumps_unread': [{'jump': '0x140001010', 'reason': 'no_table'},
+                                     {'jump': '0x140001020', 'reason': 'table_in_hole'}]}, notices)
+    assert notices[0].startswith('disasm: 0x140001010 (no_table), 0x140001020 (table_in_hole): indirect jumps')
+    rows = [{'jump': f'0x14000{i:04x}', 'reason': 'no_table'} for i in range(16)]
+    notices = []
+    explain_unread({'jumps_unread': rows, 'jumps_unread_more': 3}, notices)
+    assert '(+15 more)' in notices[0]
+    notices = []
+    explain_unread({'rows': []}, notices)
+    assert notices == []

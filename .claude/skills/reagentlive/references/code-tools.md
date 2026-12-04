@@ -85,6 +85,17 @@
   vtable entry (`given`).
 - `save` writes the whole function (it implies `whole`, takes no
   `count`); `save.callees` 0 to 3, 0 the function alone.
+- `save` answers `tables` (each switch it saved: jump, table, target
+  count) and `jumpouts_left` (jump targets of the function still unsaved).
+- `jumps_unread` (`whole` and `save`): indirect jumps whose targets no
+  switch table gives, so the control flow shown may miss branches there.
+  `reason`: `no_table` (no table shape: an unknown switch encoding or a
+  computed jump), `indirect_memory` (`jmp [reg+d]`: a vtable slot or a
+  pointer in a struct), `table_in_hole` (the table is in a snapshot hole:
+  may clear once holes fill), `table_read_failed`, `table_rejected` (read,
+  but no case lands in code), `table_partial` (`dropped` cases land outside
+  code). Imports and jump stubs are left out. None listed is no proof the
+  flow is complete; for the rest, `save` and read it in IDA.
 - A listing past `max_chars` keeps the instructions that fit and gives
   `next_cursor`: the same call plus `view {cursor: next_cursor}` lists the
   rest, page by page; don't page by hand with `count`.
