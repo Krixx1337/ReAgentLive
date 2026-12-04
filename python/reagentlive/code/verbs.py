@@ -22,6 +22,11 @@ Per call:
    under it, or not this load's) is discarded, streamed again, and the call
    asked once more.
 
+The paged verbs (`xrefs`, `touches`, `vcalls`) answer every row; this client pages them (view {cursor,
+limit}). A first page (no view.cursor) runs the query; a later page of the same query (target, modules,
+arguments, live) reads the whole answer the first one kept (the last `PAGE_CACHE` queries), so paging never
+scans again and the pages agree.
+
 Per-verb timeouts (`TIMEOUTS`) bound the helper's answer, not the streaming;
 `labels-sign` is unbounded, as its frozen loop runs to its end.
 
@@ -39,6 +44,7 @@ adds rows, so a port never rewrites one already there.
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -76,6 +82,7 @@ MAIN_DEFAULT = {'disp-scan', 'vcalls', 'sig-check', 'labels-sign', 'labels-port'
 PATH_KEYS = (('file',), ('save', 'file'), ('save', 'labels'))
 XREFS_LIMIT = 64          # rows per page of a PAGED verb by default (view.limit; 0: all)
 PAGED = frozenset({'xrefs', 'vcalls', 'touches'})   # the verbs whose rows this client pages (view {cursor, limit})
+PAGE_CACHE = 4            # paged queries whose whole answer this client keeps for their later pages
 NOTED = frozenset({'touches', 'disp-scan', 'vcalls'})   # the verbs whose `note` leads the notices
 LABELLED = frozenset({'disasm', 'xrefs', 'touches', 'disp-scan', 'vcalls'})   # the verbs whose addresses get label names
 LABEL_RANKS = {'user': 0, 'global': 1, 'exec': 2, 'interface': 3}
@@ -597,6 +604,9 @@ class CodeTools:
         self.last_snapshots: list = []   # the snapshots the last request read
         self.ported: set[tuple[str, str]] = set()   # (labels file, build key) this process looked at for a port
         self.refreshed: dict[str, float] = {}   # snapshot path -> when this process last checked its holes
+        # A paged query's whole answer (and the snapshots it read), by query, the last PAGE_CACHE: a later page
+        # (view.cursor past 0) reads it instead of scanning again, so the pages of one query agree.
+        self.pages: dict[tuple, tuple[dict, list]] = {}
 
     async def _value(self, chunk: str, args=None):
         outcome = await self.client.run(chunk=chunk, args=args or [], timeout=30)
@@ -726,6 +736,14 @@ class CodeTools:
         again = await self._request('xrefs', args, live, notices, timeout, pieces=pieces)
         return again if again.get('ok') else answer
 
+    async def _query(self, verb: str, args: dict, live) -> tuple:
+        """What a paged query's whole answer depends on: the target, its loaded modules, the verb, its arguments
+        (without view) and its live ranges."""
+        modules = await self._value(MODULES_CHUNK)
+        target = self.client.view.pid if self.client.view is not None else self.client.pid
+        return (target, tuple((m['name'], m['base'], m['size']) for m in modules), verb,
+                json.dumps(args, sort_keys=True, default=repr), json.dumps(live, sort_keys=True, default=repr))
+
     async def _known(self, value, snapshots: list, notices: list[str]) -> dict[int, str]:
         """The label names of the addresses value shows: this build's signed rows labels-check finds in place."""
         shown = set()
@@ -839,10 +857,23 @@ class CodeTools:
             args = dict(args or {})
             page = _view(args.pop('view', None), verb) if verb in PAGED else None
             asked = _absolute(args)
-            answer = await self._request(verb, asked, live, notices, TIMEOUTS[verb] if timeout is None else timeout)
-            if verb == 'xrefs' and answer.get('ok'):
-                answer = await self._thunk_reads(asked, live, notices, TIMEOUTS[verb] if timeout is None else timeout,
-                                                 answer)
+            key = await self._query(verb, asked, live) if page is not None else None
+            kept = self.pages.get(key) if key is not None and page[0] else None
+            if kept is not None:
+                self.pages[key] = self.pages.pop(key)   # the most recent last
+                answer, self.last_snapshots = copy.deepcopy(kept[0]), list(kept[1])
+                notices.append(f'{verb.replace("-", "_")}: this page is from the scan its first page ran; call without '
+                               'view.cursor to scan again')
+            else:
+                answer = await self._request(verb, asked, live, notices, TIMEOUTS[verb] if timeout is None else timeout)
+                if verb == 'xrefs' and answer.get('ok'):
+                    answer = await self._thunk_reads(asked, live, notices,
+                                                     TIMEOUTS[verb] if timeout is None else timeout, answer)
+                if key is not None and answer.get('ok'):
+                    self.pages.pop(key, None)
+                    self.pages[key] = (copy.deepcopy(answer), list(self.last_snapshots))
+                    while len(self.pages) > PAGE_CACHE:
+                        del self.pages[next(iter(self.pages))]
             if answer.get('ok'):
                 explain_holes(verb, answer.get('value'), notices)
                 if verb == 'xrefs':
