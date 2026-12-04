@@ -53,6 +53,12 @@ class LoadFunction(unittest.TestCase):
         other = FUNCTION.replace('"timestamp":7', '"timestamp":8')
         self.assertIn('another build', rl.parse([FUNCTION, other, CODE]))
 
+    def test_switch_rows_name_the_dispatches_to_decode(self):
+        row = '{"from":"0x140001000","jump":"0x140001004","row":"switch"}'
+        plan = rl.parse([FUNCTION, CODE, DATA, row])
+        self.assertEqual(plan['switches'], [(0x140001000, 0x140001004)])
+        self.assertEqual(rl.parse([FUNCTION, CODE])['switches'], [])
+
     def test_a_console_row_is_an_unknown_row(self):
         row = '{"labels":"C:/c/console.labels.jsonl","path":"C:/c/console.exe","row":"console"}'
         self.assertIn('unknown row "console"', rl.parse([FUNCTION, CODE, row]))

@@ -121,6 +121,10 @@ line each.
   ([code tools](.claude/skills/reagentlive/references/code-tools.md)).
 - **`save` reads more switch tables:** ones whose base register was loaded
   long before the switch, and ones bounded by a mask instead of a compare.
+- **IDA builds the switches `disasm` can't size:** `save` carries their
+  table bytes (`jumps_unread` `window`), and the IDA loader decodes the
+  dispatch again after analysis, so Clang-style switches with no bound
+  open as switches.
 - `mem.modules()` rows carry the image `timestamp`; `native.module` results
   carry `size`.
 

@@ -78,7 +78,8 @@ for everyone. Python globals persist for the whole server, not per agent.
   slot N / 8 of the live object's table (`native.vtable`), `fetch` that
   address, `rl.name` it. A thunk save ending `walk end` is normal.
 - A `JUMPOUT(addr)` or a cast `fn_<rva>(...)` left is code not saved:
-  `fetch` it. A typed-pointer index (`p[27]`) is offset = index × size.
+  `fetch` it. A `switch` the helper could not size (`jumps_unread` with
+  `window`) is built by IDA from the saved table bytes. A typed-pointer index (`p[27]`) is offset = index × size.
 - `this->Field` comes from the layouts a save carries for the classes its
   labels name; for others `sdk_dump` with `types`, `closure` and
   `file`, then `rl.import_layouts` and `rl.apply_this`.

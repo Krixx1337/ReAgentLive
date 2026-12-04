@@ -18,9 +18,10 @@ def parse(lines):
     Plan: {'build': {module, module_size, timestamp, base}, 'functions': [(start, end)]
     in file order, 'chunks': [(start, end, function)], 'segments': [(start, bytes, 'CODE' | 'DATA')] sorted,
     'names': [(address, name, what)], 'stubs': [(address, what)] for names no
-    segment holds, 'layouts': the layout rows as layout-export lines (JSON text)}.
+    segment holds, 'layouts': the layout rows as layout-export lines (JSON text),
+    'switches': [(start, jump)] dispatches to decode from start to the jump (a table window the save carries)}.
     """
-    build, functions, chunks, segments, names, layout_rows = None, [], [], [], [], []
+    build, functions, chunks, segments, names, layout_rows, switches = None, [], [], [], [], [], []
     for number, line in enumerate(lines, 1):
         line = line.strip()
         if not line:
@@ -44,6 +45,8 @@ def parse(lines):
                     segments.append((int(row['address'], 16), data, 'CODE' if kind == 'code' else 'DATA'))
             elif kind == 'name':
                 names.append((int(row['address'], 16), sanitize(row['name']), row.get('what', '')))
+            elif kind == 'switch':
+                switches.append((int(row['from'], 16), int(row['jump'], 16)))
             elif kind == 'layout':
                 del row['row']
                 layout_rows.append(json.dumps(row))
@@ -62,7 +65,7 @@ def parse(lines):
         return segments
     held = [(start, start + len(data)) for start, data, _ in segments]
     return {'build': build, 'functions': functions, 'chunks': chunks, 'segments': segments, 'names': names,
-            'stubs': stubs(names, held), 'layouts': layout_rows}
+            'stubs': stubs(names, held), 'layouts': layout_rows, 'switches': switches}
 
 
 def methods(plan):

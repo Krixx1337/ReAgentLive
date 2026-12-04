@@ -95,7 +95,9 @@
   may clear once holes fill), `table_read_failed`, `table_rejected` (read,
   but no case lands in code), `table_partial` (`dropped` cases land outside
   code). Imports and jump stubs are left out. None listed is no proof the
-  flow is complete; for the rest, `save` and read it in IDA.
+  flow is complete; for the rest, `save` and read it in IDA: a
+  `no_table` entry with `window` had its table's bytes saved, so IDA sizes
+  that switch itself.
 - A listing past `max_chars` keeps the instructions that fit and gives
   `next_cursor`: the same call plus `view {cursor: next_cursor}` lists the
   rest, page by page; don't page by hand with `count`.

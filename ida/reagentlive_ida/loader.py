@@ -121,6 +121,8 @@ def load_file(li, neflags, format):
         import ida_name
         ida_name.set_name(first, named[first], _auto_name())  # The entry's name is the file's too.
     ida_netnode.netnode(_NODE, 0, True).supset(0, json.dumps(plan['build']))
+    if plan['switches']:
+        _defer_switches(plan['switches'])
     if plan['layouts']:
         # The types now; `this` once auto-analysis is done (no decompiler while loading).
         types = saved_types(plan, now=False)
@@ -174,12 +176,56 @@ def add_saved(path):
         raise SaveError(f'{path}: {failed}')
     summary = {'added': _ranges(report['added']), 'joined': _ranges(report['joined']),
                'cut': _ranges(report['cut']), 'stubs_replaced': [f'{at:#x}' for at in replaced]}
+    if plan['switches']:
+        summary['switches'] = decode_switches(plan['switches'])
     if plan['layouts']:
         types = saved_types(plan)
         if types.get('error'):
             raise SaveError(f"{path}: layout rows: {types['error']}")
         summary.update(types)
     return summary
+
+
+def decode_switches(switches, wait=True):
+    """IDA: decode each saved dispatch (start, jump) as instructions and analyse it again, so IDA's switch
+    analysis reads the table window the save carries: its own flow may have decoded those bytes at another
+    offset. With `wait`, returns how many of the jumps hold a switch after."""
+    import ida_auto
+    import ida_bytes
+    import ida_nalt
+    import ida_ua
+
+    for start, jump in switches:
+        if ida_nalt.get_switch_info(jump) is not None:
+            continue
+        ida_bytes.del_items(start, ida_bytes.DELIT_SIMPLE, jump + 8 - start)  # Through the jump (8: its longest form).
+        at = start
+        while at <= jump:
+            length = ida_ua.create_insn(at)
+            if not length:
+                break
+            at += length
+        if wait:
+            ida_auto.plan_and_wait(start, at)
+        else:
+            ida_auto.plan_range(start, at)
+    return sum(ida_nalt.get_switch_info(jump) is not None for _, jump in switches) if wait else None
+
+
+def _defer_switches(switches):
+    """IDA: decode the saved dispatches once auto-analysis ends (decode_switches)."""
+    import ida_idp
+
+    class _AfterAnalysis(ida_idp.IDB_Hooks):
+        def auto_empty_finally(self):
+            self.unhook()
+            ida_idp.reagentlive_switch_hook = None
+            decode_switches(switches, wait=False)
+            return 0
+
+    hook = _AfterAnalysis()
+    hook.hook()
+    ida_idp.reagentlive_switch_hook = hook  # Kept alive past this loader module.
 
 
 _PENDING = '$ reagentlive this'  # Functions a loaded save still has to type `Class *this`.
