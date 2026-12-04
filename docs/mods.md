@@ -29,7 +29,7 @@ Every inject writes what happened to `log.txt` in the mods folder, in
 plain words, one line each, with the time:
 
 ```text
-16:01:09.120  reagentlive-unreal 0.8.0 in process 4242
+16:01:09.120  reagentlive-unreal 0.9.0 in process 4242
 16:01:09.121  mods folder: C:\Users\you\.reagentlive\mods\MyGame-Win64-Shipping
 16:01:09.125  mods started: broken_mod, fly; arming the game tick
 16:01:09.125  game tick: arming: waiting for the game viewport
