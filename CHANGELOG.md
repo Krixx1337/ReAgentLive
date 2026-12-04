@@ -23,163 +23,72 @@ line each.
 
 ## 0.9.0
 
-**One server, every game, and mods that keep running.** One MCP server
-reaches every game you inject; drop a mod into the mods folder and it starts
-itself, with a plain log. Scripts get one generous hang guard instead of
-many hard limits, big answers arrive whole, and the code tools read more.
+**One server, every game, and mods that keep running.** One setup reaches
+every game you inject; drop a mod in a folder and it starts by itself.
+Scripts get one generous time limit instead of many strict ones, and big
+answers arrive whole.
 
 ### New
 
-- **One MCP server for every game:** it reaches every agent on the
-  machine; a new game needs no config. `targets` lists them; other tools
-  take `target` (exe name, pid or `prefix:pid`), optional with one agent
-  live. A project can scope its names with `names.targets`
-  ([extensions](docs/extensions.md)).
-- **Mods keep running:** the agent runs up to 4 tick mods itself, after the
-  session that started them ends, until `mod_stop`. Loading screens pause
-  them instead of striking them out; `mod_list` shows every mod's state,
-  strikes, restarts and cost
+- **One setup for every game:** your AI reaches every game you inject from
+  one MCP server; a new game needs no config change.
+- **Drop-in mods:** put a mod's `.lua` file in the game's mods folder and
+  it starts every time you inject, no AI needed. `log.txt` there says what
+  started, what failed and why ([mods](docs/mods.md)).
+- **Mods keep running:** after your AI's session ends, through menus and
+  loading screens; one that hits an error restarts by itself
   ([tick mods](.claude/skills/reagentlive/references/tick-mods.md)).
-- **Drop-in mods with a log:** a `.lua` file in
-  `.reagentlive\mods\<game exe>\` starts on every load, arming the game
-  tick for it. `log.txt` there says, in plain words, what started, failed
-  or stopped; `rl.note(text)` adds your own lines ([mods](docs/mods.md)).
-- **Mods can wait:** return `'not_ready'` from `on_start()` or `on_tick()`
-  to wait and retry instead of striking out, e.g. in a menu.
-- **Every MCP tool from the command line:** `python -m reagentlive tool
-  <name> key=value` (`tool --list`); read-only unless `--write`.
-- **Edit and read whole arrays:** `unreal.set` takes a Lua list;
-  `unreal.add`, `remove` and `unique` change one, growing it through the
-  game's own copy. `unreal.array_bytes` reads every element at once
-  ([writes](.claude/skills/reagentlive/references/engine-calls-and-writes.md#writes)).
-- **Find who reads or writes a property:** `unreal.refs{prop =
-  'Owner.Prop'}` lists the Blueprint functions using it; `fn` takes a list.
-- **Engine calls return strings** ([engine calls](.claude/skills/reagentlive/references/engine-calls-and-writes.md)).
-- **Easier Blueprint reads:** `UberGraphFrame.<local>` reads DoOnce and
-  gate flags; struct members work by short name (`Skill` for
-  `Skill_2_<GUID>`); `Class:Fn` finds inherited functions.
+- **Edit whole lists:** add, remove or replace items in the game's arrays
+  (inventories, unlocks, loadouts) in one call.
+- **Find what uses a value:** ask which Blueprint functions read or write
+  a property.
+- **Every tool from the command line:** `python -m reagentlive tool <name>`.
 
 ### Improved
 
-- **One generous time limit:** a chunk or mod is killed only after 2 s on
-  one tick without a yield (the hang guard); one engine call always
-  finishes. `rl.budget_us()` paces loops; a slow `on_tick` is a log line,
-  not a strike. Runaway sorts and loops stop within about half a second.
-- **Big returns and reads arrive whole:** a value reads on one tick and a
-  return encodes in full (past `max_bytes`: `truncated`). No more "changed
-  between ticks" errors; a very wide value may hitch a frame instead.
-- **Faster everywhere:** proxy reads cost 2 to 5 times less and use far
-  less memory, name lookups take microseconds after the first, the core
-  DLL's library loads in under 1 ms, and a new session no longer hitches a
-  frame.
-- **Paused mods say what to do:** `paused` names the tick module's reason
-  and next step (e.g. `unreal.draw_arm()`).
-- **`sdk_dump` does targeted dumps:** pass `types` (and `closure`) for only
-  those types; full dumps keep frames smooth.
-- **`bytecode` narrows better:** `match` takes `A|B`, statements list the
-  jumps into them, class-default reads get names, and a bad `entry` names
-  the nearest ones.
-- **Code tools read more switches:** `disasm` lists `jumps_unread` with a
-  reason, `save` reads more switch tables, IDA builds the rest, and a
-  function's bounds no longer depend on what was analysed before
-  ([code tools](.claude/skills/reagentlive/references/code-tools.md)).
-- **Lighter code tools:** far less memory, later pages of `xrefs`,
-  `touches` and `vcalls` reuse the first, and the helper starts faster.
-- **Small additions:** `lua/ue/class.lua` covers widget and anim blueprint
-  classes; `shape.is_list(t)`; `mem.modules()` has `timestamp`,
-  `native.module` has `size`.
+- **One generous time limit:** a script only stops if it freezes the game
+  for 2 seconds. A slow frame is a log line, not a failure, so heavy mods
+  and big reads just work.
+- **Big answers arrive whole:** no more "changed between ticks" errors on
+  large reads and returns.
+- **Faster:** cheaper reads, near-instant name lookups, and starting a
+  session no longer stutters the game.
+- **Easier Blueprint reads:** DoOnce and gate flags, short struct member
+  names, and inherited functions by class.
+- **Sharper code tools:** more switch tables decoded, big searches paged,
+  SDK dumps of just the types you name, and far less memory used.
 
 ### Fixed
 
-- **No pipe-name squatting:** another local account can no longer slip in
-  its own pipe. Release DLLs' pipes are owner-only (you and SYSTEM).
-- **Mods share a busy tick fairly,** and a mod stuck at its memory cap
-  restarts in a fresh session instead of failing three times in a second.
-- **`sig_check` counts a match next to an unreadable hole,** so a signature
-  no longer looks unique when it isn't.
-- **Safer Draw tick:** it no longer calls the Windows loader, and reads
-  the game's headers safely.
+- **Your pipes are yours:** another account on the PC can no longer
+  pretend to be the agent.
+- **Signatures next to unreadable code** no longer look unique when they
+  aren't.
 
 ### Breaking
 
-- **Re-inject:** the Lua library is now built into the DLL (a library fix
-  needs a rebuild and re-inject; `lua/ue/` scripts still apply live), and
-  clients find agents by their status section (status protocol major 2,
-  [protocol](docs/protocol.md)). Custom clients: stop sending `lua/lib`
-  files; `Client(library=...)` and `library_sources` are gone.
-  Protocol change: update and re-inject.
-- **MCP config:** remove the old `reagentlive` entry and run setup again
-  (or drop `--prefix` and `--no-reload`). The `reload` tool is gone:
-  reconnect the server after an update. With several agents live, pass
-  `target`.
-- **CLI is `mcp` and `tool`:** every other command is gone; use `tool
-  <name> key=value` (`tool mod_start name=m file=m.lua --write`).
-  `--prefix` and `--pid` only filter; pick an agent with `--target`.
-  `capture` is `python -m reagentlive.ue.capture`.
-- **No status window or `console`:** read `log.txt` in the mods folder or
-  `mod_list`. Delete `console.json` from `.reagentlive`. Custom clients:
-  no board section; read `mod_list` or the status section.
-- **Fewer tools; a chunk does the rest:** the tools are `lua_read`,
-  `lua_write`, `describe`, `targets`, `bytecode`, the code tools,
-  `export_labels`, `ida_workspace`, `sdk_dump`, `assets_export` and
-  `mod_start`/`mod_stop`/`mod_list`. What to change:
-  - `find`, `get`, `each`, `peek`, `read`: `lua_read` with
-    `unreal.find{...}` (rows first), `unreal.get`, `unreal.each`,
-    `unreal.peek`, `mem.read` or `native.decode`.
-  - `script` is `bytecode`; `status` is `targets`.
-  - `game_thread`: `unreal.draw_find()` (`lua_read`),
-    `unreal.draw_arm()` (`lua_write`), `draw.state()`, `draw.off()`.
-  - `native_member`: `unreal.native_line(x, offset, 'type Name')` returns
-    the line for the native members file. `labels_check` is gone.
-  - `export_layout`: `sdk_dump` with `types`, `closure` and `file`.
-  - Host verbs and `verbs.py`: run a script with `lua_read file=...`;
-    a project's game list moves to `names.targets`.
-- **Mods outlive their client:** stop them with `mod_stop`. `mod_start`
-  answers once the mod left `starting` and takes `replace: true` instead
-  of a stop first. Mods run on game ticks only: before the tick is armed
-  they show `paused` (always on the core DLL).
-- **One mod path, one names source:** `mod_start` and the mods folder run
-  the same built-in library, with display names from
-  `mods/<exe>/names.txt` (written from `names.map`; a changed map needs a
-  re-inject). Mods get no native members. `targets` `names` shows
-  `agent_rows`/`file_rows` instead of `map`
-  ([host names](docs/host-names.md)).
-- **Arming has no override:** drop `force` from `draw.arm` and
-  `unreal.draw_arm`; `draw.state()` no longer reports `prologue`.
-- **No `deadline_us`:** remove it from `lua_read`, `lua_write` and chunks
-  (`rl.deadline_us()`); pace with `rl.budget_us()`. A kill now reads
-  `hang guard: 2000 ms ...`; there is no wall guard.
-- **A leaner library:** `unreal.name_find` is `lua/ue/name_find.lua`;
-  CurveTables read through `lua/ue/curve_table.lua` (`unreal.rows` reads
-  DataTables only). Removed: `unreal.route` (use `unreal.describe`,
-  `unreal.get` or `mem.search` plus `unreal.owner`), `unreal.alive` (check
-  flags or call `KismetSystemLibrary.IsValid`), `native.string`/`unpack`/
-  `layout` (use `mem.cstr`/`mem.wstr`; `native.decode` takes layout text
-  only), `shape.fields`/`elements`.
-- **Changed returns:**
-  - `unreal.rows` returns `rows, next, info`, not a page table.
-  - `unreal.refs` row offsets are `"+0x.."` text.
-  - `ue.call` and `ue.call_pure` return a third value: string outputs.
-  - `lua/ue/snapshot.lua` returns `{ticks, changed, more}`; `same` is gone.
-  - `#a` and `a[1]` on a proxy array, set or map raise: use `a.count`,
-    `a.rows[i]`, `unreal.array_bytes` or `unreal.entries`.
-  - `rl.dict_get`/`dict_keys` on an unloaded dict return nothing and
-    `rl.dict_search` returns `{}, false`; check `rl.dict_size`.
-- **Python and code helper:** `ue.export.MODULE_KEY_CHUNK` and
-  `ue.capture.MAIN_MODULE` are `client.snapshot.IMAGE_KEY`;
-  `reagentlive.ue.printer` is `reagentlive.values`; `export.merge_labels`
-  is `labels.best`; `ida_store.lock_file` is `fs.lock_file`;
-  `targets.process_alive` is `win32.process_alive`; the `*_CHUNK`
-  constants and `CodeTools.label_names` are gone. Custom code-helper
-  clients: drop `key` from module entries.
-- **IDA:** saves carry no `console` row; `fetch`, `workspace` and `finish`
-  read from the store manifest only (outside a store pass `files=` or
-  `names_file=`); `client_python()` takes no `recorded`. Delete the old
-  `reagentlive_ida.py` from IDA's loaders folder by hand.
-- **Hosts (C++):** `Agent::AddLibrary` and bytecode chunks are gone; use
-  `Limits::hangUs` and `Vm::SliceUs` (`wallUs`, `closeGraceUs`,
-  `CallOptions::hangUs`, `Vm::LuaUs` removed). Optional `Module::noTick`
-  says why no tick runs.
+- **Update and re-inject together:** the Lua library now lives in the DLL,
+  so an old DLL with the new tools (or the reverse) is refused. Re-run
+  setup to refresh your AI's MCP config. Protocol change: update and
+  re-inject.
+- **Fewer tools, more Lua:** your AI now does `find`, `get`, `each`, `peek`
+  and `read` with a short Lua script (`lua_read`); `script` is `bytecode`,
+  `status` is `targets`, `export_layout` is `sdk_dump` with `types`. The
+  CLI keeps only `mcp` and `tool`. The status window and `console` are
+  gone: read `log.txt` or `mod_list`.
+- **Mods outlive the AI session:** stop one with `mod_stop`, or restart it
+  with `mod_start` and `replace: true`.
+- **Removed Lua helpers** (and what to use): `unreal.route` (`unreal.get`
+  or `unreal.describe`), `unreal.alive` (check the object's flags, or call
+  `KismetSystemLibrary.IsValid`), `unreal.name_find` and CurveTable reads
+  (scripts `lua/ue/name_find.lua`, `lua/ue/curve_table.lua`),
+  `native.string` (`mem.cstr`/`mem.wstr`), `rl.deadline_us`
+  (`rl.budget_us`).
+- **Changed results:** `unreal.rows` returns `rows, next, info`; arrays
+  count with `a.count` and index with `a.rows[i]`, not `#a` and `a[1]`.
+- **Custom clients and IDA:** clients send no library files any more
+  (`Client(library=...)` is gone); delete the old `reagentlive_ida.py`
+  from IDA's loaders folder by hand.
 
 ## 0.8.0
 
