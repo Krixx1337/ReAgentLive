@@ -29,7 +29,7 @@ class Profile:
     dll: str
 
 
-AGENT_PROTOCOL = 2
+AGENT_PROTOCOL = 3
 HELPER_PROTOCOL = 1
 PROFILES = {
     'core': Profile('core', 'reagentlive', 'bin/reagentlive-core.dll'),

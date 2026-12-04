@@ -23,7 +23,7 @@ def bundle(root: Path, version: str):
         else:
             path.write_bytes(version.encode())
     manifest = {'schema': 1, 'version': version, 'public_revision': 'public', 'private_revision': 'private',
-                'agent_protocol': 2, 'helper_protocol': 1,
+                'agent_protocol': 3, 'helper_protocol': 1,
                 'artifacts': {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
                               for name in (*setup.REQUIRED, wheel)}}
     (root / 'release.json').write_text(json.dumps(manifest), encoding='utf-8')
@@ -111,7 +111,7 @@ def test_invalid_release_is_refused_before_workspace_changes(workspace, tmp_path
     elif damage == 'version':
         manifest['version'] = '2.1.0'
     else:
-        manifest['agent_protocol'] = 3
+        manifest['agent_protocol'] = 2
     manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
     with pytest.raises(setup.SetupError):
         command('setup', workspace, release, '--client', 'cursor')

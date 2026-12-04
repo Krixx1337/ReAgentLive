@@ -9,7 +9,7 @@ reference: `python/reagentlive/client/status.py`, `frames.py` and
 The agent publishes a read-only status section named
 `Local\\<prefix>-<pid>`. The prebuilt core agent uses prefix `reagentlive`;
 the Unreal agent uses `reagentlive-ue`. The status header exposes the protocol
-major (2), process, generation, registry hash, build, when the generation went
+major (3), process, generation, registry hash, build, when the generation went
 live and named-pipe endpoint. Tick fields show whether the host is running
 engine or other ticks.
 

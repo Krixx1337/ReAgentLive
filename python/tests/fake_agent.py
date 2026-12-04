@@ -204,7 +204,7 @@ class FakeAgent:
         self.read_delay = 0.0
         self.generation = 0
         self.agent_id = 100
-        self.major = 2
+        self.major = 3
         self.handlers = {}
         self.cancellable = {}
         self.requests: list[Request] = []

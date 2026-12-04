@@ -23,7 +23,7 @@ from ..win32 import (PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZE, WAIT_TIMEOU
                      kernel32 as _k32)
 
 MAGIC = 0x32764C52          # "RLv2"
-PROTOCOL_MAJOR = 2
+PROTOCOL_MAJOR = 3
 SECTION_BYTES = 360
 FORCED = 1
 TICK_KINDS = {0: 'none', 1: 'engine', 2: 'other'}
