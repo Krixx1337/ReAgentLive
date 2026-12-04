@@ -59,7 +59,9 @@ WRITE_TEXT = ('Like lua_read (its description has the Lua cheat-sheet), with the
 DESCRIBE_TEXT = ('The agent\'s ops matching filter (a namespace such as "mem", or any part of a name), compact; '
                  'examples adds summaries and examples; session adds that session\'s globals. Also each '
                  'module\'s state, the Lua library\'s functions whose name holds filter (library: unreal.*, '
-                 'native.*, shape.* and a host\'s own, each {fn (its signature), doc}) and the matching scripts.')
+                 'native.*, shape.* and a host\'s own, each {fn (its signature), doc}) and the matching scripts. The '
+                 'library list is read from the source tree\'s lua/lib headers; the agent runs the copy built into '
+                 'its DLL, which lags a library edit until the DLL is rebuilt and re-injected.')
 
 CODE_NOTE = (' Runs in the code helper on a snapshot of the module (copied once per build, then reused; pages '
              'no-access when it was copied fill in by themselves once the target makes them readable) and live '

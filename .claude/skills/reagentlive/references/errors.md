@@ -10,6 +10,10 @@
 - `modules: {"unknown": why}` (in `targets`): the agent was busy past
   1.5 s or its tick is stale; the rest of the row still holds. Ask again,
   or `describe` it alone with a longer `timeout`.
+- `describe`'s `library` is read from the source tree's `lua/lib`
+  headers; the agent runs the copy built into its DLL, which lags a
+  library edit until the DLL is rebuilt and re-injected. A listed
+  function that is nil in a chunk: that lag.
 - `forced: true` (in `targets`): this agent took over from one that never
   acknowledged its stop, so the old agent's hooks may still be in place.
 - `engine_tick_age_ms` (in `targets`) missing or large: no game-thread tick, so every
