@@ -91,11 +91,11 @@
   cost milliseconds each). A refusal naming `RowMap` means the table's
   native map is not where the stock layout has it: don't read it by hand
   at a guessed offset.
-- **A CurveTable's curves:** `unreal.rows(table, {n, first, match})` too:
-  each row `{curve, keys = {{time, value, interp?}}, interp?, default?,
-  pre_extrap, post_extrap}` (`SimpleCurve`: one `interp` for the curve;
-  `RichCurve`: each key's, tangents on cubic keys). `unreal.get` shows its first
-  16 rows under `RowMap`.
+- **A CurveTable's curves:** the script `lua/ue/curve_table.lua` (`args =
+  {table, first, n, match}`): each row `{curve, keys = {{time, value,
+  interp?}}, interp?, default?, pre_extrap, post_extrap}` (`SimpleCurve`:
+  one `interp` for the curve; `RichCurve`: each key's, tangents on cubic
+  keys).
 - **List an enum:** `unreal.enum('EName')` gives every `{name, value}`;
   a field's enum value already reads `{value, name}`.
 - `unreal.functions` lists a class chain's functions (`exec_addr`: the

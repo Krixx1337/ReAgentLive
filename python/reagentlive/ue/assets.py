@@ -49,6 +49,7 @@ UNSAFE = re.compile(r'[^A-Za-z0-9._-]+')
 LIST_SCRIPT = str(lua_root() / 'ue' / 'assets_list.lua')
 PAGE_SCRIPT = str(lua_root() / 'ue' / 'assets_page.lua')
 ROWS_SCRIPT = str(lua_root() / 'ue' / 'assets_rows.lua')
+CURVES_SCRIPT = str(lua_root() / 'ue' / 'curve_table.lua')
 
 
 def assets_dir(module: str, timestamp: int, size: int) -> str:
@@ -110,12 +111,15 @@ async def _read_page(client, refs: list, timeout: float) -> list[dict]:
     return out
 
 
-async def _read_rows(client, ref, timeout: float) -> dict:
-    """A DataTable's or CurveTable's rows, page by page: {row_struct or curve, count, rows, truncated?} or
-    {error}."""
+async def _read_rows(client, ref, kind, timeout: float) -> dict:
+    """A DataTable's or CurveTable's rows (kind: assets_page.lua's `table`), page by page: {row_struct or curve,
+    count, rows, truncated?} or {error}."""
     rows, first, head = [], 0, {}
     while first is not None and len(rows) < MAX_ROWS:
-        outcome = await _call(client, ROWS_SCRIPT, [ref, first, ROW_PAGE, ELEMENTS], timeout)
+        if kind == 'CurveTable':
+            outcome = await _call(client, CURVES_SCRIPT, [ref, first, ROW_PAGE], timeout)
+        else:
+            outcome = await _call(client, ROWS_SCRIPT, [ref, first, ROW_PAGE, ELEMENTS], timeout)
         if not outcome.ok:
             return {'error': _error_text(outcome), 'rows': rows} if rows else {'error': _error_text(outcome)}
         page = outcome.envelope.get('value') or {}
@@ -209,7 +213,7 @@ async def export_assets(client, classes, *, match: str | None = None, max: int =
                     document = {'path': path, 'name': row.get('name'), 'class': row.get('class'),
                                 'ref': ref_text(row['ref']), 'values': portable(got.get('values'), False)}
                     if got.get('table'):
-                        table = await _read_rows(client, row['ref'], timeout)
+                        table = await _read_rows(client, row['ref'], got['table'], timeout)
                         document['table'] = portable(table, False)
                         summary['tables'] += 1
                         summary['rows'] += len(table.get('rows') or [])

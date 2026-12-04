@@ -66,7 +66,7 @@ def serve(fake, classes, *, rows=3):
                 out.append({'error': 'fault: unreadable'})
             elif index == 3:
                 out.append({'values': {'RowStruct': {'ref': ref(9, 'ScriptStruct'), 'name': 'ItemRow',
-                                                     'class': 'ScriptStruct'}}, 'table': True})
+                                                     'class': 'ScriptStruct'}}, 'table': 'DataTable'})
             else:
                 out.append({'values': {'_aaa': 2.5, 'Owner': {'ref': ref(7, 'Thing'), 'name': 'Bob', 'class': 'Thing'},
                                        'Keys': {'count': 1, 'rows': [{'Time': 1.0}]}}})
