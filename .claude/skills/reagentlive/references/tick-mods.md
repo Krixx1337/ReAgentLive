@@ -19,7 +19,7 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   `off`, `stopped`), `waiting` (why; `restarting: <error>` during a
   restart), `paused` (why), strikes, restarts, ticks run, `overruns` (and
   `overrun_last_us`), `start_us` (`on_start()`'s time, not in the cost), uptime, `started_by`,
-  per-tick cost (`cost_avg_us`, `cost_max_us`), note, `last_error`. At
+  per-tick cost (`cost_avg_us`, `cost_max_us`), `last_error`. At
   most 4 run at once.
 - **Budget:** `on_tick()` has 2 ms of Lua a tick, soft: past it the
   row counts an `overrun` (the first one a `slow:` log line), never a

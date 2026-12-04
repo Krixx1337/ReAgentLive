@@ -145,7 +145,7 @@ MOD_STOP_TEXT = ("Stops a tick mod, any client's (a read-only server too): its r
 MOD_LIST_TEXT = ('Every tick mod in the agent, whoever started it: id (one per start), state (starting, running, '
                  'waiting, paused, stopping, off, stopped), why it waits (a restart too) or pauses, strikes, restarts, ticks run, '
                  'overruns (on_tick past its 2 ms budget: soft) and overrun_last_us, uptime, started_by, per-tick cost '
-                 '(cost_avg_us, cost_max_us: on_tick only), start_us (on_start), note, last_error, on_stop_error.')
+                 '(cost_avg_us, cost_max_us: on_tick only), start_us (on_start), last_error, on_stop_error.')
 
 TARGETS_TEXT = ('Every live agent on this machine, from its status section: name (the exe without '
                 '.exe), pid, prefix, state, build, generation, forced (it took over from an agent that never '
