@@ -222,3 +222,40 @@ def test_calls_through_stubs_are_named_and_unknown_stubs_point_to_ida():
     assert len(notices) == 2
     assert '1 jump stubs lead to it (0x140000010); 1 rows are calls or jumps through one' in notices[0]
     assert '2 of the 9 jump stubs' in notices[1] and 'IDA' in notices[1]
+
+
+def test_a_later_page_reads_the_kept_answer_only_while_its_query_and_snapshots_stand(tmp_path):
+    import asyncio
+
+    from reagentlive.code.verbs import CodeTools
+    from reagentlive.log import CallLog
+
+    sidecar = tmp_path / 'game.json'
+    sidecar.write_text('{}', encoding='utf-8')
+    snap = SimpleNamespace(meta_path=str(sidecar), module='Game.exe', path=str(tmp_path / 'game.img'))
+    modules = [{'name': 'Game.exe', 'base': 0x140000000, 'size': 0x1000000, 'timestamp': 1}]
+    tools = CodeTools(SimpleNamespace(view=None, pid=7, connection=None), CallLog(path=''), helper=object(),
+                      cache=object())
+    scans = []
+
+    async def value(chunk, args=None):
+        return [dict(m) for m in modules]
+
+    async def request(verb, args, live, notices, timeout, pieces=None):
+        scans.append(verb)
+        tools.last_snapshots = [snap]
+        return {'ok': True, 'value': {'rows': [{'address': f'0x{n:x}'} for n in range(6)]}}
+    tools._value, tools._request = value, request
+
+    def page(cursor=0, live=None):
+        view = {'limit': 2, **({'cursor': cursor} if cursor else {})}
+        asyncio.run(tools.call('touches', {'addr': '0x140001000', 'offsets': [8], 'view': view}, live=live))
+        return len(scans)
+
+    assert page() == 1 and page(2) == 1             # the second page reads the first one's answer
+    sidecar.write_text('{"filled": 1}', encoding='utf-8')   # a refresh rewrote the snapshot's sidecar
+    assert page(4) == 2 and page(2) == 2
+    modules[0]['timestamp'] = 2                     # a new build under the same name, base and size
+    assert page(2) == 3
+    live = ['0x140002000:0x10']                     # live bytes may change between pages: never kept
+    assert page(live=live) == 4 and page(2, live=live) == 5

@@ -23,9 +23,11 @@ Per call:
    asked once more.
 
 The paged verbs (`xrefs`, `touches`, `vcalls`) answer every row; this client pages them (view {cursor,
-limit}). A first page (no view.cursor) runs the query; a later page of the same query (target, modules,
-arguments, live) reads the whole answer the first one kept (the last `PAGE_CACHE` queries), so paging never
-scans again and the pages agree.
+limit}). A first page (no view.cursor) runs the query; a later page of the same query (target, modules with
+their timestamps, arguments) reads the whole answer the first one kept (the last `PAGE_CACHE` queries) while
+the snapshots it read are as they were (each sidecar's write time and size: a refresh that filled holes
+rewrites it), so paging never scans again and the pages agree. A query with live ranges is never kept: its
+bytes may change between pages.
 
 Per-verb timeouts (`TIMEOUTS`) bound the helper's answer, not the streaming;
 `labels-sign` is unbounded, as its frozen loop runs to its end.
@@ -239,6 +241,18 @@ def _file_modules(path: str) -> list[str]:
     except OSError:
         pass   # the helper says why it cannot read the file
     return names
+
+
+def _snapshots_state(snapshots: list) -> tuple:
+    """The snapshots' state as their sidecars show it: each one's write time and size (None when gone)."""
+    out = []
+    for snap in snapshots:
+        try:
+            info = os.stat(snap.meta_path)
+            out.append((snap.meta_path, info.st_mtime_ns, info.st_size))
+        except OSError:
+            out.append((snap.meta_path, None))
+    return tuple(out)
 
 
 def _view(view, verb: str = 'xrefs') -> tuple[int, int]:
@@ -594,9 +608,9 @@ class CodeTools:
         self.last_snapshots: list = []   # the snapshots the last request read
         self.ported: set[tuple[str, str]] = set()   # (labels file, build key) this process looked at for a port
         self.refreshed: dict[str, float] = {}   # snapshot path -> when this process last checked its holes
-        # A paged query's whole answer (and the snapshots it read), by query, the last PAGE_CACHE: a later page
-        # (view.cursor past 0) reads it instead of scanning again, so the pages of one query agree.
-        self.pages: dict[tuple, tuple[dict, list]] = {}
+        # A paged query's whole answer (and the snapshots it read, and their state then), by query, the last
+        # PAGE_CACHE: a later page (view.cursor past 0) reads it instead of scanning again, so the pages agree.
+        self.pages: dict[tuple, tuple[dict, list, tuple]] = {}
 
     async def _value(self, chunk: str, args=None):
         outcome = await self.client.run(chunk=chunk, args=args or [], timeout=30)
@@ -726,13 +740,13 @@ class CodeTools:
         again = await self._request('xrefs', args, live, notices, timeout, pieces=pieces)
         return again if again.get('ok') else answer
 
-    async def _query(self, verb: str, args: dict, live) -> tuple:
-        """What a paged query's whole answer depends on: the target, its loaded modules, the verb, its arguments
-        (without view) and its live ranges."""
+    async def _query(self, verb: str, args: dict) -> tuple:
+        """What a paged query's whole answer depends on, but for the snapshots' state (_snapshots_state): the
+        target, its loaded modules (with their build timestamps), the verb and its arguments (without view)."""
         modules = await self._value(MODULES_CHUNK)
         target = self.client.view.pid if self.client.view is not None else self.client.pid
-        return (target, tuple((m['name'], m['base'], m['size']) for m in modules), verb,
-                json.dumps(args, sort_keys=True, default=repr), json.dumps(live, sort_keys=True, default=repr))
+        return (target, tuple((m['name'], m['base'], m['size'], m.get('timestamp')) for m in modules), verb,
+                json.dumps(args, sort_keys=True, default=repr))
 
     async def _known(self, value, snapshots: list, notices: list[str]) -> dict[int, str]:
         """The label names of the addresses value shows: this build's signed rows labels-check finds in place."""
@@ -845,8 +859,10 @@ class CodeTools:
             args = dict(args or {})
             page = _view(args.pop('view', None), verb) if verb in PAGED else None
             asked = _absolute(args)
-            key = await self._query(verb, asked, live) if page is not None else None
+            key = await self._query(verb, asked) if page is not None and not live else None
             kept = self.pages.get(key) if key is not None and page[0] else None
+            if kept is not None and _snapshots_state(kept[1]) != kept[2]:
+                kept = None   # a snapshot changed since (refreshed, evicted): scan again
             if kept is not None:
                 self.pages[key] = self.pages.pop(key)   # the most recent last
                 answer, self.last_snapshots = copy.deepcopy(kept[0]), list(kept[1])
@@ -859,7 +875,8 @@ class CodeTools:
                                                      TIMEOUTS[verb] if timeout is None else timeout, answer)
                 if key is not None and answer.get('ok'):
                     self.pages.pop(key, None)
-                    self.pages[key] = (copy.deepcopy(answer), list(self.last_snapshots))
+                    self.pages[key] = (copy.deepcopy(answer), list(self.last_snapshots),
+                                       _snapshots_state(self.last_snapshots))
                     while len(self.pages) > PAGE_CACHE:
                         del self.pages[next(iter(self.pages))]
             if answer.get('ok'):
