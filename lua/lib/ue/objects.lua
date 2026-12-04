@@ -12,13 +12,6 @@
 -- unreal.follow(x, {class, name, owner, getter, index, array}): follow an
 --   object/weak/array field on x (preferring pure getter when engine calls
 --   are on) and return ref, how (or nil, how);
--- unreal.alive(x): true when the engine still counts x live (not destroyed
---   flags and KismetSystemLibrary.IsValid when calls are on), false when
---   gone or pending kill, nil when unknown; returns alive, why. Cheap for a
---   held ref (a proxy's): the ref and flags every call, the engine call at
---   most every 250 ms per ref (an engine call costs 50-100 us in some
---   games), so an object marked pending kill since reads alive that long;
---   its memory stays until garbage collection, which a stale ref reports;
 -- unreal.world(): the current game world, GameEngine's GameViewport's World
 --   (a streamed level is a second live World), then {engine, viewport, how};
 -- unreal.player_controller(): the first local player's controller (World,
@@ -45,12 +38,11 @@ U._ = P
 local check = check
 check.namespace(U, 'unreal')
 
-local ue, rl = ue, rl
+local ue = ue
 local type, ipairs, pcall, error, tostring, tonumber = type, ipairs, pcall, error, tostring, tonumber
 local mtype = math.type
-local slower, sfind, smatch, sformat, ssub, sgmatch, srep, spack, sunpack, sbyte =
-  string.lower, string.find, string.match, string.format, string.sub, string.gmatch, string.rep, string.pack,
-  string.unpack, string.byte
+local slower, sfind, smatch, sformat, ssub, sgmatch =
+  string.lower, string.find, string.match, string.format, string.sub, string.gmatch
 local tconcat = table.concat
 
 local Batch = 1024
@@ -498,71 +490,6 @@ function U.follow(x, opts)
     how = how .. '; ' .. getter .. ' failed: ' .. short_err(out)
   end
   return r, how
-end
-
-local DestroyedFlags = 0x8000 | 0x10000  -- RF_BeginDestroyed, RF_FinishDestroyed
-
--- KismetSystemLibrary.IsValid, ready to call: {cdo, fn, size, input offset,
--- return offset}, kept per session and checked live before each use; false
--- when the class or function is missing (nil: not looked up yet).
-local function is_valid_call()
-  local valid = P.is_valid
-  if valid and (not pcall(ue.ref, valid.cdo) or not pcall(ue.ref, valid.fn)) then valid = nil end
-  if valid ~= nil then return valid end
-  local okc, cls = pcall(U.ref, 'KismetSystemLibrary')
-  if okc then
-    for _, f in ipairs(U.functions(cls)) do
-      if f.name == 'IsValid' and f.owner == 'KismetSystemLibrary' then
-        local params = ue.params(f.fn)
-        local input, ret
-        for _, p in ipairs(params.params) do
-          if p.name == 'ReturnValue' then ret = p.offset else input = p.offset end
-        end
-        local cdo = mem.ptr(ue.info(cls).address + ue.layout().reflection.default_object)
-        local d = cdo and ue.object(cdo)
-        if d and input and ret then valid = {cdo = d, fn = f.fn, size = params.parms_size, input = input, ret = ret} end
-        break
-      end
-    end
-  end
-  P.is_valid = valid or false
-  return P.is_valid
-end
-
--- What a held ref's last IsValid said, by the ref itself (a proxy keeps
--- one ref for its life): {until_us} while it said live; false for pending
--- kill, which never ends. A fresh ref asks the engine again.
-P.AliveRecheckUs = 250000
-local alive_seen = setmetatable({}, {__mode = 'k'})
-
-function U.alive(x)
-  local okr, ref = pcall(U.ref, x)
-  if not okr then return false, 'gone: ' .. short_err(ref) end
-  local flags_at = P.flags_at
-  if not flags_at then
-    flags_at = ue.layout().object.flags
-    P.flags_at = flags_at
-  end
-  local ok, bytes = pcall(ue.read, ref, flags_at, 4)
-  if not ok then return false, 'gone: ' .. short_err(bytes) end
-  if (sunpack('<I4', bytes) & DestroyedFlags) ~= 0 then return false, 'being destroyed (object flags)' end
-  local seen = alive_seen[ref]
-  if seen == false then return false, 'pending kill (KismetSystemLibrary.IsValid)' end
-  local now = rl.time_us()
-  if seen and now < seen then return true, 'KismetSystemLibrary.IsValid (kept)' end
-  if not calls_on() then return nil, 'KismetSystemLibrary.IsValid: engine calls off' end
-  local valid = is_valid_call()
-  if not valid then return nil, 'no KismetSystemLibrary.IsValid' end
-  local block = srep('\0', valid.input) .. spack('<i8', ue.info(ref).address)
-  block = block .. srep('\0', valid.size - #block)
-  local okv, out = pcall(ue.call_pure, valid.cdo, valid.fn, block)
-  if not okv then return nil, 'KismetSystemLibrary.IsValid failed: ' .. short_err(out) end
-  if sbyte(out, valid.ret + 1) == 0 then
-    alive_seen[ref] = false
-    return false, 'pending kill (KismetSystemLibrary.IsValid)'
-  end
-  alive_seen[ref] = now + P.AliveRecheckUs
-  return true, 'KismetSystemLibrary.IsValid'
 end
 
 -- unreal.world(): the world the game engine's viewport shows. The engine

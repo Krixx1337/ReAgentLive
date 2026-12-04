@@ -35,8 +35,7 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   that tick; the calls take turns starting first, so every mod still runs.
 - **Cost:** warm, a proxy's number, bool or enum field costs about 1.5 us,
   an object field about 4 us, a struct or array copy 12-15 us (plus its
-  garbage); a raw `mem.read` about 1 us; `unreal.alive` about 1.5 us (a
-  flags read; it asks the engine once per held ref every 250 ms). An
+  garbage); a raw `mem.read` about 1 us. An
   engine call (`p:Fn{}`) is 50-100 us in some games: the costliest thing
   in a tick. A mod that does nothing costs a few microseconds a tick
   (the driver). Read the fields you need, not whole structs, and keep the

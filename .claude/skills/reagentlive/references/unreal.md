@@ -38,9 +38,7 @@
   type, struct, array})` finds the field by name first, else the unique match
   declared by `owner`; `unreal.follow(x, {class, name, owner, getter})`
   follows it (preferring a pure engine getter when calls are on);
-  `unreal.derives(x, name)` checks inheritance; `unreal.alive(x)` filters out
-  dying or pending-kill objects (cheap: a flags read; it asks the engine
-  once per held ref every 250 ms, and pending kill stays false). `diff.values(before, after)` and
+  `unreal.derives(x, name)` checks inheritance. `diff.values(before, after)` and
   `diff.snap(addr, n)` / `diff.mem(snap)` diff decoded snapshots or raw bytes
   across an in-game action. `unreal.describe`,
   `unreal.type`, `unreal.fields`, `unreal.functions`, `unreal.find`,
