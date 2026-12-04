@@ -119,6 +119,8 @@ line each.
   `jumps_unread`, the indirect jumps no switch table it reads answers, each
   with a `reason` (`table_in_hole` may clear once holes fill)
   ([code tools](.claude/skills/reagentlive/references/code-tools.md)).
+- **`save` reads more switch tables:** ones whose base register was loaded
+  long before the switch, and ones bounded by a mask instead of a compare.
 - `mem.modules()` rows carry the image `timestamp`; `native.module` results
   carry `size`.
 
