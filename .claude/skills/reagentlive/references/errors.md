@@ -101,7 +101,7 @@ on their row, never a strike.
 - `mod_list` `state: off` with `strikes: 3`: its `last_error` is the third
   error (`hang guard: ...`: `on_tick` ran 2 s on one tick without a yield);
   fix the mod and `mod_start` it again (an off row gives way). A mod that stays `paused`: no game-thread tick (the tick
-  is disarmed, or a loading screen); it resumes with the ticks.
+  is disarmed, or a loading screen; `paused` says why and the next step); it resumes with the ticks.
 - `on_stop_error`: `on_stop` failed, so its undo may not have run: check
   the values it restores. `no game tick: on_stop did not run`: the stop
   waited 5 s for a game tick; restore by hand. `out of time: on_stop did
