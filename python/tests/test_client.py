@@ -1,10 +1,10 @@
-"""The client against the fake agent: the status section, the pipe, multiplexing,
-chunked values, timeouts and cancel, stalls, takeover and broken connections.
+"""The client against the fake agent: the status section, what a call sends, timeouts and cancel, stalls,
+takeover and broken connections. What the agent itself does with the wire is tested against a real one
+(tests/native_python/test_real_agent_wire.py).
 
 The rule every test here keeps: a call always ends, with a clear error kind."""
 import asyncio
 import os
-import random
 import time
 
 import pytest
@@ -127,45 +127,7 @@ def test_an_oversized_request_is_refused_with_limit(fake):
     assert outcome.error_kind == 'limit' and not fake.requests
 
 
-def test_a_result_over_many_frames_arrives_whole(fake):
-    blob = bytes(range(256)) * (3 * 4096 + 7)   # past 3 MiB: several chunk frames
 
-    async def big(request, conn):
-        return blob
-    fake.on('big', big)
-    outcome = run(one(fake, chunk='big'))
-    assert outcome.ok and outcome.envelope['value'] == blob and outcome.bytes > 3 << 20
-
-
-def test_a_request_over_many_frames_reaches_the_agent_whole(fake):
-    text = 'x' * (2 << 20) + 'end'
-
-    async def length(request, conn):
-        return len(request.args[0])
-    fake.on('length', length)
-    outcome = run(one(fake, chunk='length', args=[text]))
-    assert outcome.envelope['value'] == len(text)
-    assert sum(1 for entry in fake.log if entry[0] == 'frame' and entry[1] == 4) >= 2   # chunk frames
-
-
-def test_many_calls_in_flight_are_routed_by_request_id_soak(fake):
-    rng = random.Random(7)
-
-    async def slow_echo(request, conn):
-        await asyncio.sleep(request.args[0])
-        return request.args[1]
-    fake.on('slow', slow_echo)
-
-    async def go():
-        async with client_for(fake) as client:
-            payloads = [rng.choice([b'', b'\x00' * rng.randint(1, 3000), os.urandom(rng.randint(1, 1_500_000)),
-                                    'text' * rng.randint(1, 50_000)]) for _ in range(40)]
-            outcomes = await asyncio.gather(*(client.run(chunk='slow', args=[rng.random() * 0.2, payload])
-                                              for payload in payloads))
-            return payloads, outcomes
-    payloads, outcomes = run(go())
-    assert [outcome.envelope.get('value') for outcome in outcomes] == payloads
-    assert len({outcome.request_id for outcome in outcomes}) == 40
 
 
 def test_request_ids_keep_growing_across_reconnects(fake):
@@ -182,7 +144,7 @@ def test_request_ids_keep_growing_across_reconnects(fake):
 
 # Timeouts and cancel
 
-def test_a_timeout_sends_cancel_and_fails_with_limit_and_the_session_is_free_again(fake):
+def test_a_timeout_sends_cancel_and_fails_with_limit(fake):
     async def hang(request, conn):
         await request.cancelled.wait()
         return Error('limit', 'cancelled')
@@ -192,15 +154,12 @@ def test_a_timeout_sends_cancel_and_fails_with_limit_and_the_session_is_free_aga
         async with client_for(fake) as client:
             started = time.monotonic()
             timed = await client.run(chunk='hang', session='s', timeout=0.4)
-            took = time.monotonic() - started
-            after = await client.run(chunk='return 1', args=[1], session='s', timeout=2)
-            return timed, took, after
-    timed, took, after = run(go())
+            return timed, time.monotonic() - started
+    timed, took = run(go())
     assert timed.error_kind == 'limit' and 'cancelled (cancelled)' in timed.envelope['error'][
         'message']
     assert 0.35 < took < 1.5
     assert fake.cancels == [timed.request_id]
-    assert after.ok and after.envelope['value'] == [1]
 
 
 def test_a_cancel_the_agent_never_answers_still_ends_the_call(fake):
@@ -336,31 +295,5 @@ def test_a_dropped_connection_ends_the_call_with_agent(fake):
     assert time.monotonic() - started < 3
 
 
-def test_the_agents_own_errors_pass_through(fake):
-    async def broken(request, conn):
-        return Error('runtime', 'lib.lua:2: attempt to call a nil value', traceback='lib.lua:2: in main chunk',
-                     chunk_line=2)
-    fake.on('broken', broken)
-    outcome = run(one(fake, chunk='broken'))
-    assert outcome.error_kind == 'runtime' and outcome.envelope['error']['traceback'] == 'lib.lua:2: in main chunk'
 
 
-def test_a_limit_failure_comes_back_as_the_agent_said_it(fake):
-    async def hung(request, conn):
-        return Error('limit', 'hang guard: 500 ms of Lua on one tick without a yield')
-    fake.on('hung', hung)
-    message = run(one(fake, chunk='hung')).envelope['error']['message']
-    assert message == 'hang guard: 500 ms of Lua on one tick without a yield'
-
-
-def test_a_bad_request_is_answered_by_the_agent(fake):
-    async def go():
-        async with client_for(fake) as client:
-            connection = await client._connection(time.monotonic() + 5)
-            future = asyncio.get_running_loop().create_future()
-            connection.pending[9] = future
-            from reagentlive.client import RUN, encode, frames
-            await connection.send(frames(RUN, 9, encode({'chunk': 'x', 'bogus': 1})))
-            return (await asyncio.wait_for(future, 5))[0]
-    envelope = run(go())
-    assert envelope['ok'] is False and envelope['error']['kind'] == 'agent'

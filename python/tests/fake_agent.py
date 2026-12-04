@@ -1,28 +1,18 @@
-"""A fake agent for the client's tests: a named-pipe server speaking the
-agent's frames, and a status section laid out as `status.h` says, written as
-the agent writes it. It runs on its own Proactor loop in a thread, as a real
-agent runs beside the client.
+"""A fake agent for the client's tests: a named-pipe server speaking the agent's frames, and a status section
+laid out as `status.h` says, written as the agent writes it. It runs on its own Proactor loop in a thread, as a real
+agent runs beside the client. It is for what a test cannot get from a real agent, or must run without the private
+build: a canned reply, frozen ticks, a takeover, a broken frame, a deaf cancel, a slow reader. The agent's own rules
+(caps, sessions, refusals, error kinds, multi-frame values) are tested against the real agent in the private
+`tests/native_python` suite and in the host tests.
 
-Its frame parsing is its own (not the client's codec), so a client bug is not
-mirrored here. It keeps the real agent's rules where they are cheap
-(see docs/protocol.md):
+Its frame parsing is its own (not the client's codec), so a client bug is not mirrored here. Requests start, and
+results are sent, only on its ticks (every `tick_ms` unless frozen). `cancel` of a request not yet started is
+answered by the next tick without running it, of a running one by killing it (`limit` "cancelled") unless its
+handler was registered `cancellable=False`. Takeover writes the stop request, the old agent's acknowledgement,
+then the next generation.
 
-- requests start, and results are sent, only on its ticks (every `tick_ms`
-  unless frozen); one call at a time per named session, until its result is
-  sent; sessions belong to their connection;
-- `cancel` of a request still arriving in chunk frames is answered at once
-  (`limit` "cancelled before it arrived whole"), of a queued one by the next
-  tick without running it, of a running one by killing it (`limit`
-  "cancelled") unless its handler was registered `cancellable=False`;
-- per-connection caps (8 requests arriving in chunks, 256 runs not yet sent:
-  past either the connection is dropped), the 8 MiB request cap (`limit`),
-  an id still in flight (`agent`), and the 2 MiB unsent cap that paces sending;
-- takeover writes the stop request, the old agent's acknowledgement, then
-  the next generation.
-
-Behaviour is scripted per chunk text: `fake.on(chunk, handler)` with `async
-def handler(request, conn)` returning the value, an `Error`, an envelope dict
-or `NO_ANSWER`; the default echoes `args`. A run of files with no chunk is
+Behaviour is scripted per chunk text: `fake.on(chunk, handler)` with `async def handler(request, conn)` returning
+the value, an `Error`, an envelope dict or `NO_ANSWER`; the default echoes `args`. A run of files with no chunk is
 scripted by its last file's text when a handler has it, else by None.
 """
 from __future__ import annotations
@@ -41,12 +31,7 @@ import msgpack
 HEAD = struct.Struct('<IHHII')
 FRAME_BODY = 1 << 20
 RUN, CANCEL, RESULT, CHUNK = 1, 2, 3, 4
-RUN_KEYS = {'chunk', 'files', 'args', 'session', 'close', 'mutating', 'keep_last', 'max_bytes', 'max_rows'}
 MAGIC = 0x32764C52
-REQUEST_BYTES = 8 << 20
-ASSEMBLING = 8
-IN_FLIGHT = 256
-UNSENT_CAP = 2 << 20
 _tick_count = ctypes.WinDLL('kernel32').GetTickCount64
 _tick_count.restype = ctypes.c_uint64
 NO_ANSWER = object()
@@ -89,13 +74,10 @@ class FakeConn(asyncio.Protocol):
         self.fake, self.generation = fake, generation
         self.buffer = bytearray()
         self.parts: dict[int, list[bytes]] = {}
-        self.sizes: dict[int, int] = {}
-        self.skipping: set[int] = set()      # requests refused while their chunks still arrive
         self.inbox: list[Request] = []       # arrived, not started
         self.running: dict[int, Request] = {}
-        self.outbox: list[tuple[Request | None, int, bytes]] = []   # finished, not yet sent
-        self.busy: set[str] = set()          # sessions with a call until its result is sent
-        self.sessions: dict[str, dict] = {}
+        self.outbox: list[tuple[int, bytes]] = []   # finished, not yet sent
+        self.sessions: dict[str, dict] = {}  # scratch state a handler keeps per named session
         self.transport = None
 
     def connection_made(self, transport):
@@ -111,17 +93,6 @@ class FakeConn(asyncio.Protocol):
         self.inbox.clear()
         self.sessions.clear()
 
-    def drop(self, why):
-        self.fake.log.append(('dropped', why))
-        self.transport.abort()
-
-    def in_flight(self):
-        return len(self.inbox) + len(self.running) + len(self.outbox)
-
-    def known(self, request_id):
-        return (request_id in self.running or any(r.id == request_id for r in self.inbox)
-                or any(rid == request_id for _, rid, _ in self.outbox))
-
     def data_received(self, data):
         if self.fake.read_delay:
             self.transport.pause_reading()
@@ -129,8 +100,6 @@ class FakeConn(asyncio.Protocol):
         self.buffer += data
         while len(self.buffer) >= 16:
             length, kind, flags, request_id, seq = HEAD.unpack_from(self.buffer)
-            if flags or kind not in (RUN, CANCEL, CHUNK) or length > FRAME_BODY:
-                return self.drop(f'bad frame {kind} {flags} {length}')
             if len(self.buffer) < 16 + length:
                 return
             body = bytes(self.buffer[16:16 + length])
@@ -139,40 +108,14 @@ class FakeConn(asyncio.Protocol):
             if kind == CANCEL:
                 self.cancel(request_id)
                 continue
-            if request_id in self.skipping:
-                if kind == RUN:
-                    self.skipping.discard(request_id)
-                continue
             parts = self.parts.setdefault(request_id, [])
-            if seq != len(parts):
-                return self.drop(f'request {request_id}: frame {seq} out of sequence')
-            if not parts and len(self.parts) > ASSEMBLING:
-                return self.drop('too many requests arriving in chunks')
-            size = self.sizes.get(request_id, 0) + length
-            if size > REQUEST_BYTES:
-                self.parts.pop(request_id)
-                self.sizes.pop(request_id, None)
-                self.queue_answer(None, request_id, {'ok': False, 'error': {
-                    'kind': 'limit', 'message': f'the request is past {REQUEST_BYTES} bytes'}}, now=True)
-                if kind != RUN:
-                    self.skipping.add(request_id)
-                continue
-            self.sizes[request_id] = size
             parts.append(body)
             if kind == RUN:
                 del self.parts[request_id]
-                self.sizes.pop(request_id, None)
                 self.arrive(request_id, b''.join(parts))
 
     def cancel(self, request_id):
         self.fake.cancels.append(request_id)
-        if request_id in self.parts:   # still arriving: the service answers it
-            del self.parts[request_id]
-            self.sizes.pop(request_id, None)
-            self.skipping.add(request_id)
-            self.queue_answer(None, request_id, {'ok': False, 'error': {
-                'kind': 'limit', 'message': 'cancelled before it arrived whole'}}, now=True)
-            return
         for request in self.inbox:
             if request.id == request_id:
                 request.cancelled.set()   # the tick answers it without running it
@@ -184,37 +127,18 @@ class FakeConn(asyncio.Protocol):
                 request.task.cancel()
 
     def arrive(self, request_id, raw):
-        try:
-            body = msgpack.unpackb(raw, raw=False, strict_map_key=False)
-        except Exception:
-            body = None
-        if self.known(request_id):
-            self.queue_answer(None, request_id, {'ok': False, 'error': {
-                'kind': 'agent', 'message': f'request id {request_id} is in flight'}}, now=True)
-            return
-        if not isinstance(body, dict) or set(body) - RUN_KEYS or not (body.get('chunk') or body.get('files')):
-            self.queue_answer(None, request_id, {'ok': False, 'error': {'kind': 'agent', 'message': 'bad request'}},
-                              now=True)
-            return
-        if self.in_flight() >= IN_FLIGHT:
-            return self.drop('too many runs in flight')
-        request = Request(request_id, body)
+        request = Request(request_id, msgpack.unpackb(raw, raw=False, strict_map_key=False))
         self.fake.requests.append(request)
         self.inbox.append(request)
 
     # The tick
     def on_tick(self):
         for request in list(self.inbox):
-            if request.session and request.session in self.busy:
-                continue
             self.inbox.remove(request)
             request.first_tick = self.fake.tick
             if request.cancelled.is_set():
-                self.queue_answer(request, request.id, {'ok': False, 'error': {'kind': 'limit',
-                                                                               'message': 'cancelled'}})
+                self.queue_answer(request, request.id, {'ok': False, 'error': {'kind': 'limit', 'message': 'cancelled'}})
                 continue
-            if request.session:
-                self.busy.add(request.session)
             self.running[request.id] = request
             request.task = asyncio.ensure_future(self.serve(request))
             request.task.add_done_callback(lambda task, request=request: self.unstarted(request, task))
@@ -239,8 +163,6 @@ class FakeConn(asyncio.Protocol):
         if self.running.pop(request.id, None) is None:
             return
         if value is NO_ANSWER:
-            if request.session:
-                self.busy.discard(request.session)
             return
         if isinstance(value, Error):
             envelope = {'ok': False, 'error': value.body}
@@ -248,33 +170,23 @@ class FakeConn(asyncio.Protocol):
             envelope = dict(value)
         else:
             envelope = {'ok': True, 'value': value}
-            if request.session and not request.body.get('keep_last'):
-                self.session(request)['last'] = value
         self.queue_answer(request, request.id, envelope)
 
-    def queue_answer(self, request, request_id, envelope, now=False):
+    def queue_answer(self, request, request_id, envelope):
         full = {'request_id': request_id, 'first_tick': request.first_tick if request and request.first_tick
                 else self.fake.tick, 'last_tick': self.fake.tick, 'held_us': 40, 'thread': 'game',
                 'truncated': False, **envelope}
-        self.outbox.append((request, request_id, msgpack.packb(full, use_bin_type=True)))
-        if now:   # the service's own answers do not wait for a tick
-            self.flush()
+        self.outbox.append((request_id, msgpack.packb(full, use_bin_type=True)))
 
     def flush(self):
         while self.outbox and not self.transport.is_closing():
-            if self.transport.get_write_buffer_size() > UNSENT_CAP:
-                return
-            request, request_id, body = self.outbox.pop(0)
+            request_id, body = self.outbox.pop(0)
             out, seq = [], 0
             while len(body) > FRAME_BODY:
                 out += [HEAD.pack(FRAME_BODY, CHUNK, 0, request_id, seq), body[:FRAME_BODY]]
                 body, seq = body[FRAME_BODY:], seq + 1
             out += [HEAD.pack(len(body), RESULT, 0, request_id, seq), body]
             self.transport.write(b''.join(out))
-            if request and request.session:
-                self.busy.discard(request.session)
-                if request.body.get('close'):
-                    self.sessions.pop(request.session, None)
 
     def session(self, request):
         return self.sessions.setdefault(request.session, {})

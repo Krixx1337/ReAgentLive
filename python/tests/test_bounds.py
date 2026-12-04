@@ -29,7 +29,7 @@ async def hang(request, conn):
     await asyncio.sleep(60)
 
 
-def test_a_cancelled_task_sends_cancel_and_frees_its_session(fake):
+def test_a_cancelled_task_sends_cancel_and_leaves_nothing_pending(fake):
     fake.on('hang', hang)
 
     async def go():
@@ -39,13 +39,9 @@ def test_a_cancelled_task_sends_cancel_and_frees_its_session(fake):
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-            pending = dict(client.connection.pending)
-            after = await client.run(chunk='return 1', args=[1], session='s', timeout=3)
-            return pending, after
-    pending, after = run(go())
-    assert not pending
+            return dict(client.connection.pending)
+    assert not run(go())
     assert wait_until(lambda: fake.cancels == [fake.requests[0].id])
-    assert after.ok and after.envelope['value'] == [1]
 
 
 @pytest.mark.parametrize('stall, timeout', [(0.5, 0.5), (5.0, 0.5)])
