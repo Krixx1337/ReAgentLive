@@ -1,4 +1,4 @@
-"""Tests for export_labels and export_layout (ue/export.py, CLI, MCP, and IDA round-trip)."""
+"""Tests for export_labels and sdk_dump's types mode (ue/export.py, CLI, MCP, and IDA round-trip)."""
 import asyncio
 import json
 import os
@@ -10,6 +10,7 @@ from mcp import Client as McpClient
 from conftest import error_of, result_of
 from reagentlive.cli import main as cli_main
 from reagentlive.client import Client
+from reagentlive.client.connection import CallFailed
 from reagentlive.log import CallLog
 from reagentlive.mcp import build
 from reagentlive.ue import export
@@ -20,6 +21,16 @@ IDA_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '
 if IDA_ROOT not in sys.path:
     sys.path.insert(0, IDA_ROOT)
 import reagentlive_ida as rl_ida  # noqa: E402
+
+
+def _script(path):
+    with open(path, encoding='utf-8') as handle:
+        return handle.read()
+
+
+EXEC = _script(export.EXEC_LABELS_SCRIPT)
+VTABLES = _script(export.VTABLE_LABELS_SCRIPT)
+TYPES = _script(export.SDK_TYPES_SCRIPT)
 
 
 def _run_mcp(fake, body, read_only=False):
@@ -49,8 +60,8 @@ def test_export_labels_merges_preserves_and_roundtrips_into_ida(fake, tmp_path):
         return [[0x200, 'vtbl_Actor'], [0x400, 'vtbl_Pawn']]
 
     fake.on(export.IMAGE_KEY, mod_key)
-    fake.on(export.EXEC_LABELS_CHUNK, execs)
-    fake.on(export.VTABLE_LABELS_CHUNK, vtables)
+    fake.on(EXEC, execs)
+    fake.on(VTABLES, vtables)
 
     dest = tmp_path / 'sub' / 'labels.jsonl'
     dest.parent.mkdir(parents=True)
@@ -107,93 +118,97 @@ def test_export_labels_merges_preserves_and_roundtrips_into_ida(fake, tmp_path):
     assert reloaded[0x400]['name'] == 'vtbl_Pawn'
 
 
-def test_export_layout_closure_and_roundtrips_into_ida(fake, tmp_path):
+def _typed(name, kind, size, fields, sup=None):
+    """A type as sdk_types.lua gives it."""
+    row = {'found': 'type', 'path': f'/Script/Game.{name}', 'name': name, 'package': '/Script/Game', 'kind': kind,
+           'size': size, 'flags': 1, 'fields': [{'dim': 1, 'flags': 0, **f} for f in fields]}
+    if sup:
+        row['super'] = sup
+    return row
+
+
+def _serve_types(fake, types_db, enums_db, asked=None):
+    """The fake agent answers the types mode: the build key, a tick, then sdk_types.lua by look."""
+    async def key(request, conn):
+        return {'module': 'Game.exe', 'base': 0x140000000, 'size': 0x10000, 'timestamp': 42}
+
+    async def tick(request, conn):
+        return 1
+
+    async def query(request, conn):
+        names, look, functions = request.args
+        if asked is not None:
+            asked.append((list(names), look))
+        out = []
+        for n in names:
+            if look != 'enum' and n in types_db:
+                out.append(types_db[n])
+            elif look != 'type' and n in enums_db:
+                out.append({'found': 'enum', 'path': f'/Script/Game.{n}', 'name': n, 'package': '/Script/Game',
+                            'flags': 1, 'entries': enums_db[n]})
+            else:
+                out.append({'found': False, 'name': n})
+        return out
+    fake.on(export.IMAGE_KEY, key)
+    fake.on(export.SDK_TICK_CHUNK, tick)
+    fake.on(TYPES, query)
+
+
+def test_sdk_dump_types_follows_the_closure_and_roundtrips_into_ida(fake, tmp_path):
     types_db = {
-        'Thing': {
-            'found': 'type', 'kind': 'class', 'name': 'Thing', 'size': 0x70, 'super': 'Base',
-            'fields': [
-                # Deliberately unsorted to verify offset sorting.
-                {'name': 'Where', 'type': 'StructProperty', 'offset': 0x38, 'size': 8, 'struct': 'Pair'},
-                {'name': 'Speed', 'type': 'FloatProperty', 'offset': 0x30, 'size': 4},
-                {'name': 'bArmed', 'type': 'BoolProperty', 'offset': 0x34, 'size': 1, 'mask': 1},
-                {'name': 'bLive', 'type': 'BoolProperty', 'offset': 0x34, 'size': 1, 'mask': 2},
-                {'name': 'Mode', 'type': 'ByteProperty', 'offset': 0x35, 'size': 1, 'enum': 'EMode'},
-                {'name': 'Items', 'type': 'ArrayProperty', 'offset': 0x40, 'size': 16,
-                 'inner': {'type': 'ObjectProperty', 'size': 8, 'class': 'Item'}},
-                {'name': 'Roles', 'type': 'MapProperty', 'offset': 0x50, 'size': 0x20,
-                 'inner': {'type': 'NameProperty', 'size': 8},
-                 'value': {'type': 'EnumProperty', 'size': 4, 'enum': 'ERole'},
-                 'stride': 24, 'value_offset': 8},
-            ],
-        },
-        'Base': {
-            'found': 'type', 'kind': 'class', 'name': 'Base', 'size': 0x28,
-            'fields': [{'name': 'Owner', 'type': 'ObjectProperty', 'offset': 0x20, 'size': 8, 'class': 'Base'}],
-        },
-        'Pair': {
-            'found': 'type', 'kind': 'struct', 'name': 'Pair', 'size': 8,
-            'fields': [
-                {'name': 'A', 'type': 'IntProperty', 'offset': 0, 'size': 4},
-                {'name': 'B', 'type': 'FloatProperty', 'offset': 4, 'size': 4},
-            ],
-        },
-        'Item': {
-            'found': 'type', 'kind': 'class', 'name': 'Item', 'size': 0x30, 'super': 'Base',
-            'fields': [{'name': 'Nested', 'type': 'StructProperty', 'offset': 0x28, 'size': 8, 'struct': 'Deep'}],
-        },
-        'Deep': {
-            'found': 'type', 'kind': 'struct', 'name': 'Deep', 'size': 4,
-            'fields': [{'name': 'X', 'type': 'IntProperty', 'offset': 0, 'size': 4}],
-        },
+        'Thing': _typed('Thing', 'class', 0x70, [
+            # Deliberately unsorted to verify offset sorting.
+            {'name': 'Where', 'type': 'StructProperty', 'offset': 0x38, 'size': 8, 'struct': 'Pair'},
+            {'name': 'Speed', 'type': 'FloatProperty', 'offset': 0x30, 'size': 4},
+            {'name': 'bArmed', 'type': 'BoolProperty', 'offset': 0x34, 'size': 1, 'mask': 1},
+            {'name': 'bLive', 'type': 'BoolProperty', 'offset': 0x34, 'size': 1, 'mask': 2},
+            {'name': 'Mode', 'type': 'ByteProperty', 'offset': 0x35, 'size': 1, 'enum': 'EMode'},
+            {'name': 'Items', 'type': 'ArrayProperty', 'offset': 0x40, 'size': 16,
+             'inner': {'type': 'ObjectProperty', 'size': 8, 'class': 'Item'}},
+            {'name': 'Roles', 'type': 'MapProperty', 'offset': 0x50, 'size': 0x20,
+             'inner': {'type': 'NameProperty', 'size': 8},
+             'value': {'type': 'EnumProperty', 'size': 4, 'enum': 'ERole'},
+             'stride': 24, 'value_offset': 8},
+        ], sup='Base'),
+        'Base': _typed('Base', 'class', 0x28, [{'name': 'Owner', 'type': 'ObjectProperty', 'offset': 0x20, 'size': 8,
+                                                'class': 'Base'}]),
+        'Pair': _typed('Pair', 'struct', 8, [{'name': 'A', 'type': 'IntProperty', 'offset': 0, 'size': 4},
+                                             {'name': 'B', 'type': 'FloatProperty', 'offset': 4, 'size': 4}]),
+        'Item': _typed('Item', 'class', 0x30, [{'name': 'Nested', 'type': 'StructProperty', 'offset': 0x28,
+                                                'size': 8, 'struct': 'Deep'}], sup='Base'),
+        'Deep': _typed('Deep', 'struct', 4, [{'name': 'X', 'type': 'IntProperty', 'offset': 0, 'size': 4}]),
     }
     enums_db = {
         'EMode': [{'name': 'EMode::Off', 'value': 0}, {'name': 'EMode::On', 'value': 2}],
         'ERole': [{'name': 'ERole::None', 'value': 0}, {'name': 'ERole::Admin', 'value': 1}],
         'EStandalone': [{'name': 'EStandalone::A', 'value': 5}],
     }
-
-    async def query_types(request, conn):
-        names, check_enum = request.args
-        out = []
-        for n in names:
-            if n in types_db:
-                out.append(types_db[n])
-            elif check_enum and n in enums_db:
-                out.append({'found': 'enum', 'name': n, 'entries': enums_db[n]})
-            else:
-                out.append({'found': False, 'name': n})
-        return out
-
-    async def query_enums(request, conn):
-        names, = request.args
-        return [{'found': True, 'name': n, 'entries': enums_db[n]} if n in enums_db else {'found': False, 'name': n}
-                for n in names]
-
-    fake.on(export.LAYOUT_TYPES_CHUNK, query_types)
-    fake.on(export.LAYOUT_ENUMS_CHUNK, query_enums)
+    asked = []
+    _serve_types(fake, types_db, enums_db, asked)
 
     # closure=1: Thing + super Base + 1-hop Pair, Item (and Item's super Base) + enums EMode, ERole, EStandalone;
     # Deep is 2 hops from Thing so NOT included; Ghost is missing.
     dest = tmp_path / 'layout.jsonl'
 
-    async def go():
+    async def go(path, names, closure):
         async with Client(fake.prefix, fake.pid, stall=5.0) as client:
-            return await export.export_layout(client, str(dest), ['Thing', 'EStandalone', 'Ghost'], closure=1)
+            return await export.dump_sdk(client, types=names, closure=closure, file=str(path))
 
-    summary = asyncio.run(go())
-    assert summary['classes'] == 3   # Thing, Base, Item
-    assert summary['structs'] == 1   # Pair (not Deep)
+    summary = asyncio.run(go(dest, ['Thing', 'EStandalone', 'Ghost'], 1))
+    assert summary['types'] == 4     # Thing, Base, Item, Pair (not Deep)
     assert summary['enums'] == 3     # EStandalone, EMode, ERole
     assert summary['fields'] == 11   # 7 + 1 + 2 + 1
-    assert summary['missing'] == ['Ghost']
-    assert summary['capped'] is False
+    assert summary['missing'] == ['Ghost'] and summary['capped'] is False
+    assert 'globals' not in summary and summary['merged'] is False
+    # Roots are looked up as types or enums, the closure's types as types only, the fields' enums as enums only.
+    assert asked[0] == (['Thing', 'EStandalone', 'Ghost'], 'any')
+    assert all(look == 'type' for _, look in asked[1:-1]) and asked[-1] == (['EMode', 'ERole'], 'enum')
 
     # Round-trip directly into reagentlive_ida.layout_types!
     raw = dest.read_text(encoding='utf-8').splitlines()
     classes, enums, read_report = rl_ida.layouts(raw)
     assert read_report['lines_skipped'] == []
     assert set(classes) == {'Thing', 'Base', 'Pair', 'Item'}
-    assert 'Deep' not in classes
     assert set(enums) == {'EMode', 'ERole', 'EStandalone'}
     assert enums['EMode']['size'] == 1 and enums['ERole']['size'] == 4
     text, decl_report = rl_ida.declarations(classes, enums)
@@ -205,14 +220,48 @@ def test_export_layout_closure_and_roundtrips_into_ida(fake, tmp_path):
     assert decl_report['skipped'] == []
 
     # closure=0: super chain still followed (Base), referenced structs/classes NOT followed, enums still exported.
-    dest0 = tmp_path / 'layout0.jsonl'
+    s0 = asyncio.run(go(tmp_path / 'layout0.jsonl', ['Thing'], 0))
+    assert s0['types'] == 2 and s0['enums'] == 2
+    # No closure: the names asked alone.
+    s1 = asyncio.run(go(tmp_path / 'layout1.jsonl', ['Thing'], None))
+    assert s1['types'] == 1 and s1['enums'] == 0
 
-    async def go0():
+
+def test_sdk_dump_types_merges_into_the_builds_file_keeping_its_globals(fake, monkeypatch, tmp_path):
+    monkeypatch.setenv('REAGENTLIVE_HOME', str(tmp_path / 'home'))
+    world = {'path': '/Script/Game.Thing', 'name': 'Thing', 'package': '/Script/Game', 'kind': 'class', 'size': 8,
+             'flags': 1, 'fields': []}
+
+    async def page(request, conn):
+        return {'types': [world], 'enums': [], 'unreadable': []}
+
+    async def globals_(request, conn):
+        return {'GWorld': {'status': 'found', 'rva': 0x10, 'what': 'UWorld*', 'how': 'search'}}
+    _serve_types(fake, {'Other': _typed('Other', 'struct', 4, [])}, {})
+    fake.on(export.SDK_PAGE_CHUNK, page)
+    fake.on(export.SDK_GLOBALS_CHUNK, globals_)
+
+    async def go(**options):
         async with Client(fake.prefix, fake.pid, stall=5.0) as client:
-            return await export.export_layout(client, str(dest0), ['Thing'], closure=0)
+            return await export.dump_sdk(client, **options)
+    whole = asyncio.run(go())
+    named = asyncio.run(go(types=['Other']))
+    assert named['path'] == whole['path'] and named['merged'] is True
+    assert named['types'] == 2 and named['added'] == 1 and named['kept'] == 1
+    assert named['globals']['GWorld'] == '0x10' and 'globals_error' not in named   # the old globals row stays
 
-    s0 = asyncio.run(go0())
-    assert s0['classes'] == 2 and s0['structs'] == 0 and s0['enums'] == 2
+
+@pytest.mark.parametrize('options, message', [
+    ({'closure': 1}, 'closure follows the types given'),
+    ({'types': []}, 'types must be a non-empty list'),
+    ({'types': ['A'], 'closure': -1}, 'closure must be an integer >= 0'),
+])
+def test_sdk_dump_types_refuses_bad_arguments_before_any_call(fake, options, message):
+    async def go():
+        async with Client(fake.prefix, fake.pid, stall=5.0) as client:
+            return await export.dump_sdk(client, **options)
+    with pytest.raises(CallFailed, match=message):
+        asyncio.run(go())
 
 
 def test_export_cli_and_mcp_work_in_read_only_mode(fake, tmp_path, capsys):
@@ -225,14 +274,11 @@ def test_export_cli_and_mcp_work_in_read_only_mode(fake, tmp_path, capsys):
     async def vtables(request, conn):
         return [[0x20, 'vtbl_A']]
 
-    async def query_types(request, conn):
-        return [{'found': 'type', 'kind': 'struct', 'name': 'S', 'size': 4,
-                 'fields': [{'name': 'X', 'type': 'IntProperty', 'offset': 0, 'size': 4}]}]
-
+    _serve_types(fake, {'S': _typed('S', 'struct', 4, [{'name': 'X', 'type': 'IntProperty', 'offset': 0,
+                                                         'size': 4}])}, {})
     fake.on(export.IMAGE_KEY, mod_key)
-    fake.on(export.EXEC_LABELS_CHUNK, execs)
-    fake.on(export.VTABLE_LABELS_CHUNK, vtables)
-    fake.on(export.LAYOUT_TYPES_CHUNK, query_types)
+    fake.on(EXEC, execs)
+    fake.on(VTABLES, vtables)
 
     labels_path = tmp_path / 'cli_labels.jsonl'
     layout_path = tmp_path / 'cli_layout.jsonl'
@@ -240,28 +286,28 @@ def test_export_cli_and_mcp_work_in_read_only_mode(fake, tmp_path, capsys):
     out_labels = json.loads(capsys.readouterr().out)
     assert out_labels['exec'] == 1 and out_labels['vtables'] == 0
 
-    assert _cli(fake, 'tool', 'export_layout', f'file={layout_path}', 'types=["S"]') == 0
+    assert _cli(fake, 'tool', 'sdk_dump', f'file={layout_path}', 'types=["S"]') == 0
     out_layout = json.loads(capsys.readouterr().out)
-    assert out_layout['structs'] == 1 and out_layout['fields'] == 1
+    assert out_layout['types'] == 1 and out_layout['fields'] == 1
 
     # Invalid kind fails cleanly with exit 1
     assert _cli(fake, 'tool', 'export_labels', f'file={labels_path}', 'kinds=["bogus"]') == 1
     assert error_of(capsys.readouterr().out)['kind'] == 'runtime'
 
-    # MCP in --read-only mode serves both export_labels and export_layout.
+    # MCP in --read-only mode serves both export_labels and sdk_dump.
     mcp_labels = tmp_path / 'mcp_labels.jsonl'
     mcp_layout = tmp_path / 'mcp_layout.jsonl'
 
     async def body(mcp):
         return (
             await mcp.call_tool('export_labels', {'file': str(mcp_labels), 'kinds': ['exec', 'vtable']}),
-            await mcp.call_tool('export_layout', {'file': str(mcp_layout), 'types': ['S'], 'closure': 0}),
-            await mcp.call_tool('export_layout', {'file': str(mcp_layout), 'types': [123]}),
+            await mcp.call_tool('sdk_dump', {'file': str(mcp_layout), 'types': ['S'], 'closure': 0}),
+            await mcp.call_tool('sdk_dump', {'file': str(mcp_layout), 'types': [123]}),
         )
 
     r_labels, r_layout, r_bad = _run_mcp(fake, body, read_only=True)
     assert not r_labels.is_error and result_of(r_labels.content[0].text)['total'] == 2
-    assert not r_layout.is_error and result_of(r_layout.content[0].text)['structs'] == 1
+    assert not r_layout.is_error and result_of(r_layout.content[0].text)['types'] == 1
     assert r_bad.is_error and 'types must be array' in r_bad.content[0].text
 
 

@@ -27,14 +27,14 @@ import re
 import shutil
 import time
 
+from .._resources import lua_root
 from ..budget import DEFAULT_OPTIONS, display
 from ..client.connection import CallFailed
 from ..client.snapshot import IMAGE_KEY, build_key
-from .export import (EXPORT_MAX_BYTES, SDK_PAGE_RETRIES, SDK_TICK_CHUNK, SDK_TICK_WAIT,
-                     _check_outcome, _hang_killed, _no_tick)
 from ..fs import write_atomic
 from ..paths import under
 from ..values import ref_text
+from .export import run_retried, value_of, wait_tick
 
 MAX_OBJECTS = 2000         # objects one call writes, at most
 PAGE_OBJECTS = 16          # objects one page call reads
@@ -46,58 +46,9 @@ FAILURES_SHOWN = 20
 NAME_BYTES = 120           # a file name's length past which it is cut and hashed
 UNSAFE = re.compile(r'[^A-Za-z0-9._-]+')
 
-LIST_CHUNK = """local class, match, max = ...
-local rows, more = unreal.find{class = class, name = match, live = true, max = max}
-local out = {}
-for i, row in ipairs(rows) do
-  local info = ue.info(row.ref)
-  out[i] = {ref = row.ref, name = row.name, class = row.class, path = unreal._.path(info)}
-  if i % 32 == 0 then unreal._.breathe() end
-end
-local why
-if #out == 0 then
-  local ok, t = pcall(unreal.struct, class)
-  if not ok then
-    why = 'no class or struct named ' .. class .. ' is loaded'
-  elseif ue.info(t).class_name ~= 'Class' and not string.find(ue.info(t).class_name, 'Class$') then
-    why = class .. ' is a ' .. ue.info(t).class_name .. ', not an object class: its values live inside the '
-          .. 'objects holding it (export those, or get the field)'
-  elseif match then
-    why = 'no live object of ' .. class .. ' has a name holding ' .. match
-  else
-    local defaults = unreal.find{class = class, live = false, max = 1}
-    if #defaults > 0 then
-      why = 'only default objects (' .. defaults[1].name .. ') and archetypes of ' .. class .. ' exist, and they '
-            .. 'are left out: get reads one; or the objects are not loaded now'
-    else
-      why = 'no object of ' .. class .. ' is loaded now'
-    end
-  end
-end
-return {rows = out, more = more == true, why = why}"""
-
-PAGE_CHUNK = """local refs, elements = ...
-local out = {}
-for i, r in ipairs(refs) do
-  local ok, v = pcall(unreal.get, r, nil, {nonzero = true, elements = elements})
-  if ok then
-    local is_table = false
-    for _, kind in ipairs{'DataTable', 'CurveTable'} do
-      is_table = is_table or (pcall(unreal.derives, r, kind) and unreal.derives(r, kind))
-    end
-    if is_table then v.RowMap = nil end   -- get's note on the rows, which the file holds itself
-    out[i] = {values = v, table = is_table or nil}
-  else
-    out[i] = {error = tostring(v)}
-  end
-  unreal._.breathe()
-end
-return out"""
-
-ROWS_CHUNK = """local r, first, n, elements = ...
-local rows, next_first, info = unreal.rows(r, {first = first, n = n, nonzero = true, elements = elements})
-info.rows, info.next = rows, next_first
-return info"""
+LIST_SCRIPT = str(lua_root() / 'ue' / 'assets_list.lua')
+PAGE_SCRIPT = str(lua_root() / 'ue' / 'assets_page.lua')
+ROWS_SCRIPT = str(lua_root() / 'ue' / 'assets_rows.lua')
 
 
 def assets_dir(module: str, timestamp: int, size: int) -> str:
@@ -135,18 +86,15 @@ def _error_text(outcome) -> str:
     return f"{error.get('kind', 'agent')}: {error.get('message', '')}"
 
 
-async def _call(client, chunk: str, args: list, timeout: float):
-    """One chunk call, again (up to SDK_PAGE_RETRIES) when the hang guard killed it: the outcome."""
-    for _ in range(SDK_PAGE_RETRIES + 1):
-        outcome = await client.run(chunk=chunk, args=args, timeout=timeout, max_bytes=EXPORT_MAX_BYTES)
-        if not _hang_killed(outcome):
-            return outcome
+async def _call(client, script: str, args: list, timeout: float):
+    """One script call, again when the hang guard killed it (export.run_retried): the outcome."""
+    outcome, _ = await run_retried(client, file=script, args=args, timeout=timeout)
     return outcome
 
 
 async def _read_page(client, refs: list, timeout: float) -> list[dict]:
     """Each ref's {values, table?} or {error}; a page that fails whole is read one object at a time."""
-    outcome = await _call(client, PAGE_CHUNK, [refs, ELEMENTS], timeout)
+    outcome = await _call(client, PAGE_SCRIPT, [refs, ELEMENTS], timeout)
     if outcome.ok and isinstance(outcome.envelope.get('value'), list):
         rows = outcome.envelope['value']
         return [row if isinstance(row, dict) else {'error': 'no value'} for row in rows] + \
@@ -167,7 +115,7 @@ async def _read_rows(client, ref, timeout: float) -> dict:
     {error}."""
     rows, first, head = [], 0, {}
     while first is not None and len(rows) < MAX_ROWS:
-        outcome = await _call(client, ROWS_CHUNK, [ref, first, ROW_PAGE, ELEMENTS], timeout)
+        outcome = await _call(client, ROWS_SCRIPT, [ref, first, ROW_PAGE, ELEMENTS], timeout)
         if not outcome.ok:
             return {'error': _error_text(outcome), 'rows': rows} if rows else {'error': _error_text(outcome)}
         page = outcome.envelope.get('value') or {}
@@ -215,13 +163,10 @@ async def export_assets(client, classes, *, match: str | None = None, max: int =
     if not classes:
         raise CallFailed('runtime', 'assets_export: give classes, a list of class names')
     max = min(max or MAX_OBJECTS, MAX_OBJECTS)
-    key = _check_outcome(await client.run(chunk=IMAGE_KEY, args=[None], timeout=min(timeout, 30.0)))
+    key = value_of(await client.run(chunk=IMAGE_KEY, args=[None], timeout=min(timeout, 30.0)))
     module, size, timestamp = key['module'], int(key['size']), int(key['timestamp'])
     root = assets_dir(module, timestamp, size)
-    waited = min(timeout, SDK_TICK_WAIT)
-    probe = await client.run(chunk=SDK_TICK_CHUNK, timeout=waited)
-    if not probe.ok:
-        raise _no_tick(probe, waited)
+    await wait_tick(client, timeout, 'assets_export')
 
     index_path = os.path.join(root, 'index.json')
     index = _read_index(index_path)
@@ -234,7 +179,7 @@ async def export_assets(client, classes, *, match: str | None = None, max: int =
         if left <= 0:
             skipped.append({'class': cls, 'why': f'the cap of {max} objects was reached: ask again for it'})
             continue
-        listed = await _call(client, LIST_CHUNK, [cls, match, left], timeout)
+        listed = await _call(client, LIST_SCRIPT, [cls, match, left], timeout)
         if not listed.ok:
             if (listed.envelope.get('error') or {}).get('kind') == 'agent':
                 raise CallFailed('agent', _error_text(listed))

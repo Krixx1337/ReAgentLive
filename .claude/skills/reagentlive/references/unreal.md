@@ -65,8 +65,11 @@
   (layout rows plus `path`; IDA's `import_layouts` reads it). Dump once in
   a match, then grep the file before spending live calls. A type missing
   from it may just not be loaded: ask the live game, then dump again (a
-  re-run merges). `file` (CLI `--file`) writes a fresh file from this walk
-  alone instead, never merged, the build's file untouched (`merged: false`). Each class's own functions are `"kind":"function"` rows
+  re-run merges). `types` reads only those names (no table walk, no
+  globals row; `closure` adds their super chains and the types and enums
+  their fields name, N steps; `missing` lists names not found). `file` (CLI
+  `--file`) writes a fresh file from this call alone instead, never merged,
+  the build's file untouched (`merged: false`). Each class's own functions are `"kind":"function"` rows
   (`<type path>:<name>`): flags, `exec` (the native entry's RVA),
   `parms_size`, `return_offset` and `params` (name, type, offset, size,
   CPF flags, held types); `functions=false` skips them. Its first row,

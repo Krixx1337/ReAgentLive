@@ -1,6 +1,6 @@
 ---
 name: reagentlive
-description: Read and change a running game or app through a ReAgentLive agent - Lua chunks run inside the process over the MCP tools lua_read, lua_write, describe and targets, with the shipped library (unreal.find, get, each, peek and the rest for Unreal objects, fields, names and raw memory; scans, engine calls, text, diffs and native objects) and starter scripts, bytecode for Blueprint scripts, the code tools disasm, xrefs, touches, disp_scan, vcalls, sig_check, sig_bytes and labels tools on image snapshots, export_labels / export_layout and ida_workspace (the build's shared database) for IDA, sdk_dump for a per-build SDK file, assets_export for live objects as files, and tick mods (mod_start, mod_stop, mod_list) that run Lua every game tick.
+description: Read and change a running game or app through a ReAgentLive agent - Lua chunks run inside the process over the MCP tools lua_read, lua_write, describe and targets, with the shipped library (unreal.find, get, each, peek and the rest for Unreal objects, fields, names and raw memory; scans, engine calls, text, diffs and native objects) and starter scripts, bytecode for Blueprint scripts, the code tools disasm, xrefs, touches, disp_scan, vcalls, sig_check, sig_bytes and labels tools on image snapshots, export_labels and ida_workspace (the build's shared database) for IDA, sdk_dump for a per-build SDK file (or named types for IDA), assets_export for live objects as files, and tick mods (mod_start, mod_stop, mod_list) that run Lua every game tick.
 ---
 
 # ReAgentLive
@@ -14,8 +14,8 @@ write. Tools: `lua_read` (its description is the Lua cheat-sheet),
 `lua_write` (the same with writes and changing engine calls allowed),
 `describe` (ops, library functions and scripts with their signatures),
 `targets` (each agent's state), `bytecode` (a Blueprint script, decoded),
-the code tools, `export_labels` / `export_layout` / `ida_workspace` for IDA,
-`sdk_dump` (a per-build SDK file to grep), `assets_export` (live objects as
+the code tools, `export_labels` / `ida_workspace` for IDA,
+`sdk_dump` (a per-build SDK file to grep, or named types), `assets_export` (live objects as
 files) and tick mods. After a Python change, ask the user to reconnect the
 MCP server (errors reference). Anything else is a library call in a chunk.
 A host's `--project` adds its own scripts (`describe` lists them); prefer

@@ -19,6 +19,11 @@ from reagentlive.ue import assets, export
 from reagentlive.verbs import Tools
 from reagentlive.verbs.targets import Pool
 
+
+def _script(path):
+    with open(path, encoding='utf-8') as handle:
+        return handle.read()
+
 KEY = {'module': 'Game.exe', 'base': 0x140000000, 'size': 0x10000, 'timestamp': 42}
 
 
@@ -78,9 +83,9 @@ def serve(fake, classes, *, rows=3):
 
     fake.on(export.IMAGE_KEY, key)
     fake.on(export.SDK_TICK_CHUNK, tick)
-    fake.on(assets.LIST_CHUNK, listing)
-    fake.on(assets.PAGE_CHUNK, page)
-    fake.on(assets.ROWS_CHUNK, table_rows)
+    fake.on(_script(assets.LIST_SCRIPT), listing)
+    fake.on(_script(assets.PAGE_SCRIPT), page)
+    fake.on(_script(assets.ROWS_SCRIPT), table_rows)
     return asked
 
 

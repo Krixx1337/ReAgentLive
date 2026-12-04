@@ -49,9 +49,9 @@
 - **Exports for IDA:** `export_labels` (`python -m reagentlive tool export_labels file=PATH`)
   writes native `exec` thunks (`Class::execName`) and CDO vtables (`vtbl_Class`) into a
   labels JSONL file while preserving `user` names, globals, signatures and other builds.
-  `export_layout` (`python -m reagentlive tool export_layout file=PATH types='["A","B"]'`, `closure=N`)
-  writes reflected classes, structs, own fields and enums for `reagentlive_ida.import_layouts`;
-  `sdk_dump` writes every loaded one into the build's SDK file, which it reads too (unreal reference).
+  `sdk_dump` writes every loaded class, struct and enum into the build's SDK file, which
+  `reagentlive_ida.import_layouts` reads (unreal reference); with `types` (`python -m reagentlive tool sdk_dump
+  file=PATH types='["A","B"]'`, `closure=N`) only those and their closure, no table walk.
   They write only the local file (never the target) and work in `--read-only` mode.
 
 ## Reading code well

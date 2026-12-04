@@ -59,14 +59,14 @@ def test_the_tool_list_and_the_read_only_server(fake):
     full = mcp_session(fake, tools)
     code = {'bytecode', 'disasm', 'xrefs', 'touches', 'disp_scan', 'vcalls', 'sig_check', 'sig_bytes', 'labels_sign',
             'labels_port'}
-    exports = {'export_labels', 'export_layout', 'sdk_dump', 'assets_export', 'ida_workspace'}
+    exports = {'export_labels', 'sdk_dump', 'assets_export', 'ida_workspace'}
     mods = {'mod_start', 'mod_stop', 'mod_list'}
     assert set(full) == {'lua_read', 'lua_write', 'describe', 'targets'} | code | exports | mods
-    assert len(full) == 22
+    assert len(full) == 21
     assert full['mod_start'].annotations.destructive_hint and full['mod_list'].annotations.read_only_hint
     assert all(full[name].annotations.read_only_hint for name in code - {'labels_sign', 'labels_port'})
     # The labels and export tools write local files only: listed in read-only mode (lua_write stays blocked).
-    for non_read_only in ('labels_sign', 'labels_port', 'export_labels', 'export_layout', 'sdk_dump', 'assets_export',
+    for non_read_only in ('labels_sign', 'labels_port', 'export_labels', 'sdk_dump', 'assets_export',
                           'ida_workspace'):
         assert not full[non_read_only].annotations.read_only_hint and not full[non_read_only].annotations.destructive_hint
     assert full['lua_read'].description == CHEAT_SHEET and len(CHEAT_SHEET) < 2500

@@ -47,7 +47,7 @@ folder. Then `import reagentlive_ida as rl` in IDA, and:
   files of the database's store). `finish(names_file=None, agent=None)`: your
   names signed by `labels-sign` in a private file, then only the signed ones merged into
   `names_file` (default: the store's host labels file) under its file lock.
-- `import_layouts(path)`: local types from an `export_layout` file, a packed
+- `import_layouts(path)`: local types from an SDK file (`sdk_dump`), a packed
   struct per class or struct and an enum per enum; an SDK dump's globals row of
   this build names GObjects, GNames, GWorld, GEngine and ProcessEvent; its
   function rows are skipped (counted).

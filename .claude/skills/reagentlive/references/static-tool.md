@@ -80,8 +80,8 @@ for everyone. Python globals persist for the whole server, not per agent.
 - A `JUMPOUT(addr)` or a cast `fn_<rva>(...)` left is code not saved:
   `fetch` it. A typed-pointer index (`p[27]`) is offset = index × size.
 - `this->Field` comes from the layouts a save carries for the classes its
-  labels name; for others `export_layout` with `closure`, then
-  `rl.import_layouts` and `rl.apply_this`.
+  labels name; for others `sdk_dump` with `types`, `closure` and
+  `file`, then `rl.import_layouts` and `rl.apply_this`.
 
 ## Hygiene
 

@@ -1,5 +1,5 @@
-"""Tests for the SDK dump (export.dump_sdk, the sdk_dump tool and sdk-dump verb): its rows against
-export_layout's, the per-build file, the merge on a re-run, one file per state, the atomic publish, the
+"""Tests for the SDK dump (export.dump_sdk, the sdk_dump tool and sdk-dump verb): its rows, the same from the
+types mode, the per-build file, the merge on a re-run, one file per state, the atomic publish, the
 missing game-thread tick, the globals row, function rows and their merge, and the IDA layout reader opening
 the file."""
 import asyncio
@@ -27,9 +27,9 @@ if IDA_ROOT not in sys.path:
     sys.path.insert(0, IDA_ROOT)
 import reagentlive_ida as rl_ida  # noqa: E402
 
+with open(export.SDK_TYPES_SCRIPT, encoding='utf-8') as _handle:
+    TYPES = _handle.read()
 KEY = {'module': 'Game.exe', 'base': 0x140000000, 'size': 0x10000, 'timestamp': 42}
-EXTRA_TYPE_KEYS = {'path', 'package', 'flags'}
-EXTRA_FIELD_KEYS = {'path', 'array_dim', 'flags', 'meta_class', 'underlying'}
 
 
 def _field(name, type_, offset, size, **more):
@@ -143,7 +143,7 @@ def home(monkeypatch, tmp_path):
     return tmp_path / 'home'
 
 
-def test_the_dump_is_export_layouts_rows_plus_path_in_the_builds_file(fake, home, tmp_path):
+def test_the_dump_writes_layout_rows_with_paths_in_the_builds_file(fake, home, tmp_path):
     types, enums = _world()
     pages = _serve(fake, types, enums, unreadable=['/Script/Game.Broken'])
     summary = _dump(fake)
@@ -196,38 +196,22 @@ def test_the_dump_is_export_layouts_rows_plus_path_in_the_builds_file(fake, home
     assert by_path['/Script/Game.ERole']['size'] == 2 and by_path['/Script/Game.ERole']['underlying'] == 'UInt16Property'
     assert by_path['/Script/Game.ERole']['values'] == [['ERole::None', 0], ['ERole::Admin', 1]]
 
-    # export_layout of the same types writes the same rows, less the dump's extra keys.
-    layout_db = {t['name']: {'found': 'type', 'kind': t['kind'], 'name': t['name'], 'size': t['size'],
-                             'super': t.get('super'), 'fields': t['fields']} for t in types}
-    enum_db = {e['name']: e['entries'] for e in enums}
+    # The types mode, asked for the same names (and the closure reaching the enums), writes the same rows.
+    by_name = {t['name']: t for t in types}
+    enum_by_name = {e['name']: e for e in enums}
 
-    async def layout_types(request, conn):
-        names, _ = request.args
-        return [layout_db.get(n) or {'found': False, 'name': n} for n in names]
+    async def named(request, conn):
+        names, look, _ = request.args
+        return [dict(by_name[n], found='type') if look != 'enum' and n in by_name else
+                dict(enum_by_name[n], found='enum') if look != 'type' and n in enum_by_name else
+                {'found': False, 'name': n} for n in names]
+    fake.on(TYPES, named)
+    named_path = tmp_path / 'named.jsonl'
+    summary = _dump(fake, types=sorted(by_name), closure=0, file=str(named_path))
+    assert (summary['types'], summary['fields'], summary['enums'], summary['missing']) == (4, 13, 2, [])
+    assert _rows(named_path) == rows
 
-    async def layout_enums(request, conn):
-        names, = request.args
-        return [{'found': True, 'name': n, 'entries': enum_db[n]} for n in names]
-
-    fake.on(export.LAYOUT_TYPES_CHUNK, layout_types)
-    fake.on(export.LAYOUT_ENUMS_CHUNK, layout_enums)
-    layout_path = tmp_path / 'layout.jsonl'
-
-    async def go():
-        async with Client(fake.prefix, fake.pid, stall=5.0) as client:
-            return await export.export_layout(client, str(layout_path), sorted(layout_db), closure=0)
-    asyncio.run(go())
-    layout = _rows(layout_path)
-
-    def plain(row):
-        extra = EXTRA_FIELD_KEYS if row['kind'] == 'field' else EXTRA_TYPE_KEYS | {'underlying'}
-        return {k: v for k, v in row.items() if k not in extra}
-
-    def key(row):
-        return json.dumps(row, sort_keys=True)
-    assert sorted(map(key, map(plain, rows))) == sorted(map(key, layout))
-
-    # The IDA layout reader opens the dump as it opens an export_layout file.
+    # The IDA layout reader opens the dump.
     classes, ida_enums, report = rl_ida.layouts(open(path, encoding='utf-8'))
     assert report['lines_skipped'] == []
     assert report['globals'] == by_path['/globals']   # the globals row is no type and no skipped line

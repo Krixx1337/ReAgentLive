@@ -4,8 +4,8 @@ that runs in Python, not as one chunk, listed by the MCP server through `TOOLS`:
     answer = await verbs.bytecode(tools, 'MyFunction')
 
 `bytecode` reads a Blueprint function's bytecode with one script (lua/ue/bytecode.lua), decodes it here
-(kismet.py) and names its operands with a second (lua/ue/bytecode_names.lua). `export_labels`,
-`export_layout` and `sdk_dump` run export.py, `assets_export` assets.py: they page and write local files.
+(kismet.py) and names its operands with a second (lua/ue/bytecode_names.lua). `export_labels` and
+`sdk_dump` run export.py, `assets_export` assets.py: they page and write local files.
 """
 from __future__ import annotations
 
@@ -35,16 +35,15 @@ EXPORT_TEXT = {
     'export_labels': ('Exports reflected native UFunction exec thunks (Class::execName) and class default object '
                       'vtables (vtbl_Class) for a module into a labels JSONL file; preserves user names, globals, '
                       'signatures and other builds\' lines. Writes only the local file, never the target.'),
-    'export_layout': ('Exports Unreal classes, structs, their own reflected fields (sorted by offset) and enums '
-                      'into a layout JSONL file for IDA (import_layouts); closure follows super chains and '
-                      'referenced types N steps (capped at 1024 types). Writes only the local file, never the target.'),
     'sdk_dump': ('Walks every loaded Unreal class, script struct and enum (own fields, each class\'s own functions '
-                 'with their parameters, enum values) into this '
-                 "build's SDK file (<home>/sdk/<exe>-<timestamp>-<size>.jsonl, the layout rows plus path), merged "
-                 'with the rows already there (or a fresh, unmerged file at `file`), plus one globals row (GObjects, GNames, GWorld, GEngine, ProcessEvent as '
-                 'RVAs, and EngineVersion); '
-                 'needs a game-thread tick. Returns the file, counts, unreadable owners and the globals. Writes '
-                 'only the local file, never the target.'),
+                 "with their parameters, enum values) into this build's SDK file "
+                 '(<home>/sdk/<exe>-<timestamp>-<size>.jsonl, rows IDA\'s import_layouts reads), merged with the rows '
+                 'already there (or a fresh, unmerged file at `file`), plus one globals row (GObjects, GNames, '
+                 'GWorld, GEngine, ProcessEvent as RVAs, and EngineVersion). types: only those names, no table walk '
+                 'and no globals row; closure: also their super chains and the types their fields name, N steps '
+                 '(capped at 1024 types), and the enums those fields name. Needs a game-thread tick. Returns the '
+                 'file, counts, unreadable owners and the globals (types: missing, capped). Writes only the local '
+                 'file, never the target.'),
     'assets_export': ('Writes each live object of the classes (and subclasses; no Default__ or archetypes) to '
                       'its own JSON file, <home>/assets/<build key>/<Class>/<path>.json (non-zero reflected values, '
                       "a DataTable's or CurveTable's rows; nested object refs left out so builds compare; names: raw to readable "
@@ -69,17 +68,6 @@ def export_schemas() -> dict:
                 **common,
             },
         }),
-        'export_layout': (EXPORT_TEXT['export_layout'], {
-            'type': 'object', 'additionalProperties': False, 'required': ['file', 'types'],
-            'properties': {
-                'file': {'type': 'string', 'description': 'Destination layout JSONL file.'},
-                'types': {'type': 'array', 'items': {'type': 'string'},
-                          'description': 'Class, struct or enum names to export.'},
-                'closure': {'type': 'integer', 'minimum': 0,
-                            'description': 'Follow super chains and field references N steps (0: super chains only).'},
-                **common,
-            },
-        }),
         'assets_export': (EXPORT_TEXT['assets_export'], {
             'type': 'object', 'additionalProperties': False, 'required': ['classes'],
             'properties': {
@@ -97,9 +85,14 @@ def export_schemas() -> dict:
                                        'description': 'Seconds per page of the walk (default 120).'},
                            'functions': {'type': 'boolean',
                                          'description': "Each class's own functions and parameters (default true)."},
+                           'types': {'type': 'array', 'items': {'type': 'string'},
+                                     'description': 'Only these class, struct or enum names (no table walk).'},
+                           'closure': {'type': 'integer', 'minimum': 0,
+                                       'description': ('With types: follow super chains and the types fields name '
+                                                       'N steps (0: super chains only).')},
                            'file': {'type': 'string',
                                     'description': ("Write here instead (relative to the server's folder): a "
-                                                    'fresh file from this walk alone, never merged; the '
+                                                    'fresh file from this call alone, never merged; the '
                                                     "build's own SDK file is left as it is.")},
                            'max_chars': {'type': 'integer', 'minimum': 0}},
         }),
@@ -230,29 +223,16 @@ async def export_labels(tools: Tools, file: str, *, module=None, kinds=('exec', 
     return tools.local_answer('export_labels', envelope, started, max_chars=max_chars)
 
 
-async def export_layout(tools: Tools, file: str, types, *, closure: int | None = None,
-                        timeout: float | None = None, max_chars: int | None = None) -> Answer:
-    """Export Unreal classes, structs, own fields and enums into a layout JSONL file."""
-    started = time.monotonic()
-    try:
-        value = await export.export_layout(tools.client, file, types, closure=closure,
-                                           timeout=export.DEFAULT_LAYOUT_TIMEOUT if timeout is None else timeout)
-        envelope = {'ok': True, 'value': value}
-    except CallFailed as error:
-        envelope = failed(0, error.kind, error.message)
-    return tools.local_answer('export_layout', envelope, started, max_chars=max_chars)
-
-
-async def sdk_dump(tools: Tools, *, timeout: float | None = None, functions: bool | None = None,
-                   file: str | None = None, max_chars: int | None = None) -> Answer:
-    """Walk every loaded class, struct and enum into this build's SDK file, merged with what it holds, or
-    into `file`, written fresh."""
+async def sdk_dump(tools: Tools, *, timeout: float | None = None, functions: bool | None = None, types=None,
+                   closure: int | None = None, file: str | None = None, max_chars: int | None = None) -> Answer:
+    """Walk every loaded class, struct and enum (or the `types` named, and their `closure`) into this build's SDK
+    file, merged with what it holds, or into `file`, written fresh."""
     started = time.monotonic()
     host = tools.names
     try:
         value = await export.dump_sdk(
             tools.client, timeout=export.DEFAULT_SDK_TIMEOUT if timeout is None else timeout,
-            functions=export.SDK_FUNCTIONS if functions is None else functions,
+            functions=export.SDK_FUNCTIONS if functions is None else functions, types=types, closure=closure,
             names=(lambda row: export.readable_row(host, row)) if host is not None else None, file=file or None)
         envelope = {'ok': True, 'value': value}
     except CallFailed as error:
@@ -354,15 +334,12 @@ CALLS_OF = {
     'export_labels': lambda tools, a: export_labels(
         tools, a['file'], module=a.get('module'), kinds=a.get('kinds', ('exec', 'vtable')), timeout=a.get('timeout'),
         max_chars=a.get('max_chars')),
-    'export_layout': lambda tools, a: export_layout(
-        tools, a['file'], a['types'], closure=a.get('closure'), timeout=a.get('timeout'),
-        max_chars=a.get('max_chars')),
     'assets_export': lambda tools, a: assets_export(
         tools, a['classes'], match=a.get('match'), max=a.get('max'), timeout=a.get('timeout'),
         max_chars=a.get('max_chars')),
     'sdk_dump': lambda tools, a: sdk_dump(
-        tools, timeout=a.get('timeout'), functions=a.get('functions'), file=a.get('file'),
-        max_chars=a.get('max_chars')),
+        tools, timeout=a.get('timeout'), functions=a.get('functions'), types=a.get('types'), closure=a.get('closure'),
+        file=a.get('file'), max_chars=a.get('max_chars')),
 }
 
 
