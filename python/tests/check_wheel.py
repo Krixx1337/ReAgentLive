@@ -45,7 +45,7 @@ async def check_installed():
 
     import reagentlive
     from reagentlive._resources import source_checkout
-    from reagentlive.client.client import library_sources, read_sources
+    from reagentlive.client.client import read_sources
     from reagentlive.scripts import SHIPPED, index, library
     from reagentlive.ue.capture import SCRIPT
 
@@ -54,7 +54,7 @@ async def check_installed():
     assert package.is_relative_to(Path(sys.prefix).resolve()), f'Imported from outside the venv: {package}'
     assert source_checkout() is None and Path(SHIPPED) == package / 'lua', 'Lua did not load from the wheel'
     assert Path(SCRIPT).is_relative_to(package) and read_sources(SCRIPT)[0].text, 'Capture script is missing'
-    assert any(item.name == 'lib/ue/types.lua' and item.text for item in library_sources()), 'Lua library is missing'
+    assert (package / 'lua' / 'lib' / 'ue' / 'types.lua').is_file(), 'Lua library is missing'
     assert library('unreal.each'), 'Lua library discovery failed'
     script = next((row['file'] for row in index('pointer_chain')), None)
     assert script is not None, 'Shipped script discovery failed'

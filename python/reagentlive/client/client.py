@@ -32,7 +32,6 @@ import secrets
 import time
 from dataclasses import dataclass, field
 
-from .._resources import lua_root
 from ..values import parse_ref
 from . import status as status_module
 from .connection import RUNS_IN_FLIGHT, CallFailed, Connection
@@ -170,45 +169,19 @@ def read_sources(paths) -> list[Source]:
     return out
 
 
-# The shipped Lua library (lua/lib/): its game-free parts, then each module's folder.
-LIBRARY_ROOT = str(lua_root() / 'lib')
-
-
-def library_sources(root: str = LIBRARY_ROOT) -> list[Source]:
-    """The library's files in load order, named `lib/<path>` in tracebacks. A module's part returns at once
-    when its namespace is not loaded, so every part goes to every agent."""
-    if not root or not os.path.isdir(root):
-        return []
-    paths = sorted(os.path.join(root, name) for name in os.listdir(root) if name.endswith('.lua'))
-    for folder in sorted(os.listdir(root)):
-        inner = os.path.join(root, folder)
-        if os.path.isdir(inner):
-            paths += sorted(os.path.join(inner, name) for name in os.listdir(inner) if name.endswith('.lua'))
-    out = []
-    for path in paths:
-        with open(path, encoding='utf-8') as handle:
-            text = handle.read()
-        name = 'lib/' + os.path.relpath(path, root).replace(os.sep, '/')
-        out.append(Source(path, name, text, text_hash(text)))
-    return out
-
-
 class Client:
     """One client process's connection to one target's agent, shared by all its calls.
 
-    Every call carries the shipped library (`library_sources`) ahead of its own files, except in a named
-    session that already ran the same library text on this connection: a fix to a library file reaches
-    the next call, with no reinjection."""
+    The Lua library is the agent's own (built into its DLL): every session runs it before a call's files.
+    A call carries only its own files, so a script fix reaches the next call with no reinjection."""
 
     def __init__(self, prefix: str = DEFAULT_PREFIX, pid: int | None = None, *, stall: float = DEFAULT_STALL,
                  connect_wait: float = CONNECT_WAIT, cancel_grace: float = CANCEL_GRACE, poll: float = POLL,
-                 write_stall: float | None = None, library: str | None = LIBRARY_ROOT):
+                 write_stall: float | None = None):
         self.prefix, self.pid = prefix, pid
-        self.library_root = library
         # The host's prelude (names.HostNames.prelude): a function giving the Lua text a chunk call carries
-        # after the library (None: none), or None.
+        # before its files (None: none), or None.
         self.prelude = None
-        self.library_loaded: dict[str, str] = {}   # session -> the library hash it ran on this connection
         self.stall, self.connect_wait, self.cancel_grace, self.poll = stall, connect_wait, cancel_grace, poll
         self.write_stall = stall if write_stall is None else write_stall   # no write completed: not reading
         self.view: StatusView | None = None
@@ -303,7 +276,6 @@ class Client:
                     if self.connection is not None:
                         self.lost_sessions.update(dict.fromkeys(self.sessions, DROPPED))
                     self.sessions = set()
-                    self.library_loaded = {}
                     self.connection = connection
                     return connection
             if time.monotonic() >= until:
@@ -350,14 +322,9 @@ class Client:
                 outcome.sources.insert(0, Source('chunk', 'chunk', preamble, text_hash(preamble)))
             if chunk is None and not outcome.sources:
                 raise CallFailed('compile', 'a call needs a chunk or a file')
-            library = library_sources(self.library_root) if self.library_root else []
-            library_hash = text_hash(''.join(source.hash for source in library))
-            if library and session and self.library_loaded.get(session) == library_hash:
-                library = []
             prelude = self.prelude() if self.prelude is not None else None
-            if prelude is not None:
-                library = library + [Source('prelude', 'prelude', prelude, text_hash(prelude))]
-            body = run_body(chunk=chunk, files=[(source.name, source.text) for source in library + outcome.sources],
+            carried = [Source('prelude', 'prelude', prelude, text_hash(prelude))] if prelude is not None else []
+            body = run_body(chunk=chunk, files=[(source.name, source.text) for source in carried + outcome.sources],
                             args=list(args or []), session=session or None, close=close, mutating=mutating,
                             keep_last=keep_last, max_bytes=max_bytes, max_rows=max_rows)
             try:
@@ -386,8 +353,6 @@ class Client:
             envelope, size = await self._exchange(connection, request_id, frames(RUN, request_id, encoded),
                                                   deadline, timeout)
             outcome.envelope, outcome.bytes = envelope, size
-            if session and library and envelope.get('ok') and self.connection is connection:
-                self.library_loaded[session] = library_hash
         except CallFailed as error:
             outcome.envelope = failed(outcome.request_id, error.kind, error.message)
         except StatusError as error:   # the view closed or became unreadable under the call
@@ -396,7 +361,6 @@ class Client:
             if session and close:
                 self.sessions.discard(session)
                 self.lost_sessions.pop(session, None)
-                self.library_loaded.pop(session, None)
             outcome.duration_ms = round((time.monotonic() - started) * 1000, 1)
         return outcome
 

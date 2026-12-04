@@ -29,8 +29,11 @@ once, at start. After a change to either (an update, a fix), it runs the
 old code until the user reconnects the MCP server: ask for that, and say
 why. Meanwhile `python -m reagentlive tool <name> key=value ...` runs the
 code on disk in a fresh process every time, with the same JSON answers.
-Lua is read per call, never stale. A tool missing from your list, or one
-answering as before a fix: the same, reconnect.
+Script files (`file`) are read per call, never stale. The built-in
+library is part of the agent's DLL: a library fix reaches the target only
+after a rebuild and a re-inject (the user's step); meanwhile put the fix in
+a script. A tool missing from your list, or one answering as before a
+fix: the same, reconnect.
 
 ## "Did you mean"
 

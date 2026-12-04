@@ -6,7 +6,10 @@ A project folder holds a `lua/` folder and, for host names, a
 `reagentlive.json`. Pass its absolute path as `--project` to the CLI or MCP
 server. Scripts in `DIR/lua/` appear in `describe`, described by their
 header, and run with `lua_read file=...`. A project library goes first:
-`file = {'DIR/lua/lib/x.lua', 'DIR/lua/y.lua'}`.
+`file = {'DIR/lua/lib/x.lua', 'DIR/lua/y.lua'}`. Scripts go with each
+call, so an edit applies on the next call with no re-inject: iterate
+there. The built-in library (`unreal.*`, `shape.*` and the rest) is part
+of the agent's DLL; a change to it needs a rebuild and a re-inject.
 
 ```lua
 -- pawns.lua: list pawn objects in the current target.

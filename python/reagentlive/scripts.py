@@ -1,5 +1,5 @@
 """The scripts an agent can run by path: the shipped, game-free ones in `lua/` (not `lua/lib/`, the
-library every call carries) and a host's own folders (`REAGENTLIVE_SCRIPTS`, separated by `os.pathsep`, and a
+library built into the agent's DLL) and a host's own folders (`REAGENTLIVE_SCRIPTS`, separated by `os.pathsep`, and a
 `--project` folder's `lua/`).
 `describe` lists them one line each from their headers, so an agent looks for a script before writing one.
 
@@ -134,7 +134,7 @@ def library_entries(path: str) -> list[tuple[str, str, str]]:
 
 def library(filter: str = '', roots: list[str] | None = None) -> list[dict]:
     """The library functions whose name holds `filter` (any case), from the headers of the shipped library
-    (`lua/lib/`, which every call carries) and each host folder's `lib/` (give its file to use one):
+    (`lua/lib/`, built into the agent's DLL) and each host folder's `lib/` (give its file to use one):
     {fn (the signature), doc (cut at MAX_DOC), file (a host library's)}."""
     want = (filter or '').lower()
     rows = []

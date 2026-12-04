@@ -12,7 +12,6 @@ import pytest
 from fake_agent import NO_ANSWER, Error, wait_until
 from reagentlive.client import Client, StatusError, StatusView
 from reagentlive.client import status as status_module
-from reagentlive.client.client import library_sources
 
 
 def run(coro):
@@ -88,32 +87,15 @@ def test_a_call_sends_the_run_request_and_returns_the_envelope(fake, tmp_path):
     body = fake.requests[-1].body
     assert body['chunk'] == 'return twice(...)' and body['session'] == 's1'
     assert 'deadline' not in body and body['max_rows'] == 7 and 'mutating' not in body
-    library = library_sources()
-    assert [f['name'] for f in body['files'][:len(library)]] == [source.name for source in library]
-    assert body['files'][len(library):] == [{'name': outcome.sources[0].name, 'text': lib.read_text(encoding='utf-8')}]
+    assert body['files'] == [{'name': outcome.sources[0].name, 'text': lib.read_text(encoding='utf-8')}]
     assert outcome.sources[0].name.endswith('lib.lua') and len(outcome.sources[0].hash) == 16
     assert outcome.request_id == fake.requests[-1].id and outcome.generation == 1 and outcome.bytes > 0
 
 
-def test_the_library_goes_once_per_named_session_and_again_when_it_changes(fake, tmp_path):
-    root = tmp_path / 'lib'
-    (root / 'mod').mkdir(parents=True)
-    (root / 'base.lua').write_text('base = 1', encoding='utf-8')
-    (root / 'mod' / 'part.lua').write_text('part = 2', encoding='utf-8')
-
-    async def go():
-        async with Client(fake.prefix, fake.pid, library=str(root)) as client:
-            names = []
-            for session in ('s', 's', None, None):
-                await client.run(chunk='return 1', session=session)
-                names.append([f['name'] for f in fake.requests[-1].body.get('files', [])])
-            (root / 'mod' / 'part.lua').write_text('part = 3', encoding='utf-8')
-            await client.run(chunk='return 1', session='s')
-            names.append([f['name'] for f in fake.requests[-1].body.get('files', [])])
-            return names
-    names = run(go())
-    library = ['lib/base.lua', 'lib/mod/part.lua']
-    assert names == [library, [], library, library, library]
+def test_a_call_sends_no_library(fake):
+    """The library is the agent's own: a call carries only its chunk (and its own files)."""
+    run(one(fake, chunk='return 1', session='s'))
+    assert 'files' not in fake.requests[-1].body
 
 
 def test_a_missing_file_fails_before_sending(fake, tmp_path):
