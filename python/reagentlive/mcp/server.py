@@ -46,7 +46,7 @@ CHEAT_SHEET = """Run Lua 5.5 in the target process; the result comes back as one
 - chunk: Lua text; `...` are `args` (pass addresses as args, never spliced into code; "0x..." text in args arrives as an integer, "'0x..." as that text). file: a .lua path or a list of them, run in order before chunk; tracebacks name file:line.
 - Return a value, or rl.emit(row) rows (false once the result is full). session: a name keeps globals and `last` (the last call's whole value: refine a cut result with another chunk over it) between calls; omit for a one-off; close ends it. Parallel agents use distinct session names.
 - mem: read(a,n) -> bytes (string.unpack('<I4', s)); u8 u16 u32 u64 i8 i16 i32 i64 f32 f64 (a); ptr(a) (nil if no pointer); cstr(a[,max]) wstr(a[,max]); readable(a[,n]); region(a) (one a tick); regions{from,to,max} -> regions, next (a walk: loop on next); modules() -> [{name, base, size}]; sections(module) -> {base, size, sections = [{name, addr, size, writable, executable}]}; search{pattern (raw bytes: '\\x48\\x8b' or string.pack('<I8', p)) or text = 'abc', from, to, align, max} -> {hits, done, next, scanned, note} (done false: go on from next). An unreadable read raises fault: pcall it or check readable.
-- rl: emit(row) yield() budget_us() tick() time_us() on_game_thread() bin(s) limit(message, level) describe(filter). A long loop: if rl.budget_us() < 200 then rl.yield() end (continues next tick). 500 ms of Lua on one tick without a yield is killed; engine calls never count.
+- rl: emit(row) yield() budget_us() tick() time_us() on_game_thread() bin(s) limit(message, level) describe(filter). A long loop: if rl.budget_us() < 200 then rl.yield() end (continues next tick). 2 s on one tick without a yield, engine calls included, is killed.
 - No io, os, debug or require. describe lists every op with its signature, including module ops (ue.* when loaded).
 - Library (in every chunk): unreal.find{...}, unreal.get(x, path), unreal.each{...} (find and each return the rows first, then more and note), unreal.peek(a), native.decode(a, layout) and the rest of unreal.*, native.*, shape.*, diff.*; describe lists them with signatures, and the scripts (run one with file).
 - Errors: compile/runtime (fix the chunk), stale_ref (find it again), fault (check the address), unavailable (wait, or core ops), limit (narrow it, or raise the limit; the message names which), agent (rerun: replaced, stalled or gone).
@@ -130,10 +130,10 @@ IDA_WORKSPACE_TEXT = ("The IDA database to open for the target build: mode share
 MOD_START_TEXT = ("Starts a tick mod the agent runs until a mod_stop, whoever started it, across this server's "
                   'restarts: Lua (chunk and/or file) defining on_tick(), and optionally on_start() and on_stop(), '
                   'in its own session mod:<name> through the writing path (it may write: announce it as for '
-                  'lua_write, once; the mod then runs unasked). on_tick() runs once a game tick with a 2 ms budget of Lua '
-                  'time (soft: an overrun is counted on its row, never a strike; engine calls do not count): find objects (unreal.pawn(), '
+                  'lua_write, once; the mod then runs unasked). on_tick() runs once a game tick with a 2 ms budget of '
+                  'tick time (soft: an overrun is counted on its row, never a strike; engine time counts): find objects (unreal.pawn(), '
                   "world(), find()) in on_start() and only read or call them through proxies in on_tick(). Return "
-                  "'not_ready' from either to wait without a strike. An error (or 500 ms of Lua on one tick, the hang guard) is a strike and "
+                  "'not_ready' from either to wait without a strike. An error (or 2 s on one tick without a yield, engine calls included: the hang guard) is a strike and "
                   'restarts it (on_stop(), then its text and on_start() again), 3 strikes turn it off; a failure in '
                   'the first second turns it off at once. It runs on game ticks only: before the tick is armed or with '
                   'none (a loading screen) it pauses, saying why. At most 4 '

@@ -74,9 +74,9 @@ a rewritten struct element keeps its unreflected bytes. Only reflected
 members are checked: unreflected bytes (kept ones, or any given to
 `ue.array_set` raw) are copied unchecked, as `mem.write` writes.
 
-A known-slow engine call (a save) needs nothing: time inside engine
-calls never counts against a budget or the hang guard. A loop of them
-without a yield ends at the wall guard (5 s on one tick).
+A known-slow engine call (a save) needs nothing: one engine call
+always ends whole, but its time counts toward the hang guard. A loop of them
+without a yield ends at it (2 s on one tick).
 
 ## Write traps
 

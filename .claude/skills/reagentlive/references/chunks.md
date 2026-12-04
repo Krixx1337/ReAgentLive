@@ -10,9 +10,9 @@
 
 - A chunk runs on one tick, so what it reads is consistent, until it
   returns or yields. Its budget (`rl.budget_us()`: the 4 ms tick budget
-  left) is soft; the time kills are the hang guard, 500 ms of Lua on one
-  tick without a yield (time inside engine calls never counts), and the
-  wall guard, 5 s on one tick with engine calls counted. It leaves
+  left) is soft; the one time kill is the hang guard, 2 s on one
+  tick without a yield, engine calls included (one engine call always ends
+  whole). It leaves
   the tick only at a yield point:
   `rl.yield()`, a posted op (`mem.search`, `mem.copy`, `mem.region`,
   `mem.regions`), or an `unreal.*` call. Every `unreal.*` entry point

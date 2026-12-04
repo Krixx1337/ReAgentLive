@@ -310,7 +310,7 @@ def test_a_page_killed_by_the_hang_guard_is_read_again_a_bounded_number_of_times
         if kills.get(after):
             kills[after] -= 1
             pages.append((after, None))
-            return Error('limit', 'hang guard: 500 ms of Lua on one tick without a yield')
+            return Error('limit', 'hang guard: 2000 ms on one tick without a yield, engine calls included')
         return await serve_page(request, conn)
     fake.on(export.SDK_PAGE_CHUNK, stalls)
     summary = _dump(fake)
@@ -318,7 +318,7 @@ def test_a_page_killed_by_the_hang_guard_is_read_again_a_bounded_number_of_times
     assert [after for after, _ in pages] == [0, 2, 2, 2, 4]
 
     kills[2] = export.SDK_PAGE_RETRIES + 1   # one more than the retries: the error stands
-    with pytest.raises(CallFailed, match=r'hang guard: 500 ms') as info:
+    with pytest.raises(CallFailed, match=r'hang guard: 2000 ms') as info:
         _dump(fake)
     assert info.value.kind == 'limit'
 
@@ -409,7 +409,7 @@ def test_the_globals_row_is_replaced_whole_by_a_rerun_and_kept_when_the_call_fai
     async def stalls(request, conn):
         if kills[0]:
             kills[0] -= 1
-            return Error('limit', 'hang guard: 500 ms of Lua on one tick without a yield')
+            return Error('limit', 'hang guard: 2000 ms on one tick without a yield, engine calls included')
         return _globals(world=0x5a0030)
     fake.on(export.SDK_GLOBALS_CHUNK, stalls)
     fourth = _dump(fake)

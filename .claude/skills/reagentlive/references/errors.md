@@ -71,13 +71,11 @@ The same refusal three times: stop and fix the call, never retry it again.
 | `agent` | Replaced, stalled or gone: rerun. `no agent: inject the DLL`: the target has no agent; injecting it is the user's step, so ask. `agents are live` or `names 2 agents`: pick one from the list as `target`. `the target process N exited`: the game closed or crashed; once the user starts it again with the agent, the next call connects (a notice says so). |
 | `helper` | The code helper crashed or timed out; it restarts on the next call: rerun, or narrow the call |
 
-`hang guard: 500 ms of Lua on one tick without a yield`: the chunk held
-one frame of the game that long. Yield in your own loop
+`hang guard: 2000 ms on one tick without a yield, engine calls included`: the
+chunk held one frame of the game that long (a loop of slow engine calls
+counts; one call always ends whole). Yield in your own loop
 (`if rl.budget_us() < 1000 then rl.yield() end`) or ask for less a call
 (`n`, `max`, fewer objects). There is no limit to raise.
-`wall guard: 5000 ms on one tick without a yield, engine calls included`:
-the same with engine calls counted (a loop of slow ones): `rl.yield()`
-between them.
 The `status` line `held one tick N us, over the 4000 us tick budget (soft: ...)`:
 not an error, the value is whole; the call held one game frame N us (Lua
 and engine calls). Yield between slow steps to spread it; mods count it
@@ -101,7 +99,7 @@ on their row, never a strike.
 - `mod: sessions belong to the agent's tick mods`: a call into a `mod:`
   session; use `mod_list`, `mod_stop` or `rl.note` from the mod.
 - `mod_list` `state: off` with `strikes: 3`: its `last_error` is the third
-  error (`hang guard: ...`: `on_tick` ran half a second without a yield);
+  error (`hang guard: ...`: `on_tick` ran 2 s on one tick without a yield);
   fix the mod and `mod_start` it again (an off row gives way). A mod that stays `paused`: no game-thread tick (the tick
   is disarmed, or a loading screen); it resumes with the ticks.
 - `on_stop_error`: `on_stop` failed, so its undo may not have run: check

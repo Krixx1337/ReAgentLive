@@ -728,7 +728,7 @@ end
 -- budget. The budget is soft: this pacing keeps frames smooth, nothing is
 -- killed past it. Where rl.yield cannot yield (a script-made coroutine, a C
 -- call such as a table.sort comparator) it does nothing and the chunk runs
--- on (only the hang guard, half a second of Lua on one tick, stops it).
+-- on (only the hang guard, 2 s on one tick, engine calls included, stops it).
 P.Margin = 1500
 P.EnterMargin = 1000
 local last_tick, last_us, dearest = -1, 0, 0

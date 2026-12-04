@@ -23,11 +23,10 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   most 4 run at once.
 - **Budget:** `on_tick()` has 2 ms of Lua a tick, soft: past it the
   row counts an `overrun` (the first one a `slow:` log line), never a
-  strike. Time inside engine calls never counts. The time kills (a
-  strike each): the hang guard, 500 ms of Lua on one tick without a
-  yield, and the wall guard, 5 s on one tick with engine calls counted (a
-  loop of slow engine calls); one engine call is never cut. Up to 500 ms
-  of Lua every tick is allowed: it shows as overruns, not a kill. A
+  strike; engine time counts. The one time kill (a strike): the hang
+  guard, 2 s on one tick without a yield, engine calls included (a loop of
+  slow engine calls); one engine call is never cut. Anything under 2 s
+  every tick is allowed: it shows as overruns, not a kill. A
   yield is no strike: `on_tick()` goes on next tick, and the next
   `on_tick()` waits for it. `rl.budget_us()` is what is left of the 2 ms
   and of the tick; library helpers yield on their own when it runs low,
@@ -53,7 +52,7 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   `add` may yield in their lookups (names, objects) before the write, which
   itself runs on one tick: never read an address before one and write it
   after. A whole array each tick: `unreal.array_bytes` (one read).
-- **Strikes:** an error or a hang or wall guard kill is a strike and restarts the mod:
+- **Strikes:** an error or a hang guard kill is a strike and restarts the mod:
   `on_stop()` (best effort: a failing one doesn't stop the restart), then
   its text and `on_start()` again, after 0.5 s. A `stale_ref` (a map
   change) or an `agent` error restarts it free, backing off like a wait
