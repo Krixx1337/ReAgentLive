@@ -44,7 +44,7 @@ folder. Then `import reagentlive_ida as rl` in IDA, and:
   `client_python()` says which; `ida_setup.py` reports it too.
   In a store, each save is also copied into it and the database saved to disk.
 - `workspace(files=None)`: start: import_labels from `files` (or any labels
-  files recorded on the database or its store). `finish(names_file=None, agent=None)`: your
+  files of the database's store). `finish(names_file=None, agent=None)`: your
   names signed by `labels-sign` in a private file, then only the signed ones merged into
   `names_file` (default: the store's host labels file) under its file lock.
 - `import_layouts(path)`: local types from an `export_layout` file, a packed
@@ -63,7 +63,7 @@ Python, tested without IDA (python/tests/test_ida_*.py).
 """
 from .decompile import decompile_all, decompile_to, file_names, matcher, summary
 from . import client
-from .database import recorded_console, save_database
+from .database import save_database
 from .labels import (best, build_of, export_names, import_labels, labels_message, load, made_up,
                      merge_user_rows, of_build, plan, user_names, user_rows, write_rows)
 from .layout_types import (apply_this, c_name, declarations, exec_method, global_names, import_layouts, layouts,

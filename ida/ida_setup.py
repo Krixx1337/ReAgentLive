@@ -9,13 +9,12 @@ site-packages (default Python: the one IDA's registry key Python3TargetDLL names
 the repo's code: nothing to copy after an update.
 
 Prints one JSON object: `package` (the folder IDA's Python imports reagentlive_ida from, or null),
-`installed` (one row per ReAgentLive file in the loaders folder: `path`, `current`, and for a stub that
-is not current `edited`: true when it matches no stub ReAgentLive shipped), `why` (what is wrong; "edited
-by hand" only for such a stub) and `state`: current, stale (an older or edited loader file, or the package
+`installed` (the stub in the loaders folder, when there: one row with `path`, `current`, and when not
+current `edited`: true when it matches no stub ReAgentLive shipped), `why` (what is wrong; "edited
+by hand" only for such a stub) and `state`: current, stale (an older or edited stub, or the package
 from elsewhere, or no reach to the store module reagentlive.ida_store) or missing (no stub, or no package);
 `store`: true when IDA's Python reaches the store module. Exit code 0, 1 or 2 to match. --install writes the
-path file and the stub, removes other ReAgentLive files from the loaders folder (the one-file loader of
-old), then checks: it overwrites an edited stub too.
+path file and the stub, then checks: it overwrites an edited stub too.
 """
 import argparse
 import hashlib
@@ -30,7 +29,6 @@ REPO_IDA = os.path.dirname(os.path.abspath(__file__))
 STUB = os.path.join(REPO_IDA, 'reagentlive_loader.py')
 STUB_NAME = 'reagentlive_loader.py'
 PTH_NAME = 'reagentlive_ida.pth'
-MARKER = b'"""ReAgentLive\'s IDA'  # The first docstring line of the stub and of the one-file loader of old.
 # SHA-256 of every stub version shipped, CRLF read as LF (body_digest); a test keeps the current one in.
 SHIPPED = frozenset({
     'ed6b78e1388a8eafe9fdaa4d426713b1756089ecbe479cafc19e17ae0659a93c',
@@ -143,27 +141,19 @@ def check(loaders, package, repo=REPO_IDA):
     importable)."""
     wanted = digest(STUB)
     installed = []
-    if loaders and os.path.isdir(loaders):
-        for name in sorted(os.listdir(loaders)):
-            path = os.path.join(loaders, name)
-            if not name.endswith('.py') or not os.path.isfile(path):
-                continue
-            with open(path, 'rb') as handle:
-                if handle.read(len(MARKER)) != MARKER:
-                    continue
-            row = {'path': path, 'current': name == STUB_NAME and digest(path) == wanted}
-            if name == STUB_NAME and not row['current']:
-                row['edited'] = body_digest(path) not in SHIPPED
-            installed.append(row)
+    path = os.path.join(loaders, STUB_NAME) if loaders else None
+    if path and os.path.isfile(path):
+        row = {'path': path, 'current': digest(path) == wanted}
+        if not row['current']:
+            row['edited'] = body_digest(path) not in SHIPPED
+        installed.append(row)
     why = []
     if not any(row['current'] for row in installed):
         why.append(f'no current {STUB_NAME} in the loaders folder')
     for row in installed:
         if row['current']:
             continue
-        if 'edited' not in row:
-            why.append(f"{row['path']}: the one-file ReAgentLive loader of old (--install removes it)")
-        elif row['edited']:
+        if row['edited']:
             why.append(f"{row['path']}: a ReAgentLive stub edited by hand (matches no shipped version; "
                        '--install overwrites it)')
         else:
@@ -172,14 +162,13 @@ def check(loaders, package, repo=REPO_IDA):
         why.append("IDA's Python does not import reagentlive_ida")
     elif os.path.normcase(os.path.abspath(package)) != os.path.normcase(os.path.join(repo, 'reagentlive_ida')):
         why.append(f'reagentlive_ida comes from {package}, not this repo')
-    missing = package is None or not any(os.path.basename(row['path']) == STUB_NAME for row in installed)
+    missing = package is None or not installed
     state = 'current' if not why else 'missing' if missing else 'stale'
     return {'loaders': loaders, 'installed': installed, 'package': package, 'why': why, 'state': state}
 
 
 def install(loaders, python):
-    """The path file in `python`'s site-packages, the stub in `loaders`, other ReAgentLive files there
-    removed. Returns what it wrote and removed."""
+    """The path file in `python`'s site-packages and the stub in `loaders`. Returns what it wrote."""
     pth = os.path.join(site_packages(python), PTH_NAME)
     try:
         with open(pth, 'w', encoding='utf-8') as handle:
@@ -187,10 +176,6 @@ def install(loaders, python):
     except OSError as error:
         raise SystemExit(f'cannot write {pth}: {error} (a Python under Program Files needs an elevated shell)')
     os.makedirs(loaders, exist_ok=True)
-    removed = [row['path'] for row in check(loaders, None)['installed']
-               if os.path.basename(row['path']) != STUB_NAME]
-    for path in removed:
-        os.remove(path)
     shutil.copyfile(STUB, os.path.join(loaders, STUB_NAME))
     for path in (pth, os.path.join(loaders, STUB_NAME)):
         where = redirected(path)
@@ -198,7 +183,7 @@ def install(loaders, python):
             raise SystemExit(f'{path} landed in {where}: this Python (from the Microsoft Store) redirects new '
                              'AppData files where IDA does not look. Start IDA once so it makes its folder, or '
                              'run this script with a python.org Python')
-    return {'path_file': pth, 'stub': os.path.join(loaders, STUB_NAME), 'removed': removed}
+    return {'path_file': pth, 'stub': os.path.join(loaders, STUB_NAME)}
 
 
 def redirected(path):

@@ -2,7 +2,7 @@
 add_saved, which grows an open database by another save."""
 import json
 
-from .database import _CONSOLE_NODE, _NODE, _auto_name
+from .database import _NODE, _auto_name
 from .labels import made_up
 from .layout_types import _declare, _type_this, layouts
 from .save import additions, methods, parse, stubs
@@ -121,21 +121,12 @@ def load_file(li, neflags, format):
         import ida_name
         ida_name.set_name(first, named[first], _auto_name())  # The entry's name is the file's too.
     ida_netnode.netnode(_NODE, 0, True).supset(0, json.dumps(plan['build']))
-    _keep_console(plan)
     if plan['layouts']:
         # The types now; `this` once auto-analysis is done (no decompiler while loading).
         types = saved_types(plan, now=False)
         if types.get('error') or types['types_failed']:
             ida_kernwin.msg(f'ReAgentLive types: {json.dumps(types)}\n')
     return 1
-
-
-def _keep_console(plan):
-    """IDA: keep the save's console row in the database (the latest save's wins)."""
-    import ida_netnode
-
-    if plan['console']:
-        ida_netnode.netnode(_CONSOLE_NODE, 0, True).supset(0, json.dumps(plan['console']))
 
 
 class SaveError(ValueError):
@@ -181,7 +172,6 @@ def add_saved(path):
     replaced, failed = _apply(plan, writes)
     if failed:
         raise SaveError(f'{path}: {failed}')
-    _keep_console(plan)
     summary = {'added': _ranges(report['added']), 'joined': _ranges(report['joined']),
                'cut': _ranges(report['cut']), 'stubs_replaced': [f'{at:#x}' for at in replaced]}
     if plan['layouts']:

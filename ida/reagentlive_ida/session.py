@@ -23,7 +23,6 @@ from pathlib import Path
 
 from . import client
 from . import database
-from .database import recorded_console
 from .decompile import _target, decompile_to
 from .labels import import_labels, user_names, user_rows, write_rows
 from .layout_types import _type_this
@@ -156,7 +155,7 @@ def fetch_calls(addrs, folder, callees=True, depth=1, labels=None):
 
 def resolve_target(prefix=None, pid=None, recorded=None):
     """The target `(prefix, pid)`: argument, then `REAGENTLIVE_PREFIX` / `REAGENTLIVE_PID`,
-    then the database's recorded metadata, else `('reagentlive', None)`."""
+    then the store's recorded ones (_store_target), else `('reagentlive', None)`."""
     recorded = recorded or {}
     resolved_prefix = prefix or os.environ.get(_PREFIX_ENV) or recorded.get('prefix') or _DEFAULT_PREFIX
     raw_pid = pid if pid is not None else os.environ.get(_PID_ENV)
@@ -206,21 +205,11 @@ def parse_result(text, verb='call'):
     return {key: value for key, value in doc.items() if key not in ('status', 'notices')}
 
 
-def _recorded_or_none(found=None):
-    """recorded_console() with the store manifest's prefix and pid filled in, or None outside IDA and
-    any store."""
-    try:
-        recorded = recorded_console()
-    except ImportError:
-        recorded = None
+def _store_target(found=None):
+    """The store manifest's prefix and pid ({'prefix', 'pid'}, each when set), or None outside any store."""
     manifest = (found or {}).get('manifest') or {}
-    if not manifest:
-        return recorded
-    recorded = dict(recorded or {})
-    for key in ('prefix', 'pid'):
-        if manifest.get(key) is not None and not recorded.get(key):
-            recorded[key] = manifest[key]
-    return recorded
+    recorded = {key: manifest[key] for key in ('prefix', 'pid') if manifest.get(key) is not None}
+    return recorded or None
 
 
 def _direct_ready():
@@ -273,14 +262,14 @@ def _found():
     return found
 
 
-def client_python(python=None, recorded=None):
+def client_python(python=None):
     """How fetch and finish run the client now: {'mode': 'workspace' | 'direct' | 'subprocess', 'python',
     'command'} (no IDA needed). Raises FetchError when nothing can run it."""
     project = _project()
     if project is not None:
         command, _, _ = _workspace_runtime(project)
         return {'mode': 'workspace', 'python': str(command), 'command': [str(command), '-I', '-m', 'reagentlive']}
-    chosen = python or os.environ.get(_PYTHON_ENV) or (recorded or {}).get('python')
+    chosen = python or os.environ.get(_PYTHON_ENV)
     if isinstance(chosen, (list, tuple)):
         return {'mode': 'subprocess', 'python': str(chosen[0]), 'command': list(chosen)}
     if chosen:
@@ -353,8 +342,8 @@ def _run_subprocess(command, calls, *, prefix, pid, timeout, helper=None):
 
 
 def run_calls(calls, *, prefix=None, pid=None, python=None, timeout=120, recorded=None):
-    """Run calls with the configured workspace, the caller's interpreter (python=, REAGENTLIVE_PYTHON or the
-    recorded one: an interpreter path, checked once, or a whole argv list used as given), IDA's own Python
+    """Run calls with the configured workspace, the caller's interpreter (python= or REAGENTLIVE_PYTHON: an
+    interpreter path, checked once, or python= as a whole argv list used as given), IDA's own Python
     when it has the client and msgpack, else the first interpreter on this machine that runs the client."""
     helper = None
     project = _project()
@@ -364,7 +353,7 @@ def run_calls(calls, *, prefix=None, pid=None, python=None, timeout=120, recorde
         _, workspace_prefix, helper = _workspace_runtime(project)
         prefix = prefix or workspace_prefix
     resolved_prefix, resolved_pid = resolve_target(prefix, pid, recorded)
-    how = client_python(python, recorded)
+    how = client_python(python)
     if how['mode'] == 'direct':
         return _run_direct(calls, prefix=resolved_prefix, pid=resolved_pid, timeout=timeout)
     return _run_subprocess(how['command'], calls, prefix=resolved_prefix, pid=resolved_pid, timeout=timeout,
@@ -405,7 +394,7 @@ def fetch(addrs, callees=True, depth=1, decompile_dir=None, grep=None, timeout=1
     if not 0 <= depth <= 3:
         raise ValueError('depth is 0..3 (0: the function alone, no callees)')
     found = store()
-    recorded = _recorded_or_none(found)
+    recorded = _store_target(found)
     if labels is None and found:
         listed = [path for path in found['manifest'].get('labels') or [] if os.path.isfile(path)]
         labels = listed[0] if listed else None   # a host file not made yet names nothing
@@ -442,7 +431,7 @@ def fetch(addrs, callees=True, depth=1, decompile_dir=None, grep=None, timeout=1
             out['decompiled'] = decompile_to([int(start, 16) for start in out['functions']], decompile_dir, grep)
             seconds['decompile'] = round(time.perf_counter() - started, 3)
         out['seconds'] = seconds
-        how = client_python(python, recorded)
+        how = client_python(python)
         out['client'] = {'mode': how['mode'], 'python': how['python']}
         listed = ('skipped', 'added', 'joined', 'cut', 'stubs_replaced', 'this_skipped', 'bodies_named')
         out['counts'] = {key: len(out[key]) for key in listed}
@@ -521,12 +510,10 @@ def name(target, new_name, agent=None):
 
 # --- One call to start, one to finish ---------------------------------------
 
-def workspace_files(recorded, found=None):
-    """The labels files recorded on the database, each once: derived names, then user names, then a
-    store's host labels files."""
+def workspace_files(found=None):
+    """The store's host labels files, each once."""
     files = []
-    for path in [(recorded or {}).get(key) for key in ('labels', 'names')] + \
-            list(((found or {}).get('manifest') or {}).get('labels') or []):
+    for path in ((found or {}).get('manifest') or {}).get('labels') or []:
         if path and path not in files:
             files.append(path)
     return files
@@ -534,12 +521,12 @@ def workspace_files(recorded, found=None):
 
 def workspace(files=None):
     """IDA: start work in an open database: import_labels from `files` (by default any labels files
-    recorded on the database or its store). Returns import_labels' counts plus 'prefix' and 'files'."""
+    of the database's store). Returns import_labels' counts plus 'prefix' and 'files'."""
     found = store()
-    recorded = _recorded_or_none(found)
-    files = [files] if isinstance(files, str) else files or workspace_files(recorded, found)
+    recorded = _store_target(found)
+    files = [files] if isinstance(files, str) else files or workspace_files(found)
     if not files:
-        raise ValueError('no labels files: this database has no recorded labels files, so pass files=')
+        raise ValueError('no labels files: this database is in no store with labels files, so pass files=')
     counts = import_labels(files) or {}
     _saved()
     resolved_prefix, _ = resolve_target(recorded=recorded)
@@ -574,13 +561,13 @@ def finish(names_file=None, timeout=300, *, prefix=None, pid=None, python=None, 
     name a person gave) into a private names file, `labels-sign` on it (reads the target snapshot,
     writes only that file), then only the signed rows merged into `names_file` under its file lock:
     a name whose signature fails is reported in 'unsigned_rows', not written. `names_file` defaults to
-    a shared store's first host labels file, a fresh store's own names.jsonl (nothing goes back), else
-    the names file recorded on the database. When the lock is not taken in time the signed rows stay
+    a shared store's first host labels file, else the store's own names.jsonl (a fresh store: nothing goes
+    back). When the lock is not taken in time the signed rows stay
     in the private file ('pending') and the answer says so.
     Returns {'exported', 'written', 'path', 'signed', 'unsigned', 'skipped', 'failed_before',
     'unsigned_rows': ['name: why'], 'pending' when not merged}."""
     found = store()
-    recorded = _recorded_or_none(found)
+    recorded = _store_target(found)
     manifest = (found or {}).get('manifest') or {}
     if not names_file and found:
         listed = manifest.get('labels') or []
@@ -588,9 +575,8 @@ def finish(names_file=None, timeout=300, *, prefix=None, pid=None, python=None, 
             names_file = os.path.join(found['store'], 'names.jsonl')
         else:
             names_file = listed[0]
-    names_file = names_file or (recorded or {}).get('names')
     if not names_file:
-        raise ValueError('no names file: this database has no recorded names file, so pass names_file=')
+        raise ValueError('no names file: this database is in no store, so pass names_file=')
     mine = None
     if agent:
         mine = {ea for ea, who in database.namers().items() if who == agent}

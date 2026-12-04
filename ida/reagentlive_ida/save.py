@@ -18,10 +18,9 @@ def parse(lines):
     Plan: {'build': {module, module_size, timestamp, base}, 'functions': [(start, end)]
     in file order, 'chunks': [(start, end, function)], 'segments': [(start, bytes, 'CODE' | 'DATA')] sorted,
     'names': [(address, name, what)], 'stubs': [(address, what)] for names no
-    segment holds, 'layouts': the layout rows as layout-export lines (JSON text),
-    'console': {path, labels, names} (the console that wrote it), or None}.
+    segment holds, 'layouts': the layout rows as layout-export lines (JSON text)}.
     """
-    build, functions, chunks, segments, names, layout_rows, console = None, [], [], [], [], [], None
+    build, functions, chunks, segments, names, layout_rows = None, [], [], [], [], []
     for number, line in enumerate(lines, 1):
         line = line.strip()
         if not line:
@@ -48,8 +47,6 @@ def parse(lines):
             elif kind == 'layout':
                 del row['row']
                 layout_rows.append(json.dumps(row))
-            elif kind == 'console':
-                console = {key: row[key] for key in ('path', 'labels', 'names', 'prefix', 'pid', 'python') if key in row}
             else:
                 # A row kind added since: skipping it would load the file
                 # silently with less in it (no chunks, no names).
@@ -65,7 +62,7 @@ def parse(lines):
         return segments
     held = [(start, start + len(data)) for start, data, _ in segments]
     return {'build': build, 'functions': functions, 'chunks': chunks, 'segments': segments, 'names': names,
-            'stubs': stubs(names, held), 'layouts': layout_rows, 'console': console}
+            'stubs': stubs(names, held), 'layouts': layout_rows}
 
 
 def methods(plan):

@@ -198,7 +198,7 @@ class Fetch(unittest.TestCase):
         saved_env = os.environ.pop('REAGENTLIVE_PYTHON', None)
         try:
             with mock.patch.object(rl.session, '_import_client', return_value=(FakeClient, FakeCodeTools)), \
-                    mock.patch.object(rl.session, '_recorded_or_none', return_value={'prefix': 'rec-p'}):
+                    mock.patch.object(rl.session, '_store_target', return_value={'prefix': 'rec-p'}):
                 out = rl.fetch([0x140001000, 0x140002000], depth=0)
             self.assertEqual(out['functions'], ['0x140001000', '0x140002000'])
             self.assertEqual(events, [
@@ -336,7 +336,7 @@ class WorkspaceRuntime(unittest.TestCase):
         with mock.patch.dict(os.environ, {'REAGENTLIVE_PYTHON': 'old-python', 'REAGENTLIVE_PREFIX': 'old-prefix',
                                           'REAGENTLIVE_CODE': 'old-helper', 'PYTHONPATH': 'old-source'}), \
                 mock.patch.object(rl.session.subprocess, 'run', return_value=answer) as run:
-            self.assertEqual(rl.run_calls(calls, pid=42, recorded={'python': 'recorded'}), [{'saved': 'file'}])
+            self.assertEqual(rl.run_calls(calls, pid=42), [{'saved': 'file'}])
             args = run.call_args.args[0]
             self.assertEqual(args[:8], [str(python), '-I', '-m', 'reagentlive', 'tool', 'disasm', '--prefix', 'ue-first'])
             self.assertEqual(args[args.index('--pid') + 1], '42')
@@ -396,7 +396,7 @@ class NameTest(unittest.TestCase):
 
 
 class StartAndFinish(unittest.TestCase):
-    """workspace and finish over recorded metadata and a stand-in labels-sign, over a stand-in database."""
+    """workspace and finish over a store's manifest and a stand-in labels-sign, over a stand-in database."""
 
     def setUp(self):
         self.dir = tempfile.mkdtemp()
@@ -405,11 +405,12 @@ class StartAndFinish(unittest.TestCase):
             handle.write(FAKE_CLI)
         os.environ['FAKE_LOG'] = os.path.join(self.dir, 'log')
         self.names = os.path.join(self.dir, 'names.jsonl')
-        self.recorded = {'prefix': 'test-pref', 'python': [sys.executable, '-I', script],
-                         'labels': 'derived.labels.jsonl', 'names': self.names}
+        self.python = [sys.executable, '-I', script]
+        self.found = {'store': os.path.join(self.dir, 'store'), 'mode': 'shared',
+                      'manifest': {'prefix': 'test-pref', 'labels': [self.names, 'derived.labels.jsonl']}}
         self.calls = []
-        self.saved = (rl.session.recorded_console, rl.session.import_labels)
-        rl.session.recorded_console = lambda: self.recorded
+        self.saved = (rl.session.store, rl.session.import_labels)
+        rl.session.store = lambda: self.found
 
         def import_labels(files):
             self.calls.append(('import', files))
@@ -420,17 +421,17 @@ class StartAndFinish(unittest.TestCase):
         self.enterContext(self.db.active())
 
     def tearDown(self):
-        rl.session.recorded_console, rl.session.import_labels = self.saved
+        rl.session.store, rl.session.import_labels = self.saved
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def test_workspace_imports_the_recorded_labels_files(self):
+    def test_workspace_imports_the_stores_labels_files(self):
         out = rl.workspace()
-        self.assertEqual(self.calls, [('import', ['derived.labels.jsonl', self.names])])
+        self.assertEqual(self.calls, [('import', [self.names, 'derived.labels.jsonl'])])
         self.assertEqual(out['named'], 3)
         self.assertEqual(out['prefix'], 'test-pref')
-        self.assertEqual(out['files'], ['derived.labels.jsonl', self.names])
-        self.assertEqual(rl.workspace_files({'labels': 'a', 'names': 'a'}), ['a'])
-        self.recorded = None
+        self.assertEqual(out['files'], [self.names, 'derived.labels.jsonl'])
+        self.assertEqual(rl.workspace_files({'manifest': {'labels': ['a', 'a']}}), ['a'])
+        self.found = None
         with self.assertRaises(ValueError):
             rl.workspace()
         rl.workspace('mine.jsonl')
@@ -441,7 +442,7 @@ class StartAndFinish(unittest.TestCase):
         self.db.names[0x140000020] = ('Short', fake_ida.USER)
         self.db.names[0x140000030] = ('FromFile', fake_ida.AUTO)   # a file's name: never exported
         with contextlib.redirect_stdout(io.StringIO()):
-            out = rl.finish()
+            out = rl.finish(python=self.python)
         self.assertEqual(out['exported'], 2)
         self.assertEqual((out['signed'], out['unsigned'], out['written'], out['path']), (1, 1, 1, self.names))
         self.assertEqual(out['unsigned_rows'], ['Short: no unique bytes'])
@@ -457,9 +458,9 @@ class StartAndFinish(unittest.TestCase):
         from reagentlive.mcp.server import check_arguments, tool_list
         self.db.names[0x140000010] = ('Mine', fake_ida.USER)
         with contextlib.redirect_stdout(io.StringIO()):
-            rl.finish()
+            rl.finish(python=self.python)
         calls, _ = rl.fetch_calls([0x140001000], self.dir, depth=1, labels=self.names)
-        rl.session._run_subprocess(self.recorded['python'], calls, prefix='test-pref', pid=42, timeout=5)
+        rl.session._run_subprocess(self.python, calls, prefix='test-pref', pid=42, timeout=5)
         with open(os.environ['FAKE_LOG'], encoding='utf-8') as handle:
             sent = [json.loads(line) for line in handle]
         self.assertEqual([argv[1] for argv in sent], ['labels_sign', 'disasm'])
@@ -502,15 +503,13 @@ class SetupTest(unittest.TestCase):
     def test_states(self):
         check = ida_setup.check
         self.assertEqual(check(self.folder, self.package)['state'], 'missing')
-        self.write('other.py', '# another loader' + chr(10))
+        self.write('other.py', '# another loader' + chr(10))   # not ours: never listed
         shutil.copyfile(ida_setup.STUB, os.path.join(self.folder, 'reagentlive_loader.py'))
         self.assertEqual(check(self.folder, None)['state'], 'missing')
         report = check(self.folder, self.package)
         self.assertEqual((report['state'], report['why']), ('current', []))
         self.assertEqual(len(report['installed']), 1)
         self.assertEqual(check(self.folder, self.folder)['state'], 'stale')
-        self.write('reagentlive_ida.py', '"""ReAgentLive' + chr(39) + 's IDA side, one file' + chr(10))
-        self.assertEqual(check(self.folder, self.package)['state'], 'stale')
         os.remove(os.path.join(self.folder, 'reagentlive_loader.py'))
         self.assertEqual(check(self.folder, self.package)['state'], 'missing')
 
@@ -529,14 +528,13 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(report['installed'][0]['edited'], False)
         self.assertFalse(any('edited' in why for why in report['why']))
 
-    def test_install_writes_the_stub_and_removes_the_old_loader(self):
-        self.write('reagentlive_ida.py', '"""ReAgentLive' + chr(39) + 's IDA side, one file' + chr(10))
+    def test_install_writes_the_path_file_and_the_stub(self):
         site = os.path.join(self.folder, 'site-packages')
         os.makedirs(site)
         loaders = os.path.join(self.folder)
         with mock.patch.object(ida_setup, 'site_packages', return_value=site):
             done = ida_setup.install(loaders, 'python')
-        self.assertEqual(done['removed'], [os.path.join(loaders, 'reagentlive_ida.py')])
+        self.assertEqual(done['stub'], os.path.join(loaders, 'reagentlive_loader.py'))
         with open(done['path_file']) as handle:
             self.assertEqual(handle.read().strip(), ida_setup.REPO_IDA)
         self.assertEqual(ida_setup.check(loaders, self.package)['state'], 'current')
