@@ -130,6 +130,9 @@ line each.
 
 ### Fixed
 
+- **Functions no longer come out cut short** after another was analysed:
+  `disasm` `whole` and `save` bound a function with a switch the same
+  whatever the helper analysed before.
 - **`bytecode` entry:** an `entry` that is not a statement start now fails
   naming the nearest ones, instead of "unknown opcode" noise.
 - **Blueprint struct members by short name:** `Skill` finds
