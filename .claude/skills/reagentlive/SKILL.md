@@ -32,8 +32,8 @@ one over a chunk of your own. The host notes win over this skill.
 - **Arm a tick only as the host notes allow.** Check the viewport first
   with `unreal.draw_find()` in `lua_read`: it writes nothing. Arming
   (`unreal.draw_arm()` in `lua_write`) writes a table pointer in the
-  target: without a host rule that allows it, ask the user first. Never
-  force a failed check.
+  target: without a host rule that allows it, ask the user first. A
+  refused arm (entry 4 outside the game's code) stays refused.
 - **Engine calls run outside the fault backstop:** a bad call crashes the
   game. Call only functions whose parameters you read first
   (`unreal.functions`, `ue.params`); fix a refused call, never work around
@@ -98,7 +98,7 @@ keeps resetting); a one-off write is `lua_write`. Find objects in
 | shape a result, hand a ref on, get a digest or `truncated`, or keep state in a session | [references/results-and-sessions.md](references/results-and-sessions.md) |
 | read Unreal objects, fields, FText, functions, an object's interfaces, DataTable or CurveTable rows (`unreal.rows`), find which class has a field or what an obfuscated one means, which virtuals a class overrides, or run a scan (`field_find`, `census`, `name_find`, `refs`, `owner`, `route`, `exec_entries`), or dump or grep the SDK (`sdk_dump`) or assets (`assets_export`) | [references/unreal.md](references/unreal.md) |
 | ask about tags (from a native tag to the code using it), attributes, "why can't I do X", replication, a native interface getter, Blueprint or anim logic, or which Blueprints call a function | [references/unreal-systems.md](references/unreal-systems.md) |
-| meet a new Unreal game, `prologue: "unchecked"`, or a layout group off | [references/unreal-new-engine.md](references/unreal-new-engine.md) |
+| meet a new Unreal game, or a layout group off | [references/unreal-new-engine.md](references/unreal-new-engine.md) |
 | read a native object: a module, vtable, RTTI, its inner tables, a pointer chain, or what a global's qwords hold (`unreal.peek`) | [references/native-objects.md](references/native-objects.md) |
 | need state no reflected field shows: padding, an unreflected object or container, a memory search, which bytes react | [references/hidden-state.md](references/hidden-state.md) |
 | call an engine function (`call_pure`, `call`) or write the target | [references/engine-calls-and-writes.md](references/engine-calls-and-writes.md) |

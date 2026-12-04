@@ -141,7 +141,7 @@ end
   into a subfolder; nothing else is read. Two games with one exe name
   share a folder.
 - **Consent:** dropping a mod file there is the user's consent to arm the
-  game tick: the host arms it (the checked arm, never forced) only when
+  game tick: the host arms it (the checked arm) only when
   the folder holds a `.lua`, and the mods sit `paused` until it runs. To
   save a finished mod, write its file there, saying so; no further
   approval at inject.

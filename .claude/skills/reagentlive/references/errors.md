@@ -17,11 +17,9 @@
   until armed`: its ops answer but the game-thread tick is off (below).
 - Where a `draw` module gives that tick, `unreal.draw_find()` in `lua_read` (or
   `draw.find()`) checks the viewport's entry 4 and writes nothing (`mode`
-  `found`, with `entry_in_code` and `prologue`; `prologue: "unchecked"` is
-  normal on the standalone Unreal DLL because a generic host supplies no
-  target-specific prologue). Arming (`unreal.draw_arm()` in `lua_write`;
-  `force = true` only when the user overrides a failed check; a read-only
-  MCP server cannot arm) follows the host notes, else the
+  `found`, with `entry_in_code`). Arming (`unreal.draw_arm()` in
+  `lua_write`; a read-only MCP server cannot arm) refuses an entry outside
+  the game's code (another owner's hook) and follows the host notes, else the
   user's call (SKILL.md, Rules); `draw.state()` reads, `draw.off()` (`lua_write`) restores the table.
 
 ## The server's code

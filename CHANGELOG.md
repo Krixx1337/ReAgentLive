@@ -142,6 +142,10 @@ line each.
 
 ### Breaking
 
+- **Arming the game tick has no override:** `draw.arm{force = true}` and
+  `unreal.draw_arm{force = true}` are gone, and `draw.state()` no longer
+  reports `prologue`. Arming checks one thing: the viewport's Draw entry
+  lies in the game's own code; it refuses anything else. Drop `force`.
 - **The MCP server no longer reloads its Python:** the `reload` tool and
   `--no-reload` are gone; drop `--no-reload` from your MCP config. After an
   update, reconnect the MCP server. `python -m reagentlive tool <name>`

@@ -3,11 +3,11 @@
 -- unreal.draw_find{wait_ms}: checks the viewport's Draw entry without
 --   writing (draw.find) and returns draw.state() once the check ended or
 --   wait_ms (2000) passed;
--- unreal.draw_arm{force, wait_ms}: arms the Draw tick (draw.arm: one
---   vtable pointer in a private table copy; lua_write, and only as the host
---   notes allow, else ask the user first; force = true overrides a failed
---   entry check, only when the user says so) and returns draw.state() as
---   draw_find does. draw.state() reads and draw.off() restores directly.
+-- unreal.draw_arm{wait_ms}: arms the Draw tick (draw.arm: one vtable
+--   pointer in a private table copy; lua_write, and only as the host notes
+--   allow, else ask the user first; a failed entry check is refused, never
+--   overridden) and returns draw.state() as draw_find does. draw.state()
+--   reads and draw.off() restores directly.
 -- Example: return unreal.draw_arm()   (lua_write)
 -- needs: ue, draw
 if not ue or not draw then return end
@@ -33,6 +33,6 @@ function U.draw_find(opts)
 end
 
 function U.draw_arm(opts)
-  check.options(opts, {'force:boolean', 'wait_ms:index'}, 'unreal.draw_arm')
-  return wait(opts and opts.force and draw.arm{force = true} or draw.arm(), opts)
+  check.options(opts, {'wait_ms:index'}, 'unreal.draw_arm')
+  return wait(draw.arm(), opts)
 end

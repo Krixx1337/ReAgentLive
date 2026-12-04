@@ -7,12 +7,13 @@
   check per op group, and the known-answer call
   (`KismetMathLibrary.Add_IntInt` 2 + 3 = 5). Trust engine calls only
   after it passes in this game.
-- `prologue: "unchecked"` from `draw_find` (no host-specific prologue):
-  confirm entry 4 yourself before arming. `disasm` it with `whole`: a
-  large function naming `CanvasObject` and `DebugCanvasObject` is
-  `UGameViewportClient::Draw`; anything else: do not arm, report what it
-  is. Every entry and the table itself lie in the game's image; entry 2
-  is often an empty function.
+- `draw_find` checks only that entry 4 is the game's own code. When the
+  armed tick never runs or the game misbehaves after arming, `draw.off()`
+  and `disasm` entry 4 with `whole`: a large function naming
+  `CanvasObject` and `DebugCanvasObject` is `UGameViewportClient::Draw`;
+  anything else: leave it off and report what it is. Every entry and the
+  table itself lie in the game's image; entry 2 is often an empty
+  function.
 - Ask the user once to test the host's stop: it must put back what arming
   replaced.
 
