@@ -1,5 +1,5 @@
 -- scans.lua: whole-table and whole-pool scans for the ue library (unreal.*),
--- the census, name-find, name-refs, owner and exec-entries as loops
+-- the census, name-refs, owner and exec-entries as loops
 -- over ue.objects, ue.names and mem.*. Each compares integers per slot and
 -- builds refs for hits only; each yields through the library's breathe, so
 -- it spans ticks, waits out ticks off the game thread (a loading screen) and
@@ -9,9 +9,6 @@
 -- unreal.census{class, max, samples}: live instances per exact class, most
 --   first: rows {class, name, count, samples}, more, {classes, objects,
 --   gone, unsampled};
--- unreal.name_find{text, max, exact, cursor}: pooled names holding text
---   (any case), names no object carries too (tags, rows): rows {index,
---   name} and the cursor to go on from (nil at the end);
 -- unreal.refs{name or index or fn or prop, max}: the functions whose
 --   bytecode uses that name (EX_NameConst), or calls function fn (direct by
 --   its address, by_name through a virtual call by its name; fn may be a
@@ -179,37 +176,6 @@ function U.census(args)
   local unsampled = keep > 0 and #keys > sampled and #keys - sampled or nil
   return rows, #keys > max, {classes = #keys, objects = objects, gone = gone > 0 and gone or nil,
                              unsampled = unsampled, note = state.note}
-end
-
--- unreal.name_find{text, max (64), exact, cursor}: pooled names, in pool
--- order; the second value is the cursor to pass to go on.
-local NameFindOptions = {'text:string', 'max:count', 'exact:boolean', 'cursor:index'}
-function U.name_find(args)
-  args = check.options(args, NameFindOptions, 'unreal.name_find') or {}
-  local text = args.text
-  if not text or text == '' then error('unreal.name_find: give {text = ...}, the text to look for', 2) end
-  local max, exact = args.max or 64, args.exact
-  local want = slower(text)
-  -- With display names: exact, the raw name text stands for too; else the raw names whose display name holds it.
-  local raw = exact and U.raw(text)
-  local shown = not exact and P.names_holding(text)
-  local rows, cursor = {}, args.cursor or 0
-  P.enter(P.Margin)
-  P.wait_game()
-  while cursor do
-    local idx, txt, nxt = ue.names(cursor, 4096)
-    for i = 1, #txt do
-      local t = txt[i]
-      if (exact and (t == text or t == raw)) or (not exact and (sfind(slower(t), want, 1, true) or (shown and shown[t]))) then
-        if #rows >= max then return rows, idx[i] end
-        rows[#rows + 1] = {index = idx[i], name = t}
-      end
-      if (i & 255) == 0 then P.breathe() end
-    end
-    cursor = nxt
-    P.breathe()
-  end
-  return rows, nil
 end
 
 -- Whether a class (by slot) is a function class (Function, DelegateFunction, ...); cached per call.
@@ -438,7 +404,7 @@ function U.refs(args)
     local indexes = args.index and {args.index} or name_indexes(args.name)
     if not indexes then
       error('unreal.refs: the name pool has no name ' .. args.name .. ' (nor does the host\'s names map); '
-            .. 'unreal.name_find{text = ...} searches by part', 2)
+            .. 'lua/ue/name_find.lua searches by part', 2)
     end
     for _, index in ipairs(indexes) do by_name[#by_name + 1] = NameConst .. spack('<i4', index) end
   end

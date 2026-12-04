@@ -17,12 +17,12 @@
   native predicate on the actor (`unreal.functions`, filtered), the tag
   count getter on its ability or effect component, and the data that
   grants the tag.
-- Tag text to index: `unreal.name_find{text = '<part>'}` lists the family
+- Tag text to index: `lua/ue/name_find.lua` with `args = {'<part>'}` lists the family
   (`ue.name` the other way). Tag counts have layers (total, effects,
   local, replicated): read each before concluding a tag is or isn't set;
   a direct count setter usually touches only the local layer.
-- "Why can't I do X?": find the action's definition asset (`name_find`
-  its name) and decode its blocking or required tag containers; then find
+- "Why can't I do X?": find the action's definition asset (`name_find.lua`
+  on its name) and decode its blocking or required tag containers; then find
   which effect grants that tag.
 - **From a native tag to the code using it.** Native tags are globals: a
   start-up function `lea`s the tag's text, registers it and stores the
@@ -30,7 +30,7 @@
   sends the tag loads that global. Try this before `touches` when the
   system raises tagged events or cues:
   1. `mem.search{text = '<Tag.Full.Name>'}` over the main module (a
-     `name_find` hit only proves the name is pooled, not where code
+     `name_find.lua` hit only proves the name is pooled, not where code
      names it); take a hit that starts the string.
   2. `xrefs` that address: a `lea` row whose `function` is the start-up
      initialiser (often one long function registering many tags).
@@ -47,7 +47,7 @@
 - "Why did my stat edit do nothing?": look for a gameplay-attribute
   system first. Decode a designer effect's modifier array (its default
   object) to see which attributes the game really multiplies;
-  `unreal.name_find{text = 'Attribute.'}` lists the family.
+  `lua/ue/name_find.lua` with `args = {'Attribute.'}` lists the family.
 - A tag-to-float map on an effect or attribute component can be the
   attribute list. Attributes live per owner: a character's in its pawn's
   component; an item's own component may hold an empty map.

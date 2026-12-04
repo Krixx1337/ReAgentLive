@@ -240,13 +240,13 @@ answers an empty table: not a miss.
 
 Scans span ticks and finish across a loading screen: `unreal.census`
 (instances per class), `unreal.field_find` (fields by name, type or held
-class), `unreal.name_find` (pooled names, with a cursor),
-`unreal.refs` (functions whose bytecode uses a name, `refs{name}`, or
+class), `unreal.refs` (functions whose bytecode uses a name, `refs{name}`, or
 calls a function, `refs{fn}`, or reads and writes a property,
 `refs{prop = 'Owner.Prop'}`; offsets are `+0x..` as `bytecode` prints them;
 no rows only means no script bytecode does,
 as its summary's `note` says), `unreal.owner` (the
 object holding an address), `unreal.exec_entries` (native functions' entries).
 The headers in `lua/lib/ue/` (`scans.lua`, `fields.lua`, `sdk.lua`) say what each returns.
-`name_find` can return binary junk beside real names: skip rows with
-control characters and confirm an index with `ue.name`.
+Pooled names (`lua/ue/name_find.lua`, with a cursor) can hold binary junk
+beside real names: skip rows with control characters and confirm an index
+with `ue.name`.

@@ -73,7 +73,7 @@ one over a chunk of your own. The host notes win over this skill.
 
 A host may give display names for raw names (`targets` `names`). Then
 every tool and library function takes either name (paths, proxies,
-filters; `find`, `field_find` and `name_find` text match display names),
+filters; `find`, `field_find` and `name_find.lua` text match display names),
 and results, errors and "did you mean" show display names (a row's `raw`
 beside its `name`). Inside a chunk values keep raw names (`pairs` gives
 raw keys; a decoded struct also reads by display name): compare through
@@ -96,7 +96,7 @@ keeps resetting); a one-off write is `lua_write`. Find objects in
 | start an investigation, plan more than a few calls, or a reading shows no change | [references/method.md](references/method.md) |
 | write a chunk: `args`, ticks, yields, the hang guard, a long loop, a script file | [references/chunks.md](references/chunks.md) |
 | shape a result, hand a ref on, get a digest or `truncated`, or keep state in a session | [references/results-and-sessions.md](references/results-and-sessions.md) |
-| read Unreal objects, fields, FText, functions, an object's interfaces, DataTable or CurveTable rows (`unreal.rows`), find which class has a field or what an obfuscated one means, which virtuals a class overrides, or run a scan (`field_find`, `census`, `name_find`, `refs`, `owner`, `route`, `exec_entries`), or dump or grep the SDK (`sdk_dump`) or assets (`assets_export`) | [references/unreal.md](references/unreal.md) |
+| read Unreal objects, fields, FText, functions, an object's interfaces, DataTable or CurveTable rows (`unreal.rows`), find which class has a field or what an obfuscated one means, which virtuals a class overrides, or run a scan (`field_find`, `census`, `refs`, `owner`, `exec_entries`; pooled names: `lua/ue/name_find.lua`), or dump or grep the SDK (`sdk_dump`) or assets (`assets_export`) | [references/unreal.md](references/unreal.md) |
 | ask about tags (from a native tag to the code using it), attributes, "why can't I do X", replication, a native interface getter, Blueprint or anim logic, or which Blueprints call a function | [references/unreal-systems.md](references/unreal-systems.md) |
 | meet a new Unreal game, or a layout group off | [references/unreal-new-engine.md](references/unreal-new-engine.md) |
 | read a native object: a module, vtable, RTTI, its inner tables, a pointer chain, or what a global's qwords hold (`unreal.peek`) | [references/native-objects.md](references/native-objects.md) |

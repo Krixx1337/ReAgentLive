@@ -46,7 +46,7 @@
 ## Scripts before chunks
 
 - **A script before a chunk of your own:** `describe` with a word of the
-  job (`chain`, `vtable`, `actors`, `snapshot`, `class`) lists the
+  job (`chain`, `vtable`, `actors`, `snapshot`, `class`, `name_find`) lists the
   matching scripts, shipped and the project's, with their purpose. Each
   header says its `args`, what it returns, an example and `needs:`; run it
   with `file` and `args`.
