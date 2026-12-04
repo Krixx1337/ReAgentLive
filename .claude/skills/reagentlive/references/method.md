@@ -13,9 +13,8 @@
 3. **Navigate.** `unreal.get` an owner and follow the refs it prints instead of
    computing offsets. Where a class's instances live: walk one instance's
    outer chain (`unreal.describe`), `unreal.get` each outer with `nonzero` for
-   container fields, then `unreal.route{target = ref, from =
-   unreal.world()}` (or another root). `mem.search` for
-   its address only when that fails, then `unreal.owner` on the hits.
+   container fields. `mem.search` for its address only when that
+   fails, then `unreal.owner` on the hits.
 4. **Decode.** Readable names on obfuscated fields are hints: trust
    offsets, sizes and types.
 5. **Observe change.** `diff.values` of two `unreal.get`s around an action,
@@ -58,8 +57,6 @@
 - Never `unreal.find`, `unreal.each` or `census` a whole class unfiltered: narrow by
   class, `outer` (one asset's subobjects), a `where` test or `max`. Name
   text without a class walks the whole table.
-- `unreal.route` with a big `budget` takes seconds: start low, and `unreal.get`
-  the route before relying on it.
 - **Subagents:** each gets its own question, the literal refs it starts
   from and a distinct session; writes and arming stay with the lead. Run
   a `census` once and share its rows: every call scans again.

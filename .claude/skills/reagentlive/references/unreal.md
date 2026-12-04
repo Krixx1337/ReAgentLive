@@ -232,7 +232,7 @@ mark those names inferred and confirm them with the readers above.
 
 Every scan and walk (`unreal.find`, `unreal.each` and the scans below) takes one
 options table and returns its rows (a list) first, then `more` (true when
-`max` cut them) or the cursor to pass back, then a summary or note (`route` answers one table):
+`max` cut them) or the cursor to pass back, then a summary or note:
 `local rows, more, note = unreal.find{...}`; a chunk returning the call itself
 answers a list of those values, so return `{rows = rows, more = more}`.
 In a
@@ -248,8 +248,7 @@ calls a function, `refs{fn}`, or reads and writes a property,
 `refs{prop = 'Owner.Prop'}`; offsets are `+0x..` as `bytecode` prints them;
 no rows only means no script bytecode does,
 as its summary's `note` says), `unreal.owner` (the
-object holding an address), `unreal.route` (reference chains to an
-object), `unreal.exec_entries` (native functions' entries).
-The headers in `lua/lib/ue/` (`scans.lua`, `route.lua`, `fields.lua`, `sdk.lua`) say what each returns.
+object holding an address), `unreal.exec_entries` (native functions' entries).
+The headers in `lua/lib/ue/` (`scans.lua`, `fields.lua`, `sdk.lua`) say what each returns.
 `name_find` can return binary junk beside real names: skip rows with
 control characters and confirm an index with `ue.name`.
