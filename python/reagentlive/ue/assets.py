@@ -31,7 +31,8 @@ from ..budget import DEFAULT_OPTIONS, display
 from ..client.connection import CallFailed
 from ..client.snapshot import IMAGE_KEY, build_key
 from .export import (EXPORT_MAX_BYTES, SDK_PAGE_RETRIES, SDK_TICK_CHUNK, SDK_TICK_WAIT,
-                     _check_outcome, _hang_killed, _no_tick, _write_atomic)
+                     _check_outcome, _hang_killed, _no_tick)
+from ..fs import write_atomic
 from ..paths import under
 from .printer import ref_text
 
@@ -279,7 +280,7 @@ async def export_assets(client, classes, *, match: str | None = None, max: int =
                         n += 1
                         name = f'{stem}~{n}'
                     used.add(name.lower())
-                    _write_atomic(os.path.join(part, name + '.json'),
+                    write_atomic(os.path.join(part, name + '.json'),
                                   json.dumps(document, ensure_ascii=False, indent=1, sort_keys=True) + '\n')
                     entry['file'] = f'{safe_name(cls)}/{name}.json'
                     if names is not None and document.get('names'):
@@ -302,7 +303,7 @@ async def export_assets(client, classes, *, match: str | None = None, max: int =
         index['objects'] = [o for o in index['objects'] if not (isinstance(o, dict) and o.get('query') == cls)]
         index['objects'] += [{'query': cls, **entry} for entry in entries]
         index['objects'].sort(key=lambda o: (str(o.get('query')), str(o.get('path'))))
-        _write_atomic(index_path, json.dumps(index, ensure_ascii=False, indent=1, sort_keys=True) + '\n')
+        write_atomic(index_path, json.dumps(index, ensure_ascii=False, indent=1, sort_keys=True) + '\n')
         summary['classes'][cls] = {k: v for k, v in stats.items() if v or k == 'objects'}
         summary['objects'] += stats['objects']
         summary['written'] += stats['written']

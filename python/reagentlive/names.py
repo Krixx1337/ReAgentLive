@@ -45,10 +45,10 @@ from __future__ import annotations
 import json
 import os
 import re
-import tempfile
 from dataclasses import dataclass, field
 
 from . import paths
+from .fs import write_atomic
 from .ue.printer import ref_text
 
 CONFIG = 'reagentlive.json'
@@ -326,19 +326,9 @@ class HostNames:
                     return None
         except (OSError, UnicodeDecodeError):
             pass
-        temporary = None
         try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            descriptor, temporary = tempfile.mkstemp(prefix=NAMES_FILE + '.', suffix='.tmp', dir=os.path.dirname(path))
-            with open(descriptor, 'w', encoding='utf-8', newline='') as handle:
-                handle.write(text)
-            os.replace(temporary, path)
+            write_atomic(path, text)
         except OSError:
-            if temporary is not None:
-                try:
-                    os.remove(temporary)
-                except OSError:
-                    pass
             return None
         return path
 

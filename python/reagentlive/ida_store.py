@@ -20,7 +20,6 @@ within LOCK_SECONDS raises LockTimeout and the caller falls back to a private co
 """
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import os
@@ -28,6 +27,7 @@ import shutil
 import tempfile
 import time
 
+from .fs import LockTimeout, lock_file, write_atomic
 from .paths import under
 
 SEED = 'workspace.rlsave'
@@ -40,70 +40,16 @@ LOCK_SECONDS = 30.0
 FRESH_PREFIX = 'reagentlive-ida-fresh-'
 
 
-class LockTimeout(Exception):
-    """A lock not taken within its timeout: its holder is slow or hung."""
-
-
-def _try_lock(handle) -> bool:
-    try:
-        if os.name == 'nt':
-            import msvcrt
-
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return True
-    except OSError:
-        return False
-
-
-def _unlock(handle):
-    with contextlib.suppress(OSError):
-        if os.name == 'nt':
-            import msvcrt
-
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-
-
-@contextlib.contextmanager
-def lock_file(path: str, timeout: float | None = None):
-    """Holds an exclusive lock on the file `path` (made if missing) for the block; LockTimeout past `timeout`
-    seconds. Two handles conflict even in one process, so two agents in one process exclude each other too."""
-    timeout = LOCK_SECONDS if timeout is None else timeout
-    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
-    handle = open(path, 'a+b')
-    try:
-        deadline = time.monotonic() + timeout
-        while not _try_lock(handle):
-            if time.monotonic() >= deadline:
-                raise LockTimeout(f'{path} held by another writer for {timeout:g} s')
-            time.sleep(0.05)
-        try:
-            yield
-        finally:
-            _unlock(handle)
-    finally:
-        handle.close()
-
-
 def store_lock(store: str, timeout: float | None = None):
     """The lock on a store's files (saves, manifest, seed)."""
-    return lock_file(os.path.join(store, STORE_LOCK), timeout)
+    return lock_file(os.path.join(store, STORE_LOCK), LOCK_SECONDS if timeout is None else timeout)
 
 
 def labels_lock(labels: str, root: str | None = None, timeout: float | None = None):
     """The lock on a labels file, kept under `root` (default `<home>/ida`; IDA's side passes its store's parent,
     so both sides agree whatever environment each runs in), never beside the file: it may sit in a repo."""
     key = hashlib.sha1(os.path.normcase(os.path.abspath(labels)).encode('utf-8')).hexdigest()[:16]
-    return lock_file(os.path.join(root or under('ida'), '.locks', key + '.lock'), timeout)
+    return lock_file(os.path.join(root or under('ida'), '.locks', key + '.lock'), LOCK_SECONDS if timeout is None else timeout)
 
 
 def store_dir(build: dict) -> str:
@@ -151,12 +97,7 @@ def read_manifest(store: str) -> dict | None:
 
 def write_manifest(store: str, manifest: dict):
     """Replaces the manifest whole (write then rename); the caller holds the store lock."""
-    path = os.path.join(store, MANIFEST)
-    temporary = path + '.tmp'
-    with open(temporary, 'w', encoding='utf-8', newline='\n') as handle:
-        json.dump(manifest, handle, indent=1, sort_keys=True)
-        handle.write('\n')
-    os.replace(temporary, path)
+    write_atomic(os.path.join(store, MANIFEST), json.dumps(manifest, indent=1, sort_keys=True) + '\n')
 
 
 def update_manifest(store: str, change, timeout: float | None = None) -> dict:
@@ -266,6 +207,6 @@ def seed_addresses(rows: list[dict], base: int) -> list[int]:
 
 
 __all__ = ['DATABASE', 'LOCK_SECONDS', 'LockTimeout', 'MANIFEST', 'SEED', 'SEED_LABELS', 'add_save', 'build_rows',
-           'concatenate', 'database_path', 'fresh_dir', 'labels_lock', 'lock_file', 'lock_root', 'private_copy',
+           'concatenate', 'database_path', 'fresh_dir', 'labels_lock', 'lock_root', 'private_copy',
            'read_manifest', 'save_build', 'seed_addresses', 'store_dir', 'store_lock', 'store_of', 'update_manifest',
            'write_manifest']

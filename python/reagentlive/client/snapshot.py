@@ -50,12 +50,12 @@ import json
 import os
 import re
 import secrets
-import tempfile
 import time
 from dataclasses import dataclass, field
 
 import msgpack
 
+from ..fs import LockTimeout, lock_file, write_atomic
 from ..paths import under
 
 WINDOW = 1 << 20          # bounds the bytes copied into a Lua string in one tick
@@ -166,20 +166,6 @@ def _publish(temp: str, path: str) -> bool:
         return False
 
 
-def _write_atomic(path: str, data: bytes):
-    directory = os.path.dirname(os.path.abspath(path))
-    handle, temp = tempfile.mkstemp(prefix='.part-', dir=directory)
-    try:
-        with os.fdopen(handle, 'wb') as out:
-            out.write(data)
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(temp, path)
-    except BaseException:
-        _unlink(temp)
-        raise
-
-
 async def _windows(client, chunk: str, args, start: int, size: int, land, *, window: int, in_flight: int,
                    timeout: float) -> int:
     """Asks for [start, size) in windows, `in_flight` at once; `land(offset, value)` gets each answer as it
@@ -283,7 +269,7 @@ async def copy_image(client, module, directory: str | None = None, *, window: in
                 raise CopyFailed('agent', f'{image_path} was published by another client without its sidecar')
             found.calls, found.seconds = calls, time.monotonic() - started
             return found
-        _write_atomic(meta_path, json.dumps(meta, indent=1).encode('utf-8'))
+        write_atomic(meta_path, json.dumps(meta, indent=1).encode('utf-8'))
     except BaseException:
         _unlink(temp)
         raise
@@ -384,7 +370,6 @@ async def refresh(client, snapshot: Snapshot, *, cap: int = REFRESH_CAP, timeout
         return out
     filled = [(address, address + len(data)) for address, data in pieces]
     stem = snapshot.meta_path[:-len('.json')]
-    from ..ida_store import LockTimeout, lock_file   # a plain file lock; no import cycle at load
     try:
         with lock_file(stem + '.lock', LOCK_SECONDS):
             meta = _read_meta(snapshot.meta_path)
@@ -399,7 +384,7 @@ async def refresh(client, snapshot: Snapshot, *, cap: int = REFRESH_CAP, timeout
             now = _minus(((base + rva, base + rva + n) for rva, n in meta.get('unreadable', [])), filled)
             meta['unreadable'] = [[start - base, end - start] for start, end in now]
             meta['filled'] = dt.datetime.now().astimezone().isoformat(timespec='seconds')
-            _write_atomic(snapshot.meta_path, json.dumps(meta, indent=1).encode('utf-8'))
+            write_atomic(snapshot.meta_path, json.dumps(meta, indent=1).encode('utf-8'))
     except (OSError, LockTimeout) as error:
         out.live = [{'address': address, 'bytes': data} for address, data in pieces]
         out.why = str(error)
@@ -555,7 +540,7 @@ async def copy_ranges(client, ranges, path: str, *, window: int = 1 << 20, timeo
                 unreadable_bytes += lost
             done += n
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    _write_atomic(path, msgpack.packb({'format': CAPTURE_FORMAT, 'meta': meta or {}, 'ranges': out},
+    write_atomic(path, msgpack.packb({'format': CAPTURE_FORMAT, 'meta': meta or {}, 'ranges': out},
                                       use_bin_type=True))
     return {'path': path, 'ranges': len(out), 'bytes': copied, 'unreadable_bytes': unreadable_bytes, 'empty': empty,
             'calls': calls}

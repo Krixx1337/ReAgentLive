@@ -21,12 +21,12 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import time
 from collections import deque
 
 from ..client.connection import CallFailed
 from ..client.snapshot import IMAGE_KEY, build_key
+from ..fs import write_atomic
 from ..paths import under
 
 LABEL_KINDS = frozenset({'exec', 'vtable'})
@@ -176,25 +176,6 @@ end
 return out"""
 
 
-def _write_atomic(path: str, text: str):
-    abspath = os.path.abspath(path)
-    directory = os.path.dirname(abspath)
-    os.makedirs(directory, exist_ok=True)
-    handle, temp = tempfile.mkstemp(prefix='.part-', dir=directory)
-    try:
-        with os.fdopen(handle, 'wb') as out:
-            out.write(text.encode('utf-8'))
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(temp, abspath)
-    except BaseException:
-        try:
-            os.unlink(temp)
-        except OSError:
-            pass
-        raise
-
-
 def _check_outcome(outcome):
     if not outcome.ok:
         error = outcome.envelope.get('error') or {}
@@ -331,7 +312,7 @@ async def export_labels(client, path: str, *, module=None, kinds=('exec', 'vtabl
         out_lines.append(json.dumps(record, sort_keys=True, ensure_ascii=False, separators=(',', ':')))
 
     try:
-        _write_atomic(abspath, ('\n'.join(out_lines) + '\n') if out_lines else '')
+        write_atomic(abspath, ('\n'.join(out_lines) + '\n') if out_lines else '')
     except OSError as error:
         raise CallFailed('runtime', f'export_labels: cannot write {abspath}: {error}') from error
 
@@ -531,7 +512,7 @@ async def export_layout(client, path: str, names, *, closure: int | None = None,
         enums_count += 1
 
     try:
-        _write_atomic(abspath, ('\n'.join(lines) + '\n') if lines else '')
+        write_atomic(abspath, ('\n'.join(lines) + '\n') if lines else '')
     except OSError as error:
         raise CallFailed('runtime', f'export_layout: cannot write {abspath}: {error}') from error
 
@@ -921,7 +902,7 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
     final_paths = all_paths(types, enums, fields, functions_)
 
     try:
-        _write_atomic(path, ('\n'.join(lines) + '\n') if lines else '')
+        write_atomic(path, ('\n'.join(lines) + '\n') if lines else '')
     except OSError as error:
         raise CallFailed('runtime', f'sdk_dump: cannot write {path}: {error}') from error
 
