@@ -93,6 +93,8 @@ line each.
   lists only the events that match; each statement lists the jumps
   entering it (`from`); `entry` and `to` take `"0x.."` text as printed.
 
+- **Smaller, faster core library:** a DLL without the Unreal module loads
+  only the game-free library (a quick call: about 0.8 ms instead of 5 ms).
 - **Big returns arrive whole:** a returned value is encoded on its call's
   last tick; past `max_bytes` it keeps what fits and says `truncated`.
 - **Paused mods say what to do:** with no game tick, `paused` (and a
@@ -159,6 +161,8 @@ line each.
   an address.
 - **`Class:Fn` names inherited functions** in `unreal.ref` and `unreal.find`.
 
+- **`sdk_dump` keeps frames smooth:** it reads 1000-row pages, so each
+  page's return stays well under a frame's budget.
 - **No pipe-name squatting:** both pipe hosts create the next instance as
   the first one whenever none of theirs is open, so another local account
   can't slip in its own pipe in between.
@@ -280,6 +284,21 @@ line each.
   `client_python()` takes no `recorded` argument. `--install` no longer
   removes the old one-file loader: delete `reagentlive_ida.py` from IDA's
   loaders folder by hand.
+- **The Lua library is built into the DLL:** every session runs the agent's
+  own copy (the core's part, plus the Unreal module's in Unreal DLLs); the
+  client sends only a call's own files. A library fix needs a DLL rebuild
+  and a re-inject; scripts in `lua/ue/` still apply on the next call.
+  Custom clients: stop sending `lua/lib` files. `Client(library=...)` and
+  `library_sources` are gone. Protocol change: update and re-inject.
+- **A leaner library; rare helpers are scripts:** `unreal.name_find` is
+  `lua/ue/name_find.lua` (args `{text, max, exact, cursor}`); CurveTables
+  read through `lua/ue/curve_table.lua` (args `{table, first, n, match}`),
+  and `unreal.rows` reads DataTables only. Removed: `unreal.route` (use
+  `unreal.describe`, `unreal.get`, or `mem.search` plus `unreal.owner`),
+  `unreal.alive` (check flags, or call `KismetSystemLibrary.IsValid`
+  through `unreal.statics`), `native.string`/`unpack`/`layout` (use
+  `mem.cstr`/`mem.wstr`; `native.decode(a, 'layout text')` takes text
+  only), `shape.fields`/`elements`.
 - **Hosts:** `Agent::AddLibrary` and bytecode chunks are gone.
   `Limits::wallUs`, `Limits::closeGraceUs`, `CallOptions::hangUs` and
   `Vm::LuaUs` are removed (use `Limits::hangUs`, `Vm::SliceUs`);
