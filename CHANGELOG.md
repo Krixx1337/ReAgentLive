@@ -93,6 +93,19 @@ line each.
   lists only the events that match; each statement lists the jumps
   entering it (`from`); `entry` and `to` take `"0x.."` text as printed.
 
+- **Reads land whole on one tick:** `unreal.get`, `entries`, `decode`, call
+  outputs and each `rows` row read a value in one frame, never stitched from
+  two; a very wide value can hitch a frame instead. The "value changed
+  between ticks" errors are gone (`rows` still reports a changed table).
+- **Code tools use far less memory:** `xrefs` and other tools with live
+  bytes no longer copy the whole module (about the image's size less peak
+  memory), and later pages of `xrefs`, `touches` and `vcalls` reuse the
+  first page's answer instead of scanning again.
+- **The code helper starts faster:** its Rizin libraries are copied once
+  per version; a start hashes only the helper itself.
+- `mem.modules()` rows carry the image `timestamp`; `native.module` results
+  carry `size`.
+
 ### Fixed
 
 - **`bytecode` entry:** an `entry` that is not a statement start now fails
@@ -139,6 +152,11 @@ line each.
 - **`bytecode` names class-default reads** (`X.default.Prop`) instead of
   an address.
 - **`Class:Fn` names inherited functions** in `unreal.ref` and `unreal.find`.
+
+- **The release DLLs' pipe is owner-only** (this user and SYSTEM); a failed
+  listen is retried, and a short write drops the client.
+- **The Draw tick no longer calls the Windows loader** to find a vtable's
+  module, and reads the game image's headers safely.
 
 ### Breaking
 
@@ -233,6 +251,19 @@ line each.
   (the names file's now; a different count: re-inject) instead of `map`.
   Names off (`enabled: false`, or a game outside `names.targets`) hides
   the names file's names from chunks and from mods a client starts.
+
+- **Code helper requests:** unknown keys in a module entry are refused; the
+  client no longer sends `key`. A custom client must drop it.
+  `CodeTools.label_names` is removed.
+- **Python:** `ue.export.MODULE_KEY_CHUNK` and `ue.capture.MAIN_MODULE` are
+  gone; use `client.snapshot.IMAGE_KEY` (nil means the main module).
+- **IDA:** saves carry no `console` row (an old save with one is refused);
+  `fetch`, `workspace` and `finish` read the prefix, pid and labels from the
+  store manifest only (outside a store, pass `files=` or `names_file=`);
+  `client_python()` takes no `recorded` argument. `--install` no longer
+  removes the old one-file loader: delete `reagentlive_ida.py` from IDA's
+  loaders folder by hand.
+- **Hosts:** `Agent::AddLibrary` and bytecode chunks are gone.
 
 ## 0.8.0
 
