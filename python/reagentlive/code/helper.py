@@ -4,12 +4,15 @@
     answer = await helper.call('disasm', {'addr': '0x7ff6...'}, modules, live, timeout=60)
     answer['ok'], answer.get('value'), answer.get('error')
 
-- **A hash-named copy runs, never the build's file:** the helper and the DLLs
-  beside it (not the agent's) are copied to
-  `<home>\\bin\\reagentlive-code-<sha256 prefix>\\` (a temporary folder, then a
-  rename that refuses an existing name), so a rebuild never meets a locked file and
-  two clients of one build share one copy. Copies of other builds are removed when
-  no process runs them.
+- **A hash-named copy runs, never the build's file:** the DLLs beside the helper
+  (Rizin's and the VC++ runtime; not the agent's) are copied once per set to
+  `<home>\\bin\\reagentlive-libs-<stamp>\\` (the stamp: their names, sizes and
+  write times, so a start hashes none of them), and the helper to
+  `<home>\\bin\\reagentlive-code-<hash>\\` (the exe's SHA-256 and the stamp) beside
+  hard links to that set (copies where a link fails). Each folder is made under a
+  temporary name, then a rename that refuses an existing name, so a rebuild never
+  meets a locked file and two clients of one build share one copy. Copies of other
+  builds are removed when no process runs them.
 - **`hello` first:** a helper of another protocol is refused (`helper`).
 - **One request at a time,** in order; frames are a 4-byte little-endian length
   and a MessagePack map.
@@ -64,40 +67,86 @@ def _libraries(source: str) -> list[str]:
                   if not os.path.basename(path).lower().startswith('reagentlive'))
 
 
-def hashed_copy(source: str, folder: str | None = None) -> str:
-    """`source` and its DLLs copied to `<folder>/reagentlive-code-<hash>/` once; returns the copied exe's path."""
-    folder = folder or under('bin')
-    os.makedirs(folder, exist_ok=True)
-    files = [source, *_libraries(source)]
-    digest = hashlib.sha256()
-    for path in files:
-        digest.update(os.path.basename(path).lower().encode() + bytes(1))
-        with open(path, 'rb') as handle:
-            digest.update(hashlib.file_digest(handle, 'sha256').digest())
-    target = os.path.join(folder, f'reagentlive-code-{digest.hexdigest()[:16]}')
-    exe = os.path.join(target, os.path.basename(source))
-    if not os.path.isdir(target):
-        temp = os.path.join(folder, f'.part-{secrets.token_hex(6)}')
-        os.makedirs(temp)
-        for path in files:
+def _publish(folder: str, target: str, fill) -> None:
+    """`target` made whole once: `fill(temp)` fills a temporary folder, then a rename that refuses an existing name
+    (another client made it first)."""
+    if os.path.isdir(target):
+        return
+    temp = os.path.join(folder, f'.part-{secrets.token_hex(6)}')
+    os.makedirs(temp)
+    try:
+        fill(temp)
+        os.rename(temp, target)
+    except OSError:
+        shutil.rmtree(temp, ignore_errors=True)
+        if not os.path.isdir(target):
+            raise
+
+
+def _library_set(libraries: list[str], folder: str) -> str:
+    """The DLLs copied once into `<folder>/reagentlive-libs-<stamp>/`, the stamp from their names, sizes and write
+    times (no hashing: they change only with a new Rizin or runtime)."""
+    stamp = hashlib.sha256()
+    for path in libraries:
+        info = os.stat(path)
+        stamp.update(f'{os.path.basename(path).lower()}|{info.st_size}|{info.st_mtime_ns}\n'.encode())
+    target = os.path.join(folder, f'reagentlive-libs-{stamp.hexdigest()[:16]}')
+
+    def fill(temp):
+        for path in libraries:
             shutil.copyfile(path, os.path.join(temp, os.path.basename(path)))
-        try:
-            os.rename(temp, target)   # refuses an existing name: another client made it first
-        except OSError:
-            if not os.path.isdir(target):
-                raise
-            shutil.rmtree(temp, ignore_errors=True)
-    for old in glob.glob(os.path.join(folder, 'reagentlive-code-*')):
-        if os.path.normcase(old) == os.path.normcase(target) or not os.path.isdir(old):
+    _publish(folder, target, fill)
+    return target
+
+
+def _remove_unused(folder: str, keep: set[str]) -> None:
+    """Other builds' copies, where no process runs them. An exe folder: its exe first (refused while a process runs
+    it, and then all stays). A library set: renamed away first (refused while one of its DLLs is loaded), then
+    deleted; what a running helper still holds stays under the new name for a later call to delete."""
+    keep = {os.path.normcase(path) for path in keep}
+    found = glob.glob(os.path.join(folder, 'reagentlive-code-*')) + glob.glob(os.path.join(folder, 'reagentlive-libs-*'))
+    for old in found:
+        if os.path.normcase(old) in keep or not os.path.isdir(old):
             continue
         try:
-            for name in os.listdir(old):  # the exe first: refused while a process runs it, and then all stays
-                if name.lower().endswith('.exe'):
-                    os.unlink(os.path.join(old, name))
+            if os.path.basename(old).startswith('reagentlive-code-'):
+                for name in os.listdir(old):
+                    if name.lower().endswith('.exe'):
+                        os.unlink(os.path.join(old, name))
+            else:
+                trash = os.path.join(folder, f'.trash-{secrets.token_hex(6)}')
+                os.rename(old, trash)
+                old = trash
         except OSError:
             continue
         shutil.rmtree(old, ignore_errors=True)
-    return exe
+    for trash in glob.glob(os.path.join(folder, '.trash-*')):
+        shutil.rmtree(trash, ignore_errors=True)
+
+
+def hashed_copy(source: str, folder: str | None = None) -> str:
+    """`source` and its DLLs copied to `<folder>/reagentlive-code-<hash>/` once (the DLLs linked from their library
+    set); returns the copied exe's path."""
+    folder = folder or under('bin')
+    os.makedirs(folder, exist_ok=True)
+    libraries = _libraries(source)
+    library_set = _library_set(libraries, folder)
+    digest = hashlib.sha256(os.path.basename(library_set).encode() + bytes(1))
+    with open(source, 'rb') as handle:
+        digest.update(hashlib.file_digest(handle, 'sha256').digest())
+    target = os.path.join(folder, f'reagentlive-code-{digest.hexdigest()[:16]}')
+
+    def fill(temp):
+        shutil.copyfile(source, os.path.join(temp, os.path.basename(source)))
+        for path in libraries:
+            name = os.path.basename(path)
+            try:
+                os.link(os.path.join(library_set, name), os.path.join(temp, name))
+            except OSError:
+                shutil.copyfile(os.path.join(library_set, name), os.path.join(temp, name))
+    _publish(folder, target, fill)
+    _remove_unused(folder, {target, library_set})
+    return os.path.join(target, os.path.basename(source))
 
 
 class Helper:
