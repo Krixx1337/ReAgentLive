@@ -14,7 +14,7 @@ local pcall, ipairs = pcall, ipairs
 local sformat, sunpack, ssub, smatch = string.format, string.unpack, string.sub, string.match
 
 -- From values.lua, which loads first.
-local read, resume, source_at, weak, utf8_of = P.read, P.resume, P.source_at, P.weak, P.utf8_of
+local read, weak, utf8_of, NeedSoft = P.read, P.weak, P.utf8_of, P.NeedSoft
 
 -- FSoftObjectPath's layout, read from its own script struct once a session:
 -- the asset as a TopLevelAssetPath (PackageName, AssetName, UE 5.1 on) or one
@@ -53,24 +53,32 @@ local function soft_path_layout()
   P.soft_path = layout
   return layout or nil
 end
--- For a proxy's warm-up: the first lookup walks the object table, so it runs
--- before P.atomic, never inside a read.
+-- The first lookup walks the object table, so it runs between values,
+-- never inside one: before a proxy's P.atomic, or in P.one_value.
 P.soft_layout = soft_path_layout
+
+-- The layout for a decode: inside P.one_value only one already looked up
+-- (NeedSoft while none was, or its struct is gone), elsewhere looked up
+-- where it is met.
+local function known_layout()
+  if not P.deferring() then return soft_path_layout() end
+  local cached = P.soft_path
+  if cached == false then return nil end
+  if cached == nil or not pcall(ue.info, cached.ref) then error(NeedSoft, 0) end
+  return cached
+end
 
 -- FSoftObjectPtr: a weak pointer, then (after a tag on some engines) the
 -- FSoftObjectPath at the end of the value. Its member offsets come from the
 -- engine's own SoftObjectPath struct; without it, the 5.1 layout (40 bytes,
 -- or 48 with a tag) is assumed.
-function P.soft(bytes, ctx, at, prop)
+function P.soft(bytes, ctx, prop)
   local function text(offset)
     local index, number = sunpack('<i4i4', bytes, offset + 1)
     local n = ue.name(index, number)
     return (n and n ~= 'None') and n or ''
   end
-  local tick = ctx.validate and rl.tick()
-  local l = soft_path_layout()
-  if tick and rl.tick() ~= tick then resume(ctx) end
-  source_at(ctx, at, bytes)
+  local l = known_layout()
   local path_at, package, asset, sub
   if l and l.size <= #bytes - 8 then
     path_at = #bytes - l.size
@@ -87,12 +95,11 @@ function P.soft(bytes, ctx, at, prop)
   if data ~= 0 and count > 1 and count <= 1024 then
     local raw = read(ctx, data, (count - 1) * 2)
     if raw then
-      subpath = utf8_of(raw, ctx)
+      subpath = utf8_of(raw)
       path = path .. ':' .. subpath
     end
   end
   if path == '' then return false end
-  source_at(ctx, at, bytes)
   local index, serial = sunpack('<i4i4', bytes)
   local object = weak(index, serial)
   if not object or object.gone then return {path = path} end

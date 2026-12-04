@@ -13,9 +13,10 @@
 -- before paging. count is the total row count; matched is the filtered count.
 -- next is the first of the following page; with fields, row is {path =
 -- value} (a failed path {error}). By name it takes the first object so
--- named that is a DataTable (its package shares the name). Decoding a row
--- can span ticks. On resume the table, RowStruct, map and active row slot
--- must hold, as must the sources of any resumed native reads.
+-- named that is a DataTable (its package shares the name). A page spans
+-- ticks between rows; each row reads whole on one tick. After a yield the
+-- table, RowStruct and map must still hold, and a matched slot still
+-- name its row.
 -- RowMap, a TMap<FName, uint8*>, is no reflected property: it lies
 -- row_map_after_row_struct bytes after the reflected RowStruct pointer
 -- (ue.layout().reflection, the module's layout.h), and before any row is
@@ -183,12 +184,11 @@ local function row_value(rs, size, pointer, ctx, paths)
   if paths then
     local out = {}
     for _, path in ipairs(paths) do
-      local mark = #ctx.sources
       local ok, v = pcall(function()
-        local prop, at, holder, base = P.resolve_at(rs, pointer, path, ctx.memo, nil, nil, ctx)
+        local prop, at, holder, base = P.resolve_at(rs, pointer, path, ctx.memo, nil, nil)
         return P.value_at(prop, at, holder, base, ctx)
       end)
-      P.release_sources(ctx, mark)
+      if not ok and v == P.NeedSoft then error(v, 0) end  -- for P.one_value: the whole row again
       -- As each: a chosen path stays when zero; nonzero prunes inside it.
       if ok then out[path] = v else out[path] = {error = tostring(v)} end
     end
@@ -466,21 +466,22 @@ function U.rows(x, opts)
   local listed = match ~= nil and #picked or count
   first = mmin(first, listed)
   local shown = mmin(n, listed - first)
+  -- One row, its slot and value read on one tick; run again by P.one_value
+  -- (after a yield between its runs) it checks the table first.
   local ctx = P.context{elements = opts.elements, nonzero = opts.nonzero, memo = memo}
+  local at_tick
+  local function read_row(slot, pick)
+    if rl.tick() ~= at_tick then still() end
+    local name, row, raw = element(map, slot, stride, cache)
+    if pick and raw ~= pick.raw then refuse('the table changed between ticks (a matched slot differs); read it again') end
+    return {name = name, row = row_value(rs, size, row, ctx, paths)}
+  end
   local rows = {}
   for i = first + 1, first + shown do
     if i > first + 1 and P.breathe() then still() end
+    at_tick = rl.tick()
     local pick = match ~= nil and picked[i]
-    local slot = pick and pick.slot or map.slots[i]
-    local name, row, raw = element(map, slot, stride, cache)
-    if pick and raw ~= pick.raw then refuse('the table changed between ticks (a matched slot differs); read it again') end
-    P.live_value(ctx, function()
-      still()
-      if mem.read(map.data + slot * stride, stride) ~= raw then
-        refuse('the table changed between ticks (its active row slot differs); read it again')
-      end
-    end)
-    rows[#rows + 1] = {name = name, row = row_value(rs, size, row, ctx, paths)}
+    rows[#rows + 1] = P.one_value(read_row, pick and pick.slot or map.slots[i], pick)
   end
   local info = {table = r, row_struct = ue.info(rs).name, count = count}
   if match ~= nil then info.matched = listed end

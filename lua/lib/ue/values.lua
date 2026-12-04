@@ -56,9 +56,10 @@ check.namespace(U, 'unreal')
 local ue, mem, rl = ue, mem, rl
 local type, ipairs, pairs, error, pcall, tostring, tonumber, next = type, ipairs, pairs, error, pcall, tostring, tonumber, next
 local mtype, mmin, mmax = math.type, math.min, math.max
-local sformat, sunpack, sbyte, schar, ssub, slower, smatch, sgmatch, srep =
+local sformat, sunpack, sbyte, schar, ssub, slower, smatch, sgmatch, srep, sgsub =
   string.format, string.unpack, string.byte, string.char, string.sub, string.lower, string.match, string.gmatch,
-  string.rep
+  string.rep, string.gsub
+local sfind = string.find
 local tconcat, tinsert = table.concat, table.insert
 
 local MaxDepth = 3        -- arrays inside arrays
@@ -98,98 +99,85 @@ local function readable(out, members)
   return setmetatable(out, mt)
 end
 
--- A live read can yield while decoding Lua-owned copies. Before following
--- a pointer from an older copy, check its source. After another yield,
--- check the root and every active source, from the outermost inwards.
-local function invalid(ctx, why)
-  ctx.invalid = why
-  error(why, 0)
+-- A value reads whole on one tick: nothing in a path's resolve or a
+-- decode yields, so what it reads is one frame's and nothing is checked
+-- again. The one lookup that would yield (FSoftObjectPath's layout, found
+-- by a walk of the object table: values_soft.lua) raises NeedSoft inside a
+-- value instead; P.one_value then looks it up, between values, and runs
+-- the read again from its start (its resolve checks its object again).
+-- Outside P.one_value (a proxy's read, which warms it before P.atomic) the
+-- lookup runs where it is met.
+local NeedSoft = "unreal: a soft pointer needs FSoftObjectPath's layout first (looked up between values)"
+P.NeedSoft = NeedSoft
+-- First runs in progress per thread (NeedSoft is raised, not looked up);
+-- keyed by thread, so a killed call leaves nothing set.
+local deferring = setmetatable({}, {__mode = 'k'})
+local running = coroutine.running
+function P.deferring()
+  return deferring[running()] ~= nil
+end
+local function again(co, depth, fn, args, ok, ...)
+  deferring[co] = depth > 0 and depth or nil
+  if ok then return ... end
+  local why = ...
+  if why ~= NeedSoft then error(why, 0) end
+  P.soft_layout()
+  return fn(table.unpack(args, 1, args.n))
+end
+function P.one_value(fn, ...)
+  local co = running()
+  local depth = deferring[co] or 0
+  deferring[co] = depth + 1
+  return again(co, depth, fn, table.pack(...), pcall(fn, ...))
 end
 
-local function source_still(ctx, at, bytes)
-  local ok, current = pcall(mem.read, at, #bytes)
-  if not ok or current ~= bytes then
-    invalid(ctx, sformat('unreal: the value at 0x%x changed between ticks; read it again', at))
-  end
-end
-
-local function ref_still(ctx, ref)
-  local ok, why = pcall(ue.info, ref)
-  if not ok then invalid(ctx, why) end
-end
-
-local function resume(ctx)
-  local ok, why = pcall(ctx.validate)
-  if not ok then invalid(ctx, why) end
-  for _, source in ipairs(ctx.sources) do
-    if source.ref then ref_still(ctx, source.ref)
-    else source_still(ctx, source.at, source.bytes) end
-  end
-  ctx.crossed = true
-end
-
-local function checkpoint(ctx)
-  if ctx.validate and P.breathe() then resume(ctx) end
-end
-
-function P.live_value(ctx, validate)
-  ctx.validate, ctx.sources, ctx.crossed, ctx.invalid = validate, {}, nil, nil
-end
-
-local function source_at(ctx, at, bytes)
-  if ctx.crossed and at then source_still(ctx, at, bytes) end
-end
-
-local function keep_source(ctx, at, bytes)
-  if ctx.sources and at then
-    source_at(ctx, at, bytes)
-    ctx.sources[#ctx.sources + 1] = {at = at, bytes = bytes}
-  end
-end
-
-local function keep_ref(ctx, ref)
-  if ctx.sources and ref then
-    if ctx.crossed then ref_still(ctx, ref) end
-    ctx.sources[#ctx.sources + 1] = {ref = ref}
-  end
-end
-
--- For values_soft.lua and values_path.lua, which load after this file.
-P.resume, P.source_at, P.keep_source, P.keep_ref = resume, source_at, keep_source, keep_ref
-
-function P.release_sources(ctx, mark)
-  if ctx.sources then
-    for i = #ctx.sources, mark + 1, -1 do ctx.sources[i] = nil end
-  end
-  -- A stale source invalidates the live read even if a caller catches a
-  -- regular decode error to display it under one of the requested paths.
-  if ctx.invalid then error(ctx.invalid, 0) end
-end
-
-local function hex(bytes, ctx)
+local function hex(bytes)
   local shown = {}
   for i = 1, mmin(#bytes, 16) do shown[i] = sformat('%02x', sbyte(bytes, i)) end
   local text = tconcat(shown, ' ')
   local out = {hex = text, byte_count = #bytes, truncated = #bytes > 16}
-  if ctx and ctx.validate and #bytes > 4096 then
-    for first = 1, #bytes, 4096 do
-      if string.find(ssub(bytes, first, first + 4095), '[^\0]') then return out end
-      checkpoint(ctx)
-    end
-    Zeroed[out] = true
-  elseif not string.find(bytes, '[^\0]') then Zeroed[out] = true end
+  if not string.find(bytes, '[^\0]') then Zeroed[out] = true end
   return out
 end
 
--- UTF-16LE to UTF-8 (lone surrogates become U+FFFD).
-local function utf8_of(bytes, ctx)
-  local out, n, i = {}, #bytes - #bytes % 2, 1
-  local check_at = 256
+-- UTF-16LE to UTF-8 (lone surrogates become U+FFFD). A value reads whole
+-- on one tick, so this runs in C where it can: one gsub over the code
+-- units, each looked up in Units (filled on a miss, at most UnitsKept
+-- kept, so a session's memory stays small). Text with surrogates (outside
+-- the BMP) goes a character at a time into one kept table instead (this
+-- never yields, so nothing else uses it meanwhile; one-character strings
+-- are interned). A string per character made a page of long strings pass
+-- the session's soft memory cap within one tick.
+local function encode(c)
+  if c < 0x80 then return schar(c) end
+  if c < 0x800 then return schar(0xC0 | (c >> 6), 0x80 | (c & 0x3F)) end
+  if c < 0x10000 then return schar(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 0x3F), 0x80 | (c & 0x3F)) end
+  return schar(0xF0 | (c >> 18), 0x80 | ((c >> 12) & 0x3F), 0x80 | ((c >> 6) & 0x3F), 0x80 | (c & 0x3F))
+end
+local UnitsKept = 4096
+local kept, surrogate = 0, false
+local Units = setmetatable({}, {__index = function(units, pair)
+  local c = sunpack('<I2', pair)
+  if c >= 0xD800 and c <= 0xDFFF then
+    surrogate = true
+    return ''
+  end
+  local text = encode(c)
+  if kept < UnitsKept then
+    kept = kept + 1
+    rawset(units, pair, text)
+  end
+  return text
+end})
+local pieces = {}
+local function utf8_of(bytes)
+  local n = #bytes - #bytes % 2
+  if n < #bytes then bytes = ssub(bytes, 1, n) end
+  surrogate = false
+  local text = sgsub(bytes, '..', Units)
+  if not surrogate then return text end
+  local i, k = 1, 0
   while i <= n do
-    if ctx and i >= check_at then
-      checkpoint(ctx)
-      check_at = i + 256
-    end
     local c = sunpack('<I2', bytes, i)
     i = i + 2
     if c >= 0xD800 and c <= 0xDBFF and i <= n then
@@ -203,12 +191,10 @@ local function utf8_of(bytes, ctx)
     elseif c >= 0xD800 and c <= 0xDFFF then
       c = 0xFFFD
     end
-    if c < 0x80 then out[#out + 1] = schar(c)
-    elseif c < 0x800 then out[#out + 1] = schar(0xC0 | (c >> 6), 0x80 | (c & 0x3F))
-    elseif c < 0x10000 then out[#out + 1] = schar(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 0x3F), 0x80 | (c & 0x3F))
-    else out[#out + 1] = schar(0xF0 | (c >> 18), 0x80 | ((c >> 12) & 0x3F), 0x80 | ((c >> 6) & 0x3F), 0x80 | (c & 0x3F)) end
+    k = k + 1
+    pieces[k] = encode(c)
   end
-  return tconcat(out)
+  return tconcat(pieces, '', 1, k)
 end
 P.utf8_of = utf8_of
 
@@ -300,7 +286,7 @@ local function tag_list(members, ctx)
   return members[1]
 end
 
-local function array(prop, bytes, ctx, depth, from, limit, at)
+local function array(prop, bytes, ctx, depth, from, limit)
   local data, count, capacity = sunpack('<i8i4i4', bytes)
   local inner = prop.inner
   local out = {count = count, address = data ~= 0 and data or nil}
@@ -313,12 +299,9 @@ local function array(prop, bytes, ctx, depth, from, limit, at)
   local shown = mmin(limit or ctx.elements, count - from)
   local rows = {}
   if shown > 0 then
-    local mark = ctx.sources and #ctx.sources or 0
-    keep_source(ctx, at, bytes)
     local size = inner.elem_size
     local all, why = read(ctx, data + from * size, shown * size)
     if not all then
-      P.release_sources(ctx, mark)
       out.rows_error = why
       ctx.truncated = true
       return out
@@ -326,7 +309,6 @@ local function array(prop, bytes, ctx, depth, from, limit, at)
     for i = 0, shown - 1 do
       rows[i + 1] = decode(inner, ssub(all, i * size + 1, (i + 1) * size), ctx, depth + 1, 0, data + (from + i) * size)
     end
-    P.release_sources(ctx, mark)
   end
   out.rows = rows
   if from > 0 then out.from = from end
@@ -347,7 +329,7 @@ local function delegate(bytes, pos)
 end
 
 -- A multicast delegate's invocation list (a TArray of FScriptDelegate): {count, bound, truncated?}.
-local function invocation_list(bytes, ctx, at)
+local function invocation_list(bytes, ctx)
   local data, count, capacity = sunpack('<i8i4i4', bytes)
   if count == 0 then return {count = 0, bound = {}} end
   if count < 0 or capacity < count or data == 0 or count > MaxInvocations then
@@ -355,10 +337,7 @@ local function invocation_list(bytes, ctx, at)
     return {count = count, error = 'not a valid invocation list'}
   end
   local shown = mmin(count, ctx.elements)
-  local mark = ctx.sources and #ctx.sources or 0
-  keep_source(ctx, at, bytes)
   local all, why = read(ctx, data, shown * 16)
-  P.release_sources(ctx, mark)
   if not all then
     ctx.truncated = true
     return {count = count, error = why}
@@ -370,13 +349,11 @@ local function invocation_list(bytes, ctx, at)
 end
 
 -- A set's or map's sparse header: {data, num, max, bits[4], secondary, numBits, maxBits, firstFree, numFree}.
-local function container(prop, bytes, ctx, depth, from, limit, address)
+local function container(prop, bytes, ctx, depth, from, limit)
   local map = prop.type == 'MapProperty'
-  local mark = ctx.sources and #ctx.sources or 0
   local function refused(why)
-    P.release_sources(ctx, mark)
     ctx.truncated = true
-    local out = hex(bytes, ctx)
+    local out = hex(bytes)
     out.container_error = why
     return out
   end
@@ -387,17 +364,12 @@ local function container(prop, bytes, ctx, depth, from, limit, address)
      (num > 0 and data == 0) or (secondary == 0 and numBits > 128) then
     return refused('not a valid set header')
   end
-  keep_source(ctx, address, bytes)
   local words = (num + 31) // 32
   local bits = {b0, b1, b2, b3}
   if secondary ~= 0 and words > 0 then
     local raw, why = read(ctx, secondary, words * 4)
     if not raw then return refused('allocation bits unreadable: ' .. why) end
-    keep_source(ctx, secondary, raw)
-    for w = 1, words do
-      bits[w] = sunpack('<I4', raw, (w - 1) * 4 + 1)
-      if (w & 255) == 0 then checkpoint(ctx) end
-    end
+    for w = 1, words do bits[w] = sunpack('<I4', raw, (w - 1) * 4 + 1) end
   end
   local slots, occupied, count = {}, 0, num - numFree
   from = mmin(from or 0, count)
@@ -407,12 +379,10 @@ local function container(prop, bytes, ctx, depth, from, limit, address)
       occupied = occupied + 1
       if occupied > from and occupied <= from + shown then slots[#slots + 1] = slot end
     end
-    if (slot & 255) == 255 then checkpoint(ctx) end
   end
   if occupied ~= count then return refused('allocation bits disagree with the free count') end
   if not prop.stride then
     -- The header still counts the elements; only their layout is unknown.
-    P.release_sources(ctx, mark)
     ctx.truncated = true
     return {count = occupied, rows = {}, truncated = occupied > 0,
             rows_error = 'the element layout is unknown: the property gave no valid set or map layout'}
@@ -422,7 +392,6 @@ local function container(prop, bytes, ctx, depth, from, limit, address)
     local stride, last = prop.stride, slots[shown]
     local all, why = read(ctx, data, (last + 1) * stride)
     if not all then
-      P.release_sources(ctx, mark)
       out.rows_error = why
       ctx.truncated = true
       return out
@@ -439,7 +408,6 @@ local function container(prop, bytes, ctx, depth, from, limit, address)
       end
     end
   end
-  P.release_sources(ctx, mark)
   out.rows = rows
   if from > 0 then out.from = from end
   if from + shown < occupied then
@@ -449,33 +417,35 @@ local function container(prop, bytes, ctx, depth, from, limit, address)
   return out
 end
 
-local function fstring(bytes, ctx, at)
+local function fstring(bytes, ctx)
   local data, count, capacity = sunpack('<i8i4i4', bytes)
   if data == 0 or count <= 1 then return '' end
   if count < 0 or count > capacity then return {error = 'not a valid string header'} end
   local chars = mmin(count - 1, MaxStringChars)
-  source_at(ctx, at, bytes)
   local raw, why = read(ctx, data, chars * 2)
   if not raw then
     ctx.truncated = true
     return {error = 'the text is unreadable: ' .. why}
   end
   -- The text ends at its first NUL, as the engine's TCHAR* use of it does.
-  for i = 1, #raw - 1, 2 do
-    if sbyte(raw, i) == 0 and sbyte(raw, i + 1) == 0 then
-      raw = ssub(raw, 1, i - 1)
+  local from = 1
+  while true do
+    local z = sfind(raw, '\0\0', from, true)
+    if not z then break end
+    if z % 2 == 1 then
+      raw = ssub(raw, 1, z - 1)
       break
     end
-    if (i & 255) == 255 then checkpoint(ctx) end
+    from = z + 1
   end
   if chars < count - 1 then ctx.truncated = true end
-  return utf8_of(raw, ctx)
+  return utf8_of(raw)
 end
 
 
 local function struct_value(prop, bytes, ctx, depth, nest, at)
   local t = prop.struct
-  if not t or nest >= MaxStructs then return hex(bytes, ctx) end
+  if not t or nest >= MaxStructs then return hex(bytes) end
   -- A struct whose properties cannot be read is this member's error, not the whole object's.
   local fine, members = pcall(P.members, t, ctx.memo)
   if not fine then return {error = tostring(members)} end
@@ -488,7 +458,7 @@ local function struct_value(prop, bytes, ctx, depth, nest, at)
         return {count = num - numFree}
       end
     end
-    return hex(bytes, ctx)
+    return hex(bytes)
   end
   local lone = lone_name(members)
   if lone then
@@ -498,8 +468,7 @@ local function struct_value(prop, bytes, ctx, depth, nest, at)
   local tags = tag_list(members, ctx)
   if tags then
     if tags.offset + 16 > #bytes then return nil end
-    local list = array(tags, ssub(bytes, tags.offset + 1, tags.offset + 16), ctx, depth + 1, nil, nil,
-                       at and at + tags.offset)
+    local list = array(tags, ssub(bytes, tags.offset + 1, tags.offset + 16), ctx, depth + 1)
     return list.rows or list
   end
   local out = {}
@@ -515,9 +484,7 @@ local function struct_value(prop, bytes, ctx, depth, nest, at)
 end
 
 -- An FInstancedStruct: the struct type, then a pointer to its memory.
-local function instanced(bytes, ctx, depth, nest, at)
-  local mark = ctx.sources and #ctx.sources or 0
-  source_at(ctx, at, bytes)
+local function instanced(bytes, ctx, depth, nest)
   local t, data = sunpack('<i8i8', bytes)
   if t == 0 then return false end
   local r = ue.object(t)
@@ -536,10 +503,7 @@ local function instanced(bytes, ctx, depth, nest, at)
     ctx.truncated = true
     return out
   end
-  keep_source(ctx, at, bytes)
-  keep_ref(ctx, r)
   out.value = struct_value({struct = r}, raw, ctx, depth, nest + 1, data)
-  P.release_sources(ctx, mark)
   return out
 end
 
@@ -548,10 +512,6 @@ decode = function(prop, bytes, ctx, depth, nest, at)
   depth, nest = depth or 0, nest or 0
   local t, n = prop.type, #bytes
   if n == 0 then return nil end
-  if ctx.validate then
-    ctx.steps = (ctx.steps or 0) + 1
-    if (ctx.steps & 7) == 0 or t == 'TextProperty' or (ctx.steps == 1 and t == 'StructProperty') then checkpoint(ctx) end
-  end
   if prop.dim and prop.dim > 1 and prop.elem_size and n == prop.elem_size * prop.dim then
     local one = {type = t, elem_size = prop.elem_size, size = prop.elem_size, dim = 1, mask = prop.mask, struct = prop.struct,
                  inner = prop.inner, value = prop.value, stride = prop.stride, value_offset = prop.value_offset,
@@ -570,7 +530,7 @@ decode = function(prop, bytes, ctx, depth, nest, at)
   end
   local scalar = Scalars[t]
   if scalar then
-    if n ~= scalar[2] then return hex(bytes, ctx) end
+    if n ~= scalar[2] then return hex(bytes) end
     local v = sunpack(scalar[1], bytes)
     if t == 'UInt64Property' and v < 0 then
       -- Past a Lua integer: its decimal digits as text (unsigned division by 10).
@@ -587,75 +547,53 @@ decode = function(prop, bytes, ctx, depth, nest, at)
     elseif Unsigned[n] then
       v = (sunpack(Unsigned[n], bytes))
     end
-    if mtype(v) ~= 'integer' then return hex(bytes, ctx) end
+    if mtype(v) ~= 'integer' then return hex(bytes) end
     local name = prop.enum and P.enum_name(prop.enum, v, ctx)
     if name then return {value = v, name = name} end
     return v
   end
   if (Pointers[t] and n == 8) or (t == 'InterfaceProperty' and n == 16) then
-    source_at(ctx, at, bytes)
     return pointer((sunpack('<i8', bytes)), ctx.lean)
   end
-  if t == 'WeakObjectProperty' and n == 8 then
-    source_at(ctx, at, bytes)
-    return weak(sunpack('<i4i4', bytes))
-  end
+  if t == 'WeakObjectProperty' and n == 8 then return weak(sunpack('<i4i4', bytes)) end
   if t == 'NameProperty' and n == 8 then return name_of(sunpack('<i4i4', bytes)) end
-  if t == 'StrProperty' and n == 16 then return fstring(bytes, ctx, at) end
+  if t == 'StrProperty' and n == 16 then return fstring(bytes, ctx) end
   if t == 'TextProperty' then
-    -- Through the engine (ue.text), at the value's address, in this step: a
-    -- localized text keeps no inline string, and bytes kept across a yield
-    -- could name text data freed since.
+    -- Through the engine (ue.text), at the value's address: a localized
+    -- text keeps no inline string.
     if not at then return {text = false, error = 'not read from memory: ue.text reads an FText where it lives'} end
-    source_at(ctx, at, bytes)
     local ok, text = pcall(ue.text, at)
     if ok then return text end
     return {text = false, error = tostring(text)}
   end
-  if t == 'DelegateProperty' and n == 16 then
-    source_at(ctx, at, bytes)
-    return delegate(bytes, 1)
-  end
+  if t == 'DelegateProperty' and n == 16 then return delegate(bytes, 1) end
   if (t == 'MulticastInlineDelegateProperty' or t == 'MulticastDelegateProperty') and n == 16 then
-    return invocation_list(bytes, ctx, at)
+    return invocation_list(bytes, ctx)
   end
   if t == 'MulticastSparseDelegateProperty' and n >= 1 then
     return {sparse = true, bound = sbyte(bytes, 1) ~= 0}
   end
-  if (t == 'SoftObjectProperty' or t == 'SoftClassProperty') and (n == 40 or n == 48) then return P.soft(bytes, ctx, at, prop) end
+  if (t == 'SoftObjectProperty' or t == 'SoftClassProperty') and (n == 40 or n == 48) then return P.soft(bytes, ctx, prop) end
   if t == 'ArrayProperty' and n == 16 then
     if depth >= MaxDepth then return {count = (sunpack('<i4', bytes, 9)), truncated = true} end
-    return array(prop, bytes, ctx, depth, nil, nil, at)
+    return array(prop, bytes, ctx, depth)
   end
-  if (t == 'SetProperty' or t == 'MapProperty') and depth < MaxDepth then return container(prop, bytes, ctx, depth, nil, nil, at) end
+  if (t == 'SetProperty' or t == 'MapProperty') and depth < MaxDepth then return container(prop, bytes, ctx, depth) end
   if t == 'StructProperty' then
-    local mark = ctx.sources and #ctx.sources or 0
-    keep_ref(ctx, prop.struct)
-    local out
     if prop.struct and n == 16 and ue.info(prop.struct).name == 'InstancedStruct' then
-      out = instanced(bytes, ctx, depth, nest, at)
-    else
-      out = struct_value(prop, bytes, ctx, depth, nest, at)
+      return instanced(bytes, ctx, depth, nest)
     end
-    P.release_sources(ctx, mark)
-    return out
+    return struct_value(prop, bytes, ctx, depth, nest, at)
   end
-  return hex(bytes, ctx)
+  return hex(bytes)
 end
 P.decode = decode
 
 local DecodeOptions = {'elements', 'nonzero', 'at'}
 function U.decode(prop, bytes, opts)
   check.options(opts, DecodeOptions, 'unreal.decode')
-  return decode(prop, bytes, context(opts), 0, 0, opts and opts.at)
+  return P.one_value(function() return decode(prop, bytes, context(opts), 0, 0, opts and opts.at) end)
 end
-
-
--- A read of one object's own memory: invalid once the object is gone.
-local function live_object(ctx, r)
-  P.live_value(ctx, function() ue.info(r) end)
-end
-P.live_object = live_object
 
 local function value_at(prop, at, holder, base, ctx)
   if prop.native then
@@ -670,11 +608,17 @@ end
 
 P.value_at = value_at
 
-function P.get_one(x, path, memo, opts)
+-- The value at path on x, resolved and decoded on one tick (a fresh
+-- context each run, so a run again counts its reads from zero).
+local function path_value(x, path, memo, opts)
   local ctx = context(opts)
   ctx.memo = memo or ctx.memo
-  local prop, at, holder, base = P.resolve(x, path, ctx.memo, ctx)
+  local prop, at, holder, base = P.resolve(x, path, ctx.memo)
   return value_at(prop, at, holder, base, ctx)
+end
+
+function P.get_one(x, path, memo, opts)
+  return P.one_value(path_value, x, path, memo, opts)
 end
 
 -- A zero value of any kind: nil, false, 0, empty text, an empty array, set
@@ -712,6 +656,8 @@ function P.function_info(fn)
   return row
 end
 
+local every_field, page_of  -- below
+
 -- unreal.get(x [, path or {paths}] [, opts]).
 local GetOptions = {'elements', 'nonzero'}
 function U.get(x, path, opts)
@@ -722,25 +668,35 @@ function U.get(x, path, opts)
     local fn = P.function_of(x)
     if fn then return P.function_info(fn) end
   end
-  local ctx = context(opts)
-  P.instance(x)
-  if type(path) == 'string' then
-    local prop, at, holder, base = P.resolve(x, path, ctx.memo, ctx)
-    return value_at(prop, at, holder, base, ctx)
-  end
+  -- x to its ref first: a name's lookup may walk the object table (and
+  -- yield), so it runs before the value, never inside it.
+  local memo = {}
+  x = P.instance(x)
+  if type(path) == 'string' then return P.one_value(path_value, x, path, memo, opts) end
   if type(path) == 'table' then
     local out = {}
     for _, p in ipairs(path) do
-      local ok, v = pcall(P.get_one, x, p, ctx.memo, opts)
+      local ok, v = pcall(P.get_one, x, p, memo, opts)
       if ok then out[p] = v else out[p] = {error = tostring(v)} end
     end
     return out
   end
-  -- Every field: the object's bytes once, each field decoded from them.
-  local r = U.ref(x)
-  live_object(ctx, r)
+  local r = x
+  local out, members = P.one_value(every_field, r, memo, opts)
+  -- A DataTable's rows sit in its RowMap, no reflected field: say where they are.
+  if P.table_rows_note then
+    local note = P.table_rows_note(r)
+    if note and out.RowMap == nil then out.RowMap = note end
+  end
+  return readable(out, members)
+end
+
+-- Every field of r: the object's bytes once, each field decoded from them;
+-- then its member list.
+function every_field(r, memo, opts)
+  local ctx = context(opts)
+  ctx.memo = memo
   local t = U.type(r)
-  keep_ref(ctx, t)
   local members = P.members(t, ctx.memo)
   local size = 0
   for _, m in ipairs(members) do size = mmax(size, m.offset + m.size) end
@@ -766,12 +722,7 @@ function U.get(x, path, opts)
     end
     out[key] = shown
   end
-  -- A DataTable's rows sit in its RowMap, no reflected field: say where they are.
-  if P.table_rows_note then
-    local note = P.table_rows_note(r)
-    if note and out.RowMap == nil then out.RowMap = note end
-  end
-  return readable(out, members)
+  return out, members
 end
 
 -- unreal.entries(x, path [, first [, n [, opts]]]): {count, rows, next?} of the array, set or map at path;
@@ -781,14 +732,22 @@ function U.entries(x, path, first, n, opts)
   P.enter()
   check.options(opts, EntriesOptions, 'unreal.entries')
   if n ~= nil and (mtype(n) ~= 'integer' or n < 1) then error('unreal.entries: n is a row count from 1', 2) end
+  x = P.instance(x)  -- before the value: a name's lookup may yield
+  local rows, kind = P.one_value(page_of, x, path, first or 0, mmin(n or MaxElements, MaxElements), opts)
+  if not rows then error(sformat('unreal.entries: %s is %s, no array, set or map', path, kind), 2) end
+  return rows
+end
+
+-- One page of the array, set or map at path, read on one tick; nil and its
+-- type for anything else.
+function page_of(x, path, first, limit, opts)
   local ctx = context(opts)
-  local prop, at, holder, base = P.resolve(x, path, ctx.memo, ctx)
+  local prop, at, holder, base = P.resolve(x, path, ctx.memo)
   local bytes
   if holder then bytes = ue.read(holder, at - base, prop.size) else bytes = mem.read(at, prop.size) end
-  local limit = mmin(n or MaxElements, MaxElements)
-  if prop.type == 'ArrayProperty' then return array(prop, bytes, ctx, 0, first or 0, limit, at) end
-  if prop.type == 'SetProperty' or prop.type == 'MapProperty' then return container(prop, bytes, ctx, 0, first or 0, limit, at) end
-  error(sformat('unreal.entries: %s is %s, no array, set or map', path, prop.type), 2)
+  if prop.type == 'ArrayProperty' then return array(prop, bytes, ctx, 0, first, limit) end
+  if prop.type == 'SetProperty' or prop.type == 'MapProperty' then return container(prop, bytes, ctx, 0, first, limit) end
+  return nil, prop.type
 end
 
 -- unreal.array_bytes(x, path): every element of an array as one string of
@@ -799,13 +758,13 @@ end
 function U.array_bytes(x, path)
   P.enter()
   local ctx = context()
-  local ok, prop = pcall(P.resolve, x, path, ctx.memo, ctx)
+  local ok, prop = pcall(P.resolve, x, path, ctx.memo)
   if not ok then error(prop, 2) end
   if prop.type ~= 'ArrayProperty' or not prop.inner or prop.inner.elem_size <= 0 then
     error(sformat('unreal.array_bytes: %s is %s, no array', tostring(path), tostring(prop.type)), 2)
   end
   local done, bytes, count, size = pcall(P.atomic, function()
-    local now, at, holder, base = P.resolve(x, path, ctx.memo, ctx)
+    local now, at, holder, base = P.resolve(x, path, ctx.memo)
     local header = holder and ue.read(holder, at - base, 16) or mem.read(at, 16)
     local data, num, max = sunpack('<i8i4i4', header)
     local each = now.inner.elem_size

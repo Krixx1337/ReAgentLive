@@ -21,9 +21,11 @@
   `unreal.pawn()`, or `field_find` then `functions`, fit one chunk), and
   the walks (`unreal.find`, `unreal.each`,
   `rows`, the scans) yield on the budget as they go and wait out ticks off
-  the game thread. Values read before and after one may be from different
-  frames. Reads that must share a frame: `ue.*` and `mem.*` alone, or
-  compare `rl.tick()` before and after.
+  the game thread, between objects or rows, never inside one value: one
+  `get` path, an `entries` page or one row reads whole on one tick.
+  Values read before and after a yield may be from different frames.
+  Reads that must share a frame: `ue.*` and `mem.*` alone, or compare
+  `rl.tick()` before and after.
 - The library yields only inside its own calls, never in your code: a
   loop of your own holds the game's frame until it yields or reaches the
   hang guard.

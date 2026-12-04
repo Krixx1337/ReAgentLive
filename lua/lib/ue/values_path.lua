@@ -20,8 +20,7 @@ local mmax = math.max
 local sformat, sunpack, smatch, sgmatch, ssub = string.format, string.unpack, string.match, string.gmatch, string.sub
 
 -- From values.lua, which loads first.
-local keep_ref, keep_source, weak, Pointers, live_object =
-  P.keep_ref, P.keep_source, P.weak, P.Pointers, P.live_object
+local weak, Pointers = P.weak, P.Pointers
 
 -- A path's steps: {name, index?} each; 'A.B[2].C'.
 local function steps_of(path)
@@ -73,29 +72,25 @@ end
 -- Where a path leads: the property, the address of its value, and the
 -- object that holds it with its address (for a checked read when the value
 -- lies in an object's own memory; nil once an array element is reached).
-function P.resolve(x, path, memo, ctx)
+function P.resolve(x, path, memo)
   local r = P.instance(x)
-  if ctx then live_object(ctx, r) end
   local base = ue.info(r).address
-  return P.resolve_at(U.type(r), base, path, memo, r, base, ctx)
+  return P.resolve_at(U.type(r), base, path, memo, r, base)
 end
 
 -- The same from a value of struct t at address base (a data table's row):
 -- holder and holder_base name the object holding it, nil for memory no
 -- object owns.
-function P.resolve_at(t, base, path, memo, holder, holder_base, ctx)
+function P.resolve_at(t, base, path, memo, holder, holder_base)
   local prop
   local steps = steps_of(path)
   local i = 0
   while i < #steps do
     i = i + 1
     local step = steps[i]
-    if ctx then keep_ref(ctx, t) end
     -- An FInstancedStruct: on into its payload ('value' names it, as get shows it).
     if ue.info(t).name == 'InstancedStruct' and not P.member(t, step.name, memo) then
-      local bytes = mem.read(base, 16)
-      if ctx then keep_source(ctx, base, bytes) end
-      local kind, data = sunpack('<i8i8', bytes)
+      local kind, data = sunpack('<i8i8', mem.read(base, 16))
       local payload = kind ~= 0 and ue.object(kind)
       if not payload or data == 0 then error('unreal.get: the InstancedStruct before ' .. step.name .. ' is empty', 3) end
       t, base, holder = payload, data, nil
@@ -110,7 +105,6 @@ function P.resolve_at(t, base, path, memo, holder, holder_base, ctx)
         i = i + 1
         step = steps[i]
       end
-      if ctx then keep_ref(ctx, t) end
     end
     local found, known = P.member(t, step.name, memo)
     if not found then
@@ -125,9 +119,7 @@ function P.resolve_at(t, base, path, memo, holder, holder_base, ctx)
     local at = base + prop.offset
     if step.index then
       if prop.type == 'ArrayProperty' then
-        local bytes = mem.read(at, 12)
-        if ctx then keep_source(ctx, at, bytes) end
-        local data, count = sunpack('<i8i4', bytes)
+        local data, count = sunpack('<i8i4', mem.read(at, 12))
         if step.index >= count then error(sformat('unreal.get: %s has %d elements', step.name, count), 3) end
         prop = prop.inner
         at = data + step.index * prop.elem_size
@@ -147,9 +139,7 @@ function P.resolve_at(t, base, path, memo, holder, holder_base, ctx)
       local graph = P.ubergraph_step(t, prop)
       if graph then
         -- A Blueprint's UberGraphFrame: on into the frame its uber graph function's locals live in.
-        local bytes = mem.read(at, 8)
-        if ctx then keep_source(ctx, at, bytes) end
-        local frame = sunpack('<i8', bytes)
+        local frame = sunpack('<i8', mem.read(at, 8))
         if frame == 0 then error(sformat('unreal.get: %s holds no frame (null)', step.name), 3) end
         base, t, holder = frame, graph, nil
       elseif prop.type == 'StructProperty' and prop.struct then
@@ -157,18 +147,13 @@ function P.resolve_at(t, base, path, memo, holder, holder_base, ctx)
       elseif Pointers[prop.type] or prop.type == 'WeakObjectProperty' then
         local target
         if prop.type == 'WeakObjectProperty' then
-          local bytes = mem.read(at, 8)
-          if ctx then keep_source(ctx, at, bytes) end
-          local w = weak(sunpack('<i4i4', bytes))
+          local w = weak(sunpack('<i4i4', mem.read(at, 8)))
           target = w and w.ref
         else
-          local bytes = mem.read(at, 8)
-          if ctx then keep_source(ctx, at, bytes) end
-          local p = sunpack('<i8', bytes)
+          local p = sunpack('<i8', mem.read(at, 8))
           target = p ~= 0 and ue.object(p)
         end
         if not target then error(sformat('unreal.get: %s is null or names no object', step.name), 3) end
-        if ctx then keep_ref(ctx, target) end
         base, t, holder = ue.info(target).address, U.type(target), target
         holder_base = base
       else

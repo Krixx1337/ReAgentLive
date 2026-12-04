@@ -191,8 +191,7 @@ end
 -- its owner; memo: a table kept for one call (decoding asks often).
 -- breathe: room for the next struct between structs, or the next tick (a
 -- deep class's chain, read cold, holds a tick for milliseconds); never
--- inside a live value's decode, which revalidates only at its own
--- checkpoints.
+-- inside a value's decode, which reads whole on one tick.
 function P.members(t, memo, breathe)
   local key = memo and tostring(t)
   if memo and memo[key] then return memo[key] end

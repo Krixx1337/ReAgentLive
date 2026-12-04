@@ -445,6 +445,19 @@ local function block_of(fn, args, strict)
   return block, params, next(strings) and strings or nil
 end
 
+-- A call's outputs {Name = value, _left}, decoded from its block on one tick.
+local function outputs(params, out, left, texts)
+  local result, ctx = {_left = left}, P.context()
+  for _, p in ipairs(params.params) do
+    if carried(p.flags) then
+      local text = texts and texts[p.offset]
+      if text ~= nil and p.type == 'StrProperty' then result[p.name] = text
+      else result[p.name] = P.decode(p, ssub(out, p.offset + 1, p.offset + p.size), ctx, 0, 0) end
+    end
+  end
+  return result
+end
+
 -- A call without the entry step (P.enter): target a ref, f a function ref;
 -- the outputs {Name = value, _left}, and with strict (a proxy's call, run
 -- under P.atomic, so nothing in it yields; its inputs went through
@@ -455,14 +468,7 @@ function P.call_core(op, target, f, args, strict)
   local block, params, strings = block_of(f, args, strict)
   if (info.class_cast & CastClass) ~= 0 then target = default_object(info, f, params) end
   local out, left, texts = op(target, f, block, strings)
-  local result, ctx = {_left = left}, P.context()
-  for _, p in ipairs(params.params) do
-    if carried(p.flags) then
-      local text = texts and texts[p.offset]
-      if text ~= nil and p.type == 'StrProperty' then result[p.name] = text
-      else result[p.name] = P.decode(p, ssub(out, p.offset + 1, p.offset + p.size), ctx, 0, 0) end
-    end
-  end
+  local result = P.one_value(outputs, params, out, left, texts)
   if strict then return result, params end
   return result
 end
@@ -588,7 +594,7 @@ end
 local function array_at(x, path, where)
   if type(path) ~= 'string' or path == '' then error(where .. ': give a field path', 3) end
   local ctx = P.context()
-  local prop, at, holder, base = P.resolve(x, path, ctx.memo, ctx)
+  local prop, at, holder, base = P.resolve(x, path, ctx.memo)
   if prop.type ~= 'ArrayProperty' then
     error(sformat('%s: %s is a %s, not an array: only array fields are supported (not maps, sets or others)',
                   where, path, tostring(prop.type)), 3)
@@ -737,7 +743,7 @@ function U.set(x, path, value)
   if type(path) ~= 'string' or path == '' then error('unreal.set: give a field path', 2) end
   P.instance(x)
   local ctx = P.context()
-  local prop = P.resolve(x, path, ctx.memo, ctx)
+  local prop = P.resolve(x, path, ctx.memo)
   if prop.dim ~= 1 then error(sformat('unreal.set: %s is a static array; index an element', path), 2) end
   if prop.type == 'ArrayProperty' then
     local ok, out = pcall(set_array, x, path, value)
@@ -746,8 +752,8 @@ function U.set(x, path, value)
   end
   local ok, v = pcall(looked, prop, value, path, 'unreal.set')
   if not ok then error(v, 2) end
-  local done, now, at, holder, base = pcall(P.atomic, function()
-    local now, at, holder, base = P.resolve(x, path, ctx.memo, ctx)
+  local done, why = pcall(P.atomic, function()
+    local now, at = P.resolve(x, path, ctx.memo)
     local packed, piece = pcall(pack_value, now, v, path, 0, nil, 0)
     if not packed then error(as_write(piece, 'unreal.set'), 0) end
     local old = mem.read(at, #piece)
@@ -756,10 +762,9 @@ function U.set(x, path, value)
       piece = schar((sbyte(old) & ~mask) | sbyte(piece))
     end
     mem.write{at, piece, expect = old}
-    return now, at, holder, base
   end)
-  if not done then error(now, 2) end
-  return P.value_at(now, at, holder, base, ctx)
+  if not done then error(why, 2) end
+  return P.get_one(x, path, ctx.memo)  -- resolved again and read on one tick
 end
 
 -- unreal.add(x, path, value): appends one element; the array's new count.
