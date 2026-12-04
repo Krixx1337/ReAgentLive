@@ -36,7 +36,7 @@ The native members file is the host's, one member per line, `#` comments:
 
     <Owner> <offset> <type>[n] <Name> <timestamp>
 
-type as a typed layout's (native.layout), a trailing `?` on Name for an unconfirmed name, timestamp the
+type as a typed layout's (native.decode), a trailing `?` on Name for an unconfirmed name, timestamp the
 process image's PE timestamp when it was labelled (hex). A later line for the same owner and offset
 replaces an earlier one. `unreal.native_line` checks one and gives its line to append. It goes whole with every
 chunk call (`HostNames.prelude`); tick mods do not get it.

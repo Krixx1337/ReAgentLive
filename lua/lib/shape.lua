@@ -1,12 +1,8 @@
 -- shape.lua: shaping a value inside the chunk, so what was not asked never
 -- crosses the wire (game-free; any host). Each returns a new table and
 -- leaves its argument alone.
--- shape.fields(x, names): x with only the keys named (a list, or text
---   'A,B'); a list of tables: each row so;
 -- shape.nonzero(x): x without its zero, false, empty-text and empty-table
 --   values, at every depth (a list keeps its positions: only maps drop);
--- shape.elements(x, n): every list inside x past n entries as {count,
---   rows (the first n), truncated = true}, as the Unreal decoder cuts arrays;
 -- shape.limit(list, n): the first n entries, and true when there were more;
 -- shape.where(list, test): the entries test passes: a function of the entry,
 --   or a table of key = value pairs that must all be equal;
@@ -20,7 +16,7 @@ local check = check
 check.namespace(S, 'shape')
 
 local type, pairs, ipairs, next, error, tostring = type, pairs, ipairs, next, error, tostring
-local mtype, sgmatch = math.type, string.gmatch
+local mtype = math.type
 
 local MaxDepth = 32
 
@@ -36,35 +32,6 @@ function S.is_list(t)
   return count == n
 end
 local is_list = S.is_list
-
-local function name_set(names)
-  local set = {}
-  if type(names) == 'string' then
-    for name in sgmatch(names, '[^,%s]+') do set[name] = true end
-  elseif type(names) == 'table' then
-    for _, name in ipairs(names) do set[name] = true end
-  else
-    error('shape.fields: names is a list or text such as "A,B"', 3)
-  end
-  return set
-end
-
-function S.fields(x, names)
-  if type(x) ~= 'table' then error('shape.fields: x is a table or a list of tables', 2) end
-  local set = name_set(names)
-  local function pick(row)
-    if type(row) ~= 'table' then return row end
-    local out = {}
-    for k in pairs(set) do out[k] = row[k] end
-    return out
-  end
-  if #x > 0 and is_list(x) then
-    local out = {}
-    for i, row in ipairs(x) do out[i] = pick(row) end
-    return out
-  end
-  return pick(x)
-end
 
 local function zero(v)
   return v == 0 or v == false or v == '' or (type(v) == 'table' and next(v) == nil)
@@ -85,23 +52,6 @@ local function nonzero(v, depth)
   return out
 end
 function S.nonzero(x) return nonzero(x, 0) end
-
-local function elements(v, n, depth)
-  if type(v) ~= 'table' or depth >= MaxDepth then return v end
-  local out = {}
-  if #v > 0 and is_list(v) then
-    local count = #v
-    for i = 1, count < n and count or n do out[i] = elements(v[i], n, depth + 1) end
-    if count > n then return {count = count, rows = out, truncated = true} end
-    return out
-  end
-  for k, item in pairs(v) do out[k] = elements(item, n, depth + 1) end
-  return out
-end
-function S.elements(x, n)
-  if mtype(n) ~= 'integer' or n < 0 then error('shape.elements: n is an integer of 0 or more', 2) end
-  return elements(x, n, 0)
-end
 
 function S.limit(list, n)
   if type(list) ~= 'table' then error('shape.limit: list is a table', 2) end

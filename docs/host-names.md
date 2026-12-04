@@ -85,8 +85,8 @@ append `line` to this file yourself: no tool writes it.
 
 `"u8 phase, pad 3, f32 duration, f64[3] start"`: fields in memory order,
 each a type (`i8 u8 i16 u16 i32 u32 i64 u64 f32 f64 ptr`) with an optional
-`[n]` and name, or `pad n` for a gap. Native members, `mem.read` bytes decoded by
-`native.decode` / `native.unpack` use it.
+`[n]` and name, or `pad n` for a gap. Native members and
+`native.decode` use it.
 
 ## Labels on code tools
 

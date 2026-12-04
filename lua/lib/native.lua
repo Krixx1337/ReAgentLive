@@ -13,22 +13,16 @@
 --   {{name, decorated}}, locator_addr}, or nil and why;
 -- native.parts(x [, bytes]): the tables inside an object's first bytes (512):
 --   rows {offsets, table_addr, name} (name from its rtti when it has some);
--- native.string(a [, {wide, max}]): the C string at a (UTF-16 with wide), and
---   whether a NUL ended it;
 -- native.chain(base, offsets): base, then for each offset the pointer read
 --   there plus the offset; the last address (not read), or nil and {at, address,
 --   why} for the hop that broke;
--- native.layout(text): a typed layout ('u8 phase, pad 3, f32 duration,
---   f64[3] start': fields in memory order, each a type (i8 u8 i16 u16 i32
---   u32 i64 u64 f32 f64 ptr) with an optional [n] count and an optional name
---   (a trailing '?' for an unconfirmed one), or pad n for a gap) as {size,
---   fields = {{type, count, array?, name?, offset, size}}} (a pad has no
---   type); raises naming the bad field;
--- native.decode(a, layout): the layout's bytes at a decoded (layout: its
---   text or native.layout's table): {name = value}, an unnamed field under
---   its offset ('+0x10'), an [n] field as a list, a u64 past 2^63 as its
---   decimal text; native.unpack(bytes, layout) decodes bytes already read
---   (ue.read, mem.read);
+-- native.decode(a, layout): the bytes at a decoded by a typed layout
+--   ('u8 phase, pad 3, f32 duration, f64[3] start': fields in memory order,
+--   each a type (i8 u8 i16 u16 i32 u32 i64 u64 f32 f64 ptr) with an optional
+--   [n] count and an optional name (a trailing '?' for an unconfirmed one),
+--   or pad n for a gap): {name = value}, an unnamed field under its offset
+--   ('+0x10'), an [n] field as a list, a u64 past 2^63 as its decimal text;
+--   a bad layout raises naming the field;
 -- native.peek(a [, {n, regions, classify}]): what n (8, at most 64) qwords
 --   at a hold, a row each {address, offset, kind}: module (ptr, module, rva,
 --   section, code), heap (ptr, region {type, protect, alloc_addr}; kind
@@ -228,14 +222,6 @@ function N.parts(x, bytes)
   return rows
 end
 
-local StringOptions = {'wide', 'max'}
-function N.string(a, opts)
-  a = address(a, 'native.string')
-  opts = check.options(opts, StringOptions, 'native.string') or {}
-  if opts.wide then return mem.wstr(a, opts.max) end
-  return mem.cstr(a, opts.max)
-end
-
 function N.chain(base, offsets)
   local a = address(base, 'native.chain')
   if type(offsets) ~= 'table' then error('native.chain: offsets is a list of integers', 2) end
@@ -256,7 +242,6 @@ local Elements = {
 }
 local ElementNames = 'i8 u8 i16 u16 i32 u32 i64 u64 f32 f64 ptr'
 local MaxLayout = 64 << 10   -- bytes one layout covers, at most
-N.MaxLayout = MaxLayout
 
 -- A layout name: letters, digits and _, not starting with a digit, an optional trailing '?'.
 local function valid_name(name)
@@ -292,19 +277,19 @@ local function parse_field(text)
 end
 N.parse_field = parse_field
 
-function N.layout(text)
-  if type(text) ~= 'string' then error('native.layout: give layout text (u8 phase, pad 3, f32 duration)', 2) end
+-- A layout's text as {size, fields = {{type, count, array?, name?, offset, size}}} (a pad has no type).
+local function parse_layout(text)
   local out, size, index, names = {fields = {}}, 0, 0, {}
   for part in sgmatch(text .. ',', '([^,]*),') do
     index = index + 1
     local field, why = parse_field(part)
-    if not field then error(sformat('native.layout: field %d: %s', index, why), 2) end
+    if not field then error(sformat('field %d: %s', index, why), 0) end
     field.offset = size
     size = size + field.size
-    if size > MaxLayout then error(sformat('native.layout: larger than %d bytes', MaxLayout), 2) end
+    if size > MaxLayout then error(sformat('larger than %d bytes', MaxLayout), 0) end
     if field.name then
       local key = sfind(field.name, '%?$') and ssub(field.name, 1, -2) or field.name
-      if names[key] then error(sformat("native.layout: name '%s' twice", field.name), 2) end
+      if names[key] then error(sformat("name '%s' twice", field.name), 0) end
       names[key] = true
     end
     out.fields[#out.fields + 1] = field
@@ -332,39 +317,16 @@ function N.field_value(field, bytes, pos)
   return out
 end
 
-local function layout_of(layout, op)
-  if type(layout) == 'string' then
-    local ok, parsed = pcall(N.layout, layout)
-    if not ok then error(sformat('%s: %s', op, parsed), 3) end
-    return parsed
-  end
-  if type(layout) ~= 'table' or mtype(layout.size) ~= 'integer' or type(layout.fields) ~= 'table' then
-    error(op .. ': layout is its text or native.layout(text)', 3)
-  end
-  return layout
-end
-
-local function unpack_layout(bytes, layout)
-  local out = {}
-  for _, f in ipairs(layout.fields) do
+function N.decode(a, layout)
+  a = address(a, 'native.decode')
+  if type(layout) ~= 'string' then error('native.decode: give layout text (u8 phase, pad 3, f32 duration)', 2) end
+  local ok, parsed = pcall(parse_layout, layout)
+  if not ok then error('native.decode: ' .. tostring(parsed), 2) end
+  local bytes, out = mem.read(a, parsed.size), {}
+  for _, f in ipairs(parsed.fields) do
     if f.type then out[f.name or sformat('+0x%x', f.offset)] = N.field_value(f, bytes, f.offset + 1) end
   end
   return out
-end
-
-function N.unpack(bytes, layout)
-  layout = layout_of(layout, 'native.unpack')
-  if type(bytes) ~= 'string' or #bytes < layout.size then
-    error(sformat('native.unpack: the layout is %d bytes, the bytes %s', layout.size,
-                  type(bytes) == 'string' and tostring(#bytes) or 'missing'), 2)
-  end
-  return unpack_layout(bytes, layout)
-end
-
-function N.decode(a, layout)
-  a = address(a, 'native.decode')
-  layout = layout_of(layout, 'native.decode')
-  return unpack_layout(mem.read(a, layout.size), layout)
 end
 
 -- peek: what a few qwords hold.
