@@ -9,7 +9,9 @@
 --   rows (the first n), truncated = true}, as the Unreal decoder cuts arrays;
 -- shape.limit(list, n): the first n entries, and true when there were more;
 -- shape.where(list, test): the entries test passes: a function of the entry,
---   or a table of key = value pairs that must all be equal.
+--   or a table of key = value pairs that must all be equal;
+-- shape.is_list(t): whether table t is a list (keys 1..#t and nothing else;
+--   an empty table is one).
 -- Example: return shape.limit(shape.where(rows, {class = 'Pawn'}), 20)
 -- needs: (none)
 local S = shape or {}
@@ -22,8 +24,8 @@ local mtype, sgmatch = math.type, string.gmatch
 
 local MaxDepth = 32
 
--- A table that is a list: keys 1..#t and nothing else.
-local function is_list(t)
+function S.is_list(t)
+  if type(t) ~= 'table' then return false end
   local n = #t
   if n == 0 then return next(t) == nil end
   local count = 0
@@ -33,6 +35,7 @@ local function is_list(t)
   end
   return count == n
 end
+local is_list = S.is_list
 
 local function name_set(names)
   local set = {}

@@ -10,15 +10,15 @@
 --   after, word_offset?, i32?, f32?, i64?, f64?} (at most max, default 200)
 --   and whether more differed.
 -- Example: S = diff.snap(addr, 0x200) -- act -- return diff.mem(S)
--- needs: (none)
+-- needs: shape
 local D = diff or {}
 diff = D
 local check = check
 check.namespace(D, 'diff')
 
 local mem, rl, ue = mem, rl, ue
-local type, pairs, ipairs, next, error, tostring, tonumber, pcall, rawget, getmetatable =
-  type, pairs, ipairs, next, error, tostring, tonumber, pcall, rawget, getmetatable
+local type, pairs, ipairs, error, tostring, tonumber, pcall, rawget, getmetatable =
+  type, pairs, ipairs, error, tostring, tonumber, pcall, rawget, getmetatable
 local mtype = math.type
 local sbyte, sformat, sfind, ssub, sunpack = string.byte, string.format, string.find, string.sub, string.unpack
 local tsort, tconcat = table.sort, table.concat
@@ -27,17 +27,6 @@ local MaxDepth = 16
 local DefaultMax = 200
 local DefaultSnapBytes = 256
 local MaxSnapBytes = 65536
-
-local function is_list(t)
-  local n = #t
-  if n == 0 then return next(t) == nil end
-  local count = 0
-  for k in pairs(t) do
-    if mtype(k) ~= 'integer' or k < 1 or k > n then return false end
-    count = count + 1
-  end
-  return count == n
-end
 
 local function key_order(a, b)
   local ta, tb = type(a), type(b)
@@ -78,7 +67,7 @@ function D.values(before, after, opts)
       push(path, a, b)
       return
     end
-    local la, lb = is_list(a), is_list(b)
+    local la, lb = shape.is_list(a), shape.is_list(b)  -- shape.lua loads after this file
     if la and lb then
       local n = #a > #b and #a or #b
       for i = 1, n do
