@@ -16,12 +16,11 @@ run in the code helper on image snapshots (reagentlive.code). Tick mods (`mod_st
 from __future__ import annotations
 
 import json
-import os
 import time
 from dataclasses import dataclass, replace
 
 from .. import ida_workspace as ida_workspace_module
-from .. import identity, scripts
+from .. import scripts
 from ..names import NAMES_OFF
 from ..budget import DEFAULT_MAX_CHARS, DEFAULT_OPTIONS, Options, render
 from ..client.client import Client, Outcome, convert_args, failed
@@ -44,26 +43,6 @@ class Answer:
     record: dict | None = None
 
 
-def code_report(loaded: identity.Loaded | None, reload: str) -> dict | None:
-    """Which code runs: version, hashes of the loaded Python and of the Lua library the next call sends, and
-    whether the Python on disk differs (stale) with what happens about it."""
-    if loaded is None:
-        return None
-    out = loaded.report()
-    out['reload'] = reload
-    if out['stale']:
-        if reload == 'off':
-            out['note'] = 'restart the MCP server to load the changed Python (it runs with --no-reload)'
-        else:
-            out['note'] = 'reloads once no call runs (or call reload)'
-    front = os.environ.get('REAGENTLIVE_FRONT')
-    if reload == 'auto' and front and front != identity.digest(identity.snapshot(
-            [identity.PACKAGE / name for name in identity.FRONT_FILES])):
-        out['front_stale'] = True
-        out['front_note'] = "the server's front process changed: restart the MCP client to load it"
-    return out
-
-
 def _names_off() -> str:
     return NAMES_OFF
 
@@ -78,8 +57,6 @@ class Tools:
         self.target = None                           # the pool's targets.Agent
         self.named = False                           # name the target in every answer (the MCP server's pool)
         self.mods = Mods(client)
-        self.loaded: identity.Loaded | None = None   # the Python this process loaded (targets' `code`)
-        self.reload = 'off'                          # 'auto' under the reloading front (mcp/front.py)
         self.names = None                            # the host's names (names.HostNames), when on
         self.client.prelude = _names_off             # off until use_names turns them on
 
@@ -93,11 +70,6 @@ class Tools:
         self.mods.names_off = host is None
         self.code.labels = host.labels if host is not None else []
 
-    def code_report(self) -> dict | None:
-        """Which code runs: version, hashes of the loaded Python and of the Lua library the next call sends, and
-        whether the Python on disk differs (stale) with what happens about it."""
-        return code_report(self.loaded, self.reload)
-
     @property
     def label(self) -> str | None:
         return self.target.label if self.named and self.target is not None else None
@@ -106,10 +78,6 @@ class Tools:
         """The pool's agent (targets.Agent) this Tools serves; `named`: every answer names it."""
         self.target, self.named = agent, named
         self.code.target = self.label
-
-    def worker_state(self) -> Answer:
-        """The front's `__state`: the code identity."""
-        return self._json({'code': self.code_report()})
 
     def answer(self, tool: str, outcome: Outcome, *, session: str | None, kept: bool, max_chars: int | None,
                 options: Options | None = None, rename: bool = False, more: str | None = None, **extra) -> Answer:

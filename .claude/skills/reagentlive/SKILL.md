@@ -16,10 +16,10 @@ write. Tools: `lua_read` (its description is the Lua cheat-sheet),
 `targets` (each agent's state), `bytecode` (a Blueprint script, decoded),
 the code tools, `export_labels` / `export_layout` / `ida_workspace` for IDA,
 `sdk_dump` (a per-build SDK file to grep), `assets_export` (live objects as
-files), tick mods and `reload` (the server's Python after a change:
-`targets` `code`). Anything else is a library call in a chunk. A host's
-`--project` adds its own scripts (`describe` lists them); prefer one over a
-chunk of your own. The host notes win over this skill.
+files) and tick mods. After a Python change, ask the user to reconnect the
+MCP server (errors reference). Anything else is a library call in a chunk.
+A host's `--project` adds its own scripts (`describe` lists them); prefer
+one over a chunk of your own. The host notes win over this skill.
 
 ## Rules
 

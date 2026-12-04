@@ -26,17 +26,13 @@
 
 ## The server's code
 
-`targets` `code`: `version`, `python` and `lua` hashes, and `stale` when
-the Python or the host config (`reagentlive.json`) on disk differs from
-what runs (`stale_files`). `reload: auto`
-reloads by itself once no call runs; `reload` reloads now and ends named
-sessions (tick mods run in the agent and go on). `reload: off` (`--no-reload`): the user
-restarts the server. `front_stale`: the user restarts the MCP client. Lua
-is read per call, never stale. `tools_changed` {added, removed, changed} in an
-answer: the server's tools differ from your tool list (new, dropped, or
-reworded or with other parameters: `changed`); ask
-the user to reconnect the MCP server or restart the client, and meanwhile
-reach the feature through `lua_read` (most tools are a library function).
+The MCP server loads its Python and the host config (`reagentlive.json`)
+once, at start. After a change to either (an update, a fix), it runs the
+old code until the user reconnects the MCP server: ask for that, and say
+why. Meanwhile `python -m reagentlive tool <name> key=value ...` runs the
+code on disk in a fresh process every time, with the same JSON answers.
+Lua is read per call, never stale. A tool missing from your list, or one
+answering as before a fix: the same, reconnect.
 
 ## "Did you mean"
 
@@ -74,7 +70,7 @@ The same refusal three times: stop and fix the call, never retry it again.
 | `fault` | Unreadable memory: check the address. A backstop fault closed the session (the next call says so); its message names the op it hit in (or the last op entered), its traceback the chunk's line, and "inside the agent's own code" means the agent faulted, not your chunk's logic: report it, don't rework the chunk |
 | `unavailable` | Not on the game thread (no engine tick yet, or none for a while: `unreal.draw_find()`, then `unreal.draw_arm()` when the host allows; a loading screen pauses it, so call again first), the module not ready, or a layout group off: wait, use core reads, or report the group's reason |
 | `limit` | The hang guard, a memory cap, the result's caps or the timeout: narrow the chunk or yield first; raise the limit last |
-| `agent` | Replaced, stalled or gone: rerun. `no agent: inject the DLL`: the target has no agent; injecting it is the user's step, so ask. `agents are live` or `names 2 agents`: pick one from the list as `target`. `the target process N exited`: the game closed or crashed; once the user starts it again with the agent, the next call connects (a notice says so). `reloading`: the server restarted its Python during the call, which may have run: check before rerunning a write. `failed to load`: the server's Python has an error (the message quotes it); after the fix the next call retries |
+| `agent` | Replaced, stalled or gone: rerun. `no agent: inject the DLL`: the target has no agent; injecting it is the user's step, so ask. `agents are live` or `names 2 agents`: pick one from the list as `target`. `the target process N exited`: the game closed or crashed; once the user starts it again with the agent, the next call connects (a notice says so). |
 | `helper` | The code helper crashed or timed out; it restarts on the next call: rerun, or narrow the call |
 
 `hang guard: 500 ms of Lua on one tick without a yield`: the chunk held

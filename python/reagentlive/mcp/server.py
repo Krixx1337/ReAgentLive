@@ -7,12 +7,10 @@ or prefix:pid; verbs/targets.py), and `targets` lists the live agents.
 
 A capability a chunk gives in a line is a Lua library function (`describe` lists it), never a tool here.
 
-    python -m reagentlive mcp [--read-only] [--pid N] [--prefix P] [--project DIR] [--no-reload]
+    python -m reagentlive mcp [--read-only] [--pid N] [--prefix P] [--project DIR]
 
-`--prefix` and `--pid` only filter which agents the server sees.
-
-By default a front process (front.py) owns stdio and runs this server as its worker, restarting it when
-its Python changes; `--no-reload` serves here in one process.
+`--prefix` and `--pid` only filter which agents the server sees. The server loads its Python once: a change
+to it reaches MCP clients when they reconnect; the CLI's `tool <name>` runs the code on disk every time.
 
 `lua_write` is `lua_read` with the run request's `mutating` bit set, so a
 harness can allow one and prompt on the other; `--read-only` serves no
@@ -32,7 +30,7 @@ from ..budget import DEFAULT_MAX_CHARS
 from ..budget.result import refusal
 from ..client.client import DEFAULT_TIMEOUT, MAX_TIMEOUT
 from ..runtime import ParentWatch
-from ..verbs import Answer, code_report
+from ..verbs import Answer
 from ..ue import verbs as ue_verbs
 from ..verbs.project import Project
 from ..verbs.targets import NO_AGENT, TARGET, Pool, TargetError
@@ -338,17 +336,9 @@ class Dispatch:
     def refused(text: str, kind: str = 'runtime') -> Answer:
         return Answer(refusal(kind, text), False)
 
-    def worker_state(self) -> Answer:
-        """The front's `__state`: the code identity."""
-        return _json({'code': code_report(self.pool.loaded, self.pool.reload)})
-
     async def targets(self) -> Answer:
         rows = await self.pool.targets()
-        out = {'targets': rows} if rows else {'targets': [], 'note': NO_AGENT}
-        code = code_report(self.pool.loaded, self.pool.reload)
-        if code is not None:
-            out['code'] = code
-        return _json(out)
+        return _json({'targets': rows} if rows else {'targets': [], 'note': NO_AGENT})
 
     async def call(self, name_: str, arguments: dict) -> Answer:
         read_only, schemas = self.read_only, self.schemas
@@ -408,10 +398,9 @@ def _json(value, ok: bool = True) -> Answer:
     return Answer(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':'), default=repr), ok)
 
 
-def build(pool: Pool, *, read_only: bool = False, name: str = 'reagentlive', project: Project | None = None,
-          worker: bool = False) -> Server:
-    """The server over the pool's agents. `worker`: run under the reloading front (front.py), which calls the
-    unlisted `__state` (the code identity) and lists its own `reload`."""
+def build(pool: Pool, *, read_only: bool = False, name: str = 'reagentlive',
+          project: Project | None = None) -> Server:
+    """The server over the pool's agents."""
     dispatch = Dispatch(pool, read_only=read_only, project=project)
 
     def result(answer) -> types.CallToolResult:
@@ -421,10 +410,7 @@ def build(pool: Pool, *, read_only: bool = False, name: str = 'reagentlive', pro
         return types.ListToolsResult(tools=dispatch.listed)
 
     async def call_tool(ctx, params):
-        name_, arguments = params.name, dict(params.arguments or {})
-        if worker and name_ == '__state':
-            return result(dispatch.worker_state())
-        return result(await dispatch.call(name_, arguments))
+        return result(await dispatch.call(params.name, dict(params.arguments or {})))
 
     return Server(name, instructions=INSTRUCTIONS + (' This server is read-only: it serves no lua_write '
                                                              'and no mod_start.'
@@ -435,13 +421,11 @@ def build(pool: Pool, *, read_only: bool = False, name: str = 'reagentlive', pro
 CLOSE_WAIT = 5.0   # seconds for the code helper to end when the server exits
 
 
-async def serve(server: Server, pool: Pool | None = None, parent: ParentWatch | None = None, *,
-                worker: bool = False):
+async def serve(server: Server, pool: Pool | None = None, parent: ParentWatch | None = None):
     """Serves `server` on stdio until stdin ends or, with `parent`, until the process that started this one
     exits (its stdin may never end then: a pipe handle another process inherited). Either way the code helper
     stops, bounded by CLOSE_WAIT (tick mods run in the agent and go on). A gone
-    parent ends the process at once after that: the SDK's stdin thread may sit in a read that never returns.
-    `worker`: serving the front, so the tool list may change between workers (listChanged)."""
+    parent ends the process at once after that: the SDK's stdin thread may sit in a read that never returns."""
     from mcp.server.stdio import stdio_server
 
     async def close():
@@ -459,7 +443,7 @@ async def serve(server: Server, pool: Pool | None = None, parent: ParentWatch | 
             if parent is not None:
                 group.start_soon(orphaned)
             async with stdio_server() as (read, write):
-                options = server.create_initialization_options(NotificationOptions(tools_changed=worker))
+                options = server.create_initialization_options(NotificationOptions())
                 await server.run(read, write, options)
             group.cancel_scope.cancel()
     finally:

@@ -181,7 +181,7 @@ class Pool:
 
     `make(prefix, pid)` builds the verbs.Tools for one agent; `prefix` and `pid` filter which agents count;
     `find` lists them (default: `live`). `names` (names.HostNames) apply to the agents `serves` accepts (a
-    names' targets); `loaded` and `reload` are the code identity `targets` reports."""
+    names' targets)."""
 
     def __init__(self, make: Callable, *, prefix: str | None = None, pid: int | None = None,
                  find: Callable[[], list[Agent]] | None = None, named: bool = False):
@@ -189,30 +189,24 @@ class Pool:
         self.make, self.prefix, self.pid, self.named = make, prefix, pid, named
         self.find = find or (lambda: live(prefix, pid))
         self.pooled: dict[tuple[str, int], object] = {}
-        self.lost: dict[str, str] = {}          # sessions any new client is told are gone (a restarted worker's)
         self.exited: dict[str, tuple[int, dict[str, str]]] = {}   # prefix -> (pid, its lost sessions)
         self.detached = None                    # the Tools for a call that needs none live (ida_workspace save)
         self.names = None
         self.serves: Callable = lambda agent: True
-        self.loaded, self.reload = None, 'off'
 
     @classmethod
     def of(cls, tools, *, named: bool = True) -> Pool:
         """A pool over one ready Tools: it serves every agent under its client's prefix (and pid), with its
         names."""
         pool = cls(lambda prefix, pid: tools, prefix=tools.client.prefix, pid=tools.client.pid, named=named)
-        pool.names, pool.loaded, pool.reload = tools.names, tools.loaded, tools.reload
+        pool.names = tools.names
         return pool
-
-    def _ready(self, tools):
-        tools.loaded, tools.reload = self.loaded, self.reload
-        return tools
 
     def detached_tools(self):
         """A Tools for a call that runs with no agent live (ida_workspace with a save): its client finds none."""
         if self.detached is None:
             from ..client.client import DEFAULT_PREFIX
-            self.detached = self._ready(self.make(self.prefix or DEFAULT_PREFIX, self.pid))
+            self.detached = self.make(self.prefix or DEFAULT_PREFIX, self.pid)
         return self.detached
 
     async def _prune(self):
@@ -252,13 +246,12 @@ class Pool:
         key = (agent.prefix, agent.pid)
         tools = self.pooled.get(key)
         if tools is None:
-            tools = self._ready(self.make(agent.prefix, agent.pid))
+            tools = self.make(agent.prefix, agent.pid)
             tools.serve(agent, self.named)
             if self.names is not None and self.serves(agent):
                 tools.use_names(self.names)
                 self.names.publish(agent.name)   # for its next agent: this one loaded its names file, if any
             client = tools.client
-            client.lost_sessions.update(self.lost)
             earlier = self.exited.pop(agent.prefix, None)
             if earlier is not None and earlier[0] != agent.pid:
                 client.lost_sessions.update(earlier[1])

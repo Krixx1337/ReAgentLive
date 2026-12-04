@@ -121,22 +121,6 @@ class Server:
         result = answer['result']
         return not result.get('isError', False), result['content'][0]['text']
 
-    def wait_notification(self, method: str, timeout: float = 20.0) -> bool:
-        """Reads messages until a notification `method` arrives (answers are kept for `answer`)."""
-        end = time.monotonic() + timeout
-        while not any(note.get('method') == method for note in self.notifications):
-            try:
-                message = self.messages.get(timeout=max(end - time.monotonic(), 0.01))
-            except queue.Empty:
-                return False
-            if message is None:
-                return False
-            if 'id' in message:
-                self.answers[message['id']] = message
-            else:
-                self.notifications.append(message)
-        return True
-
     def initialize(self):
         if self.envelope:
             return None   # this era has no handshake

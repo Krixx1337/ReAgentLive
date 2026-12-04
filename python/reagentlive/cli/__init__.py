@@ -21,14 +21,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 
 from ..budget.result import refusal
-from ..client.client import DROPPED, DEFAULT_STALL, Client
+from ..client.client import DEFAULT_STALL, Client
 from ..client.snapshot import SnapshotCache
 from ..code.helper import Helper
-from .. import identity, runtime
+from .. import runtime
 from ..log import CallLog
 from ..runtime import ParentWatch
 from ..verbs import Tools
@@ -65,10 +64,6 @@ def parser() -> argparse.ArgumentParser:
     mcp = commands.add_parser('mcp', parents=[common], help='serve the MCP tools on stdio')
     mcp.add_argument('--read-only', action='store_true', help='serve no lua_write')
     mcp.add_argument('--name', default='reagentlive', help='the server name clients show')
-    mcp.add_argument('--no-reload', action='store_true',
-                     help='serve in one process: a change to the Python needs a server restart (default: a front '
-                          'process restarts the tools when their Python changes, or on the reload tool)')
-    mcp.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)   # started by the front
     return top
 
 
@@ -196,16 +191,6 @@ def utf8_output():
             stream.reconfigure(encoding='utf-8', errors='backslashreplace')
 
 
-def lost_sessions(pool: Pool):
-    """A worker the front restarted: the sessions its clients named before (REAGENTLIVE_LOST_SESSIONS), so the
-    first call naming one says it is new and why."""
-    try:
-        lost = json.loads(os.environ.get('REAGENTLIVE_LOST_SESSIONS') or '{}')
-        pool.lost.update(dict.fromkeys(lost.get('sessions') or [], str(lost.get('why') or DROPPED)))
-    except (ValueError, AttributeError, TypeError):
-        pass
-
-
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
     args = parser().parse_args(argv)
@@ -214,20 +199,14 @@ def main(argv=None) -> int:
             usage('mcp: --target is per call (each tool takes target); --prefix and --pid filter the agents')
             return 2
         project = load_project(args)
-        if not args.worker and not args.no_reload:
-            from ..mcp import front
-            return front.main(argv, args.project)
         import functools
 
         import anyio
 
         from ..mcp import build, serve
         pool = pool_of(args, CallLog(args.log, client='mcp'), project, named=True)
-        if args.worker:
-            lost_sessions(pool)
-        pool.loaded, pool.reload = identity.Loaded(args.project), 'auto' if args.worker else 'off'
-        server = build(pool, read_only=args.read_only, name=args.name, project=project, worker=args.worker)
-        anyio.run(functools.partial(serve, server, pool, ParentWatch(), worker=args.worker),
+        server = build(pool, read_only=args.read_only, name=args.name, project=project)
+        anyio.run(functools.partial(serve, server, pool, ParentWatch()),
                   backend_options={'loop_factory': runtime.Loop})
         return 0
     utf8_output()

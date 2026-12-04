@@ -133,10 +133,6 @@ line each.
   shares it, in packing errors too. The `add`/`remove`/`unique` refusal
   warns that `unreal.set` of the whole array drops every element's
   arrays and strings, instead of suggesting it.
-- **A stale tool list is reported on reworded tools too:** `tools_changed`
-  (for clients that take no `list_changed`) now also lists `changed`:
-  tools whose description or parameters changed, not only added or
-  removed ones.
 - **The held-tick status names engine time only when it matters:** "(Lua
   X us, Y us in engine calls)" only when the engine took a tenth of the
   tick or more, instead of "the rest in engine calls" over a few us.
@@ -146,6 +142,10 @@ line each.
 
 ### Breaking
 
+- **The MCP server no longer reloads its Python:** the `reload` tool and
+  `--no-reload` are gone; drop `--no-reload` from your MCP config. After an
+  update, reconnect the MCP server. `python -m reagentlive tool <name>`
+  always runs the code on disk.
 - **No status window and no `console` command:** the Unreal DLL no longer
   opens a window on inject, and `python -m reagentlive console` is gone:
   read `log.txt` in the game's mods folder instead
@@ -163,7 +163,7 @@ line each.
     `native.decode(a, layout)`.
   - `script` is `bytecode` (same arguments).
   - `status`: `targets` (each agent's generation, `forced`, tick ages, `modules`,
-    `names` and the server's `code`).
+    `names`).
   - `game_thread`: `unreal.draw_find()` in `lua_read`, `unreal.draw_arm()`
     in `lua_write` (a read-only server cannot arm), `draw.state()`,
     `draw.off()`.
@@ -193,7 +193,7 @@ line each.
 - **`mod_start` answers once the mod left `starting`** and takes
   `replace: true` instead of a stop first.
 - **Mods no longer end with their client:** stop them with `mod_stop`
-  when done; a reload or a server exit leaves them running.
+  when done; a server exit leaves them running.
 - **Mods run on game ticks only, from the start:** before the game tick
   is armed a new mod shows `paused` with why (`paused`: `arming: ...` or
   `tick not armed: ...`) instead of running off the game thread; arm it

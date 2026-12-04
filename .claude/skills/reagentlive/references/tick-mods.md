@@ -84,7 +84,7 @@ A mod is Lua that runs every game tick, kept running by the agent until a
   in the same session, so save originals once (`orig = orig or read()`) and
   let `on_stop()` work when its objects are gone (after a map change).
 - **Lifetime:** the agent runs the mod: it outlives the client that
-  started it (an MCP server's exit or reload, a CLI run). Any client
+  started it (an MCP server's exit, a CLI run). Any client
   lists and stops any mod, a read-only one too. A new agent (a new
   injection) stops every mod (`on_stop()` runs, briefly) and starts with
   none: start them again. Never call into a `mod:` session: the agent

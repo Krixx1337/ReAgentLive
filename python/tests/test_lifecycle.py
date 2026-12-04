@@ -1,5 +1,6 @@
 """The server never spins and never outlives its client: the event loop's self-pipe, idle CPU with no agent,
-an agent that vanishes and a dropped connection, stdin's end and the parent's exit."""
+an agent that vanishes and a dropped connection, stdin's end and the parent's exit; it serves both MCP protocol
+eras and refuses a broken project at start."""
 import asyncio
 import ctypes
 import os
@@ -82,7 +83,7 @@ def server_of():
 
 
 def test_idle_without_agent(server_of):
-    server = server_of('--no-reload', '--prefix', 'rltest-nobody')
+    server = server_of('--prefix', 'rltest-nobody')
     assert server.cpu_over(IDLE_SECONDS) < IDLE_CPU
     ok, text = server.call('lua_read', {'chunk': 'return 1'})
     assert not ok and '"agent"' in text
@@ -93,7 +94,7 @@ def test_idle_after_agent_vanishes(server_of):
     from fake_agent import FakeAgent
     fake = FakeAgent()
     try:
-        server = server_of('--no-reload', '--prefix', fake.prefix)
+        server = server_of('--prefix', fake.prefix)
         assert server.call('lua_read', {'chunk': 'return ...', 'args': [1], 'session': 's'})[0]
         assert server.cpu_over(IDLE_SECONDS / 2) < IDLE_CPU
     finally:
@@ -105,7 +106,7 @@ def test_idle_after_agent_vanishes(server_of):
 
 
 def test_idle_after_connection_drops(server_of, fake):
-    server = server_of('--no-reload', '--prefix', fake.prefix)
+    server = server_of('--prefix', fake.prefix)
     assert server.call('lua_read', {'chunk': 'return ...', 'args': [1], 'session': 's'})[0]
     fake.drop_all()
     assert server.cpu_over(IDLE_SECONDS) < IDLE_CPU
@@ -114,10 +115,26 @@ def test_idle_after_connection_drops(server_of, fake):
 
 
 def test_exits_when_stdin_ends(server_of, fake):
-    server = server_of('--no-reload', '--prefix', fake.prefix)
+    server = server_of('--prefix', fake.prefix)
     assert server.call('lua_read', {'chunk': 'return ...', 'args': [1], 'session': 's'})[0]
     server.process.stdin.close()
     assert server.exited_within(5.0), ''.join(server.stderr)
+
+
+def test_an_envelope_client_is_served(server_of, fake):
+    """The 2026-07-28 era: no handshake, the envelope on every request."""
+    server = server_of('--prefix', fake.prefix, envelope=True)
+    assert 'lua_read' in server.tools()
+    assert server.value('lua_read', {'chunk': 'return ...', 'args': [1]}) == (True, '[1]')
+
+
+def test_a_broken_project_at_start_stops_the_server(tmp_path):
+    (tmp_path / 'reagentlive.json').write_text('{"names": 1}', encoding='utf-8')
+    server = Server('--prefix', 'rltest-nobody', '--project', str(tmp_path))
+    try:
+        assert server.exited_within(20.0) and server.process.returncode == 2
+    finally:
+        server.kill()
 
 
 _k32 = ctypes.WinDLL('kernel32', use_last_error=True)
