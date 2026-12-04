@@ -327,7 +327,7 @@ end
 
 -- unreal.refs{name or index or fn or prop, max (512)}: functions whose
 -- bytecode holds the name (its text, a host's readable name, or its pooled
--- index: a name_find row's) as an EX_NameConst operand; or, with fn (a
+-- index: a name_find.lua row's) as an EX_NameConst operand; or, with fn (a
 -- function: a ref, its text, an address, a path Class:Fn, or a bare name for
 -- every function of that name; or a plain list of those: the walk is made
 -- once and a row's matched lists the entries it calls, as given), the
