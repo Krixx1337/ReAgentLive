@@ -93,6 +93,16 @@ line each.
   lists only the events that match; each statement lists the jumps
   entering it (`from`); `entry` and `to` take `"0x.."` text as printed.
 
+- **Big returns arrive whole:** a returned value is encoded on its call's
+  last tick; past `max_bytes` it keeps what fits and says `truncated`.
+- **Paused mods say what to do:** with no game tick, `paused` (and a
+  game-thread `unavailable` error) gives the tick module's reason and next
+  step, e.g. `the Draw tick is not armed: unreal.draw_find() …, then
+  unreal.draw_arm() …`.
+- **`sdk_dump` does targeted dumps:** pass `types` (and `closure`) to dump
+  only those types and what they need, with no table walk.
+- **`lua/ue/class.lua` lists functions for every class kind,** widget and
+  anim blueprint classes included. New: `shape.is_list(t)`.
 - **Reads land whole on one tick:** `unreal.get`, `entries`, `decode`, call
   outputs and each `rows` row read a value in one frame, never stitched from
   two; a very wide value can hitch a frame instead. The "value changed
@@ -114,13 +124,12 @@ line each.
   `Skill_2_<GUID>` in `unreal.field`, `unreal.get` paths, proxies and
   struct keys of `unreal.set` and calls; a name miss lists close names, not
   every field; two members with one short name are reported as ambiguous.
-- **Slow engine calls no longer kill a chunk or strike a mod:** time inside
-  the game's code never counts. A chunk's tick budget is soft; only 500 ms
-  of Lua on one tick without a yield is killed (the hang guard), or 5 s on
-  one tick counting engine calls (the wall guard: a loop of slow engine
-  calls). A mod's `on_tick` past its 2 ms is counted as an overrun (a
-  `slow:` line in the log), never a strike. A call's status line says
-  how much of a long tick was Lua and how much engine calls.
+- **One time limit, and it's generous:** a chunk or mod is killed only after
+  2 s on one tick without a yield, engine calls included (the hang guard);
+  one engine call always finishes. The tick budget only paces loops
+  (`if rl.budget_us() < 1000 then rl.yield() end`). A mod's slow
+  `on_tick` is a `slow:` line in the log, never a strike. A heavy read or
+  return may hitch a frame instead of failing.
 - **A session stuck over its memory cap closes:** a call with `close`
   always runs, and the session collects its garbage after a cap kill. A
   mod failing at the cap restarts in a fresh session instead of failing
@@ -146,13 +155,20 @@ line each.
   shares it, in packing errors too. The `add`/`remove`/`unique` refusal
   warns that `unreal.set` of the whole array drops every element's
   arrays and strings, instead of suggesting it.
-- **The held-tick status names engine time only when it matters:** "(Lua
-  X us, Y us in engine calls)" only when the engine took a tenth of the
-  tick or more, instead of "the rest in engine calls" over a few us.
 - **`bytecode` names class-default reads** (`X.default.Prop`) instead of
   an address.
 - **`Class:Fn` names inherited functions** in `unreal.ref` and `unreal.find`.
 
+- **No pipe-name squatting:** both pipe hosts create the next instance as
+  the first one whenever none of theirs is open, so another local account
+  can't slip in its own pipe in between.
+- **`sig_check` counts a match next to an unreadable hole,** so a signature
+  no longer looks unique when it isn't.
+- **Paged `xrefs`, `touches` and `vcalls` answers** are re-queried once
+  their snapshots or the build change.
+- **A runaway can't freeze the game for long:** `table.sort`, loops of
+  costly calls and a returned value's encoding all stop at the hang guard
+  (within about half a second past it).
 - **The release DLLs' pipe is owner-only** (this user and SYSTEM); a failed
   listen is retried, and a short write drops the client.
 - **The Draw tick no longer calls the Windows loader** to find a vtable's
@@ -223,7 +239,8 @@ line each.
 - **No `deadline_us`:** remove it from `lua_read` and `lua_write`, and
   `rl.deadline_us()` from chunks; pace loops
   with `rl.budget_us()`. A `deadline (N us)` kill is now
-  `hang guard: 500 ms of Lua on one tick without a yield`.
+  `hang guard: 2000 ms on one tick without a yield, engine calls included`;
+  there is no wall guard any more.
 - **`rl.dict_get` and `rl.dict_keys` on a dict that is not loaded return
   nothing, and `rl.dict_search` returns `{}, false`,** instead of raising:
   check `rl.dict_size` to tell a missing dict from a missing key.
@@ -264,6 +281,21 @@ line each.
   removes the old one-file loader: delete `reagentlive_ida.py` from IDA's
   loaders folder by hand.
 - **Hosts:** `Agent::AddLibrary` and bytecode chunks are gone.
+  `Limits::wallUs`, `Limits::closeGraceUs`, `CallOptions::hangUs` and
+  `Vm::LuaUs` are removed (use `Limits::hangUs`, `Vm::SliceUs`);
+  `Module::noTick` (optional) lets a tick module say why no tick runs.
+- **`export_layout` is gone:** use `sdk_dump` with `types`, `closure` and
+  `file`; its result has `types`/`fields`/`enums`/`missing`/`capped`.
+- **Python moves:** `reagentlive.ue.printer` is `reagentlive.values`
+  (`code.verbs._number` is `values.number`); `export.merge_labels` is
+  `labels.best`; `ida_store.lock_file` is `fs.lock_file`;
+  `targets.process_alive` is `win32.process_alive`. The export and asset
+  `*_CHUNK` constants are gone; their Lua is in `lua/ue/*.lua`.
+- **`lua/ue/snapshot.lua`** returns `{ticks, changed, more}` with raw
+  `before`/`after` values and `[i]` list paths; `same` is gone.
+- **Single values no longer fail with "changed between ticks":** a value
+  reads whole on one tick; `rows` still reports a table that changed
+  between rows.
 
 ## 0.8.0
 
