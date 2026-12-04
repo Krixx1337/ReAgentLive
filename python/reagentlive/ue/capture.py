@@ -20,7 +20,6 @@ from ..paths import home
 from ..client.snapshot import CopyFailed, _value, copy_image, copy_ranges
 
 SCRIPT = str(lua_root() / 'ue' / 'capture.lua')
-MAIN_MODULE = 'local m = mem.modules()[1]\nreturn {name = m.name, base = m.base, size = m.size}'
 
 
 def default_root() -> str:
@@ -43,14 +42,13 @@ async def capture_fixture(client, root: str | None = None, *, sample: int = 2000
     """Captures the fixture; returns {capture, snapshot, ranges, bytes, unreadable_bytes, empty}. Raises
     CopyFailed."""
     root = root or default_root()
-    main = _value(await client.run(chunk=MAIN_MODULE, timeout=10))
     found = _value(await client.run(file=SCRIPT, args=[sample], timeout=timeout, max_bytes=64 << 20))
     ranges = merge([(a & 0xFFFFFFFFFFFFFFFF, n, what) for a, n, what in found['ranges']])
-    snapshot = await copy_image(client, main['base'], os.path.join(root, 'snapshots'), timeout=timeout)
-    name = f"{main['name']}-{snapshot.timestamp:08x}-{main['size']:x}.capture"
+    snapshot = await copy_image(client, None, os.path.join(root, 'snapshots'), timeout=timeout)
+    name = f"{snapshot.module}-{snapshot.timestamp:08x}-{snapshot.size:x}.capture"
     path = os.path.join(root, 'fixtures', name)
     summary = await copy_ranges(client, ranges, path, window=1 << 20,
-                                meta={'module': main['name'], 'base': main['base'], 'size': main['size'],
+                                meta={'module': snapshot.module, 'base': snapshot.base, 'size': snapshot.size,
                                       'timestamp': snapshot.timestamp, 'layout': found['layout'],
                                       'objects': found['count'],
                                       'taken': dt.datetime.now().astimezone().isoformat()})

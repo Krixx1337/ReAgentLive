@@ -26,7 +26,7 @@ import time
 from collections import deque
 
 from ..client.connection import CallFailed
-from ..client.snapshot import build_key
+from ..client.snapshot import IMAGE_KEY, build_key
 from ..paths import under
 
 LABEL_KINDS = frozenset({'exec', 'vtable'})
@@ -45,20 +45,6 @@ SDK_PAGE_RETRIES = 3          # times a page killed by the hang guard is read ag
 SDK_GLOBALS_PATH = '/globals'  # the path of the SDK's one globals row
 SDK_GLOBAL_NAMES = ('GObjects', 'GNames', 'GWorld', 'GEngine', 'ProcessEvent')
 SDK_FUNCTIONS = True          # dump_sdk's default: each class's own functions with their parameters
-
-MODULE_KEY_CHUNK = """local m = ...
-local mods = mem.modules()
-local hit
-if m == nil or m == '' then
-  hit = mods[1]
-else
-  for _, x in ipairs(mods) do
-    if x.base == m or string.lower(x.name) == string.lower(tostring(m)) then hit = x break end
-  end
-end
-if not hit then error('no loaded module ' .. tostring(m or '(main)'), 0) end
-local pe = mem.u32(hit.base + 0x3c)
-return {module = hit.name, base = hit.base, size = mem.u32(hit.base + pe + 0x50), timestamp = mem.u32(hit.base + pe + 8)}"""
 
 EXEC_LABELS_CHUNK = """local base, size = ...
 local rows = unreal.exec_entries{max = 100000}
@@ -301,7 +287,7 @@ async def export_labels(client, path: str, *, module=None, kinds=('exec', 'vtabl
     wanted = _parse_kinds(kinds)
     abspath = os.path.abspath(path)
 
-    key = _check_outcome(await client.run(chunk=MODULE_KEY_CHUNK, args=[module], timeout=min(timeout, 30.0)))
+    key = _check_outcome(await client.run(chunk=IMAGE_KEY, args=[module], timeout=min(timeout, 30.0)))
     mod_name, base, mod_size, timestamp = key['module'], int(key['base']), int(key['size']), int(key['timestamp'])
 
     try:
@@ -830,7 +816,7 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
     names: a row's namer (readable_row over the host's names) giving each row its `readable` name;
     without it no row keeps one."""
     started = time.monotonic()
-    key = _check_outcome(await client.run(chunk=MODULE_KEY_CHUNK, args=[None], timeout=min(timeout, 30.0)))
+    key = _check_outcome(await client.run(chunk=IMAGE_KEY, args=[None], timeout=min(timeout, 30.0)))
     module, size, timestamp = key['module'], int(key['size']), int(key['timestamp'])
     path = os.path.abspath(file) if file else sdk_path(module, timestamp, size)
 
@@ -973,7 +959,7 @@ async def dump_sdk(client, *, timeout: float = DEFAULT_SDK_TIMEOUT, page_rows: i
 
 __all__ = [
     'DEFAULT_LABELS_TIMEOUT', 'DEFAULT_LAYOUT_TIMEOUT', 'DEFAULT_SDK_TIMEOUT', 'EXEC_LABELS_CHUNK', 'LABEL_KINDS',
-    'LAYOUT_ENUMS_CHUNK', 'LAYOUT_TYPES_CHUNK', 'MAX_LAYOUT_TYPES', 'MODULE_KEY_CHUNK', 'SDK_GLOBALS_CHUNK',
+    'LAYOUT_ENUMS_CHUNK', 'LAYOUT_TYPES_CHUNK', 'MAX_LAYOUT_TYPES', 'SDK_GLOBALS_CHUNK',
     'SDK_FUNCTIONS', 'SDK_GLOBAL_NAMES', 'SDK_GLOBALS_PATH', 'SDK_PAGE_CHUNK', 'SDK_TICK_CHUNK', 'VTABLE_LABELS_CHUNK', 'dump_sdk', 'export_labels', 'export_layout', 'merge_labels', 'readable_row',
     'sdk_path',
 ]

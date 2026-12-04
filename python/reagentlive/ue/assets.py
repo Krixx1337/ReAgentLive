@@ -29,8 +29,8 @@ import time
 
 from ..budget import DEFAULT_OPTIONS, display
 from ..client.connection import CallFailed
-from ..client.snapshot import build_key
-from .export import (EXPORT_MAX_BYTES, MODULE_KEY_CHUNK, SDK_PAGE_RETRIES, SDK_TICK_CHUNK, SDK_TICK_WAIT,
+from ..client.snapshot import IMAGE_KEY, build_key
+from .export import (EXPORT_MAX_BYTES, SDK_PAGE_RETRIES, SDK_TICK_CHUNK, SDK_TICK_WAIT,
                      _check_outcome, _hang_killed, _no_tick, _write_atomic)
 from ..paths import under
 from .printer import ref_text
@@ -214,7 +214,7 @@ async def export_assets(client, classes, *, match: str | None = None, max: int =
     if not classes:
         raise CallFailed('runtime', 'assets_export: give classes, a list of class names')
     max = min(max or MAX_OBJECTS, MAX_OBJECTS)
-    key = _check_outcome(await client.run(chunk=MODULE_KEY_CHUNK, args=[None], timeout=min(timeout, 30.0)))
+    key = _check_outcome(await client.run(chunk=IMAGE_KEY, args=[None], timeout=min(timeout, 30.0)))
     module, size, timestamp = key['module'], int(key['size']), int(key['timestamp'])
     root = assets_dir(module, timestamp, size)
     waited = min(timeout, SDK_TICK_WAIT)

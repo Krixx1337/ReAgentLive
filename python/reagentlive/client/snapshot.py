@@ -81,15 +81,15 @@ end
 return out'''
 COPY_IMAGE = 'local module, offset, n = ...\nreturn mem.copy_image{module, offset, n}'
 COPY_RANGE = 'local a, n = ...\nreturn mem.copy{a, n}'
-# A module's build key from its headers, on one tick (a posted copy takes two): all a reuse needs.
+# A module's build key (mem.modules' row; m: a name or a base, nil or '' the process image), on one tick (a
+# posted copy takes two): all a reuse needs.
 IMAGE_KEY = """local m = ...
-local hit
 for _, x in ipairs(mem.modules()) do
-  if x.base == m or string.lower(x.name) == string.lower(tostring(m)) then hit = x break end
+  if m == nil or m == '' or x.base == m or string.lower(x.name) == string.lower(tostring(m)) then
+    return {module = x.name, base = x.base, size = x.size, timestamp = x.timestamp}
+  end
 end
-if not hit then error('no loaded module ' .. tostring(m), 0) end
-local pe = mem.u32(hit.base + 0x3c)
-return {module = hit.name, base = hit.base, size = mem.u32(hit.base + pe + 0x50), timestamp = mem.u32(hit.base + pe + 8)}"""
+error('no loaded module ' .. tostring(m), 0)"""
 
 
 @dataclass
@@ -237,7 +237,7 @@ def _existing(image_path: str, meta_path: str, base: int, size: int, timestamp: 
 
 async def copy_image(client, module, directory: str | None = None, *, window: int = WINDOW, in_flight: int = IN_FLIGHT,
                      timeout: float = 60.0) -> Snapshot:
-    """One snapshot of `module` (a name or a base) in `directory` (the cache's), reused when one for its key is
+    """One snapshot of `module` (a name or a base; None: the process image) in `directory` (the cache's), reused when one for its key is
     published there; raises CopyFailed with the agent's kind."""
     started = time.monotonic()
     directory = directory or default_directory()

@@ -76,7 +76,7 @@ def serve(fake, classes, *, rows=3):
             out['next'] = first + 2
         return out
 
-    fake.on(export.MODULE_KEY_CHUNK, key)
+    fake.on(export.IMAGE_KEY, key)
     fake.on(export.SDK_TICK_CHUNK, tick)
     fake.on(assets.LIST_CHUNK, listing)
     fake.on(assets.PAGE_CHUNK, page)
@@ -173,7 +173,7 @@ def test_no_game_thread_tick_refuses_before_writing(fake, home):
 
     async def tick(request, conn):
         return Error('unavailable', 'ue.count: no engine tick has run yet')
-    fake.on(export.MODULE_KEY_CHUNK, key)
+    fake.on(export.IMAGE_KEY, key)
     fake.on(export.SDK_TICK_CHUNK, tick)
     with pytest.raises(Exception, match='no game-thread tick'):
         run(fake, ['CurveFloat'])

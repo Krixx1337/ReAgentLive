@@ -48,7 +48,7 @@ def test_export_labels_merges_preserves_and_roundtrips_into_ida(fake, tmp_path):
     async def vtables(request, conn):
         return [[0x200, 'vtbl_Actor'], [0x400, 'vtbl_Pawn']]
 
-    fake.on(export.MODULE_KEY_CHUNK, mod_key)
+    fake.on(export.IMAGE_KEY, mod_key)
     fake.on(export.EXEC_LABELS_CHUNK, execs)
     fake.on(export.VTABLE_LABELS_CHUNK, vtables)
 
@@ -229,7 +229,7 @@ def test_export_cli_and_mcp_work_in_read_only_mode(fake, tmp_path, capsys):
         return [{'found': 'type', 'kind': 'struct', 'name': 'S', 'size': 4,
                  'fields': [{'name': 'X', 'type': 'IntProperty', 'offset': 0, 'size': 4}]}]
 
-    fake.on(export.MODULE_KEY_CHUNK, mod_key)
+    fake.on(export.IMAGE_KEY, mod_key)
     fake.on(export.EXEC_LABELS_CHUNK, execs)
     fake.on(export.VTABLE_LABELS_CHUNK, vtables)
     fake.on(export.LAYOUT_TYPES_CHUNK, query_types)

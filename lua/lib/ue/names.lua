@@ -323,22 +323,6 @@ function P.natives_set(rows)
   P.natives = list
 end
 
--- The process image's PE timestamp, read once a tick.
-local stamp_seen = {tick = -1}
-function P.image_stamp()
-  local tick = rl.tick()
-  if stamp_seen.tick ~= tick then
-    local m = mem.modules()[1]
-    local value = false
-    if m and mem.readable(m.base + 0x3c, 4) then
-      local pe = m.base + mem.i32(m.base + 0x3c)
-      if mem.readable(pe + 8, 4) then value = mem.u32(pe + 8) end
-    end
-    stamp_seen.tick, stamp_seen.value = tick, value
-  end
-  return stamp_seen.value or nil
-end
-
 -- Whether an owner text names a struct of the chain (its name, or a readable name of it).
 local function owner_in(owner, chain)
   if chain[owner] then return owner end
@@ -376,7 +360,7 @@ function P.native_members(t, memo)
     local owner = owner_in(m.owner, chain)
     if owner then
       reflected = reflected or P.members(t, memo)
-      now = now or P.image_stamp() or false
+      now = now or mem.modules()[1].timestamp
       local row = {name = m.name, owner = owner, offset = m.offset, size = m.size or 0, type = m.kind,
                    native = true, m = m}
       if sfind(m.name, '%?$') then row.unconfirmed = true end
@@ -431,7 +415,7 @@ function U.native_line(x, offset, text)
   end
   local out = {owner = owner and owner.owner or ue.info(t).name, offset = offset,
                type = field.array and sformat('%s[%d]', field.type, field.count) or field.type,
-               name = field.name, timestamp = P.image_stamp() or 0}
+               name = field.name, timestamp = mem.modules()[1].timestamp}
   out.line = sformat('%s 0x%x %s %s %08x', out.owner, offset, out.type, out.name, out.timestamp)
   return out
 end

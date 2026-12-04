@@ -2,7 +2,7 @@
 -- as the native console reads them: no op of their own.
 -- Every address input takes an integer, "0x..." text, or an object ref, its
 -- text (ue:Class@0x...#i) or a result row holding one: the object's own address.
--- native.module(a): the module holding a: {name, base, rva, section, code}
+-- native.module(a): the module holding a: {name, base, size, rva, section, code}
 --   (code: the section is executable), or nil;
 -- native.vtable(x [, {n, offset}]): the table at x (x is the table when its
 --   first entry is code, else an object whose qword at offset, 0, points to
@@ -94,7 +94,7 @@ function N.module(a)
   if mtype(a) ~= 'integer' or a <= 0 then return nil end
   for _, m in ipairs(modules()) do
     if a >= m.base and a - m.base < m.size then
-      local out = {name = m.name, base = m.base, rva = a - m.base, code = false}
+      local out = {name = m.name, base = m.base, size = m.size, rva = a - m.base, code = false}
       for _, s in ipairs(sections_of(m) or {}) do
         if a >= s.addr and a - s.addr < s.size then
           out.section, out.code = s.name, s.executable == true
@@ -176,26 +176,24 @@ function N.rtti(x)
   if not m or not mem.readable(locator, 24) then
     return nil, 'no run-time type information: the slot before the table points into no module'
   end
-  local module = {base = m.base, size = 0}
-  for _, l in ipairs(modules()) do if l.base == m.base then module.size = l.size end end
   local signature, offset, _, descriptor, hierarchy, self = sunpack('<I4I4I4i4i4i4', mem.read(locator, 24))
   if signature ~= 1 or self <= 0 or m.base + self ~= locator then
     return nil, 'no run-time type information: the slot before the table holds no locator'
   end
-  local decorated = type_name(module, descriptor)
+  local decorated = type_name(m, descriptor)
   if not decorated then return nil, "the locator's type descriptor holds no type name" end
   local out = {name = undecorate(decorated), decorated = decorated, offset = offset, bases = {}, locator_addr = locator}
-  if hierarchy > 0 and hierarchy < module.size and mem.readable(m.base + hierarchy, 16) then
+  if hierarchy > 0 and hierarchy < m.size and mem.readable(m.base + hierarchy, 16) then
     local _, _, count, array = sunpack('<I4I4I4i4', mem.read(m.base + hierarchy, 16))
-    if count >= 2 and array > 0 and array < module.size then
+    if count >= 2 and array > 0 and array < m.size then
       local shown = mmin(count - 1, MaxBases)
       out.capped = count - 1 > MaxBases or nil
       for i = 1, shown do  -- the list starts with the class itself
         local at = m.base + array + 4 * i
         if mem.readable(at, 4) then
           local base = mem.i32(at)
-          if base > 0 and base < module.size and mem.readable(m.base + base, 4) then
-            local name = type_name(module, mem.i32(m.base + base))
+          if base > 0 and base < m.size and mem.readable(m.base + base, 4) then
+            local name = type_name(m, mem.i32(m.base + base))
             if name then out.bases[#out.bases + 1] = {name = undecorate(name), decorated = name} end
           end
         end

@@ -118,7 +118,7 @@ def _serve(fake, types, enums, *, per_page=2, unreadable=(), reverse=False, foun
     async def globals_(request, conn):
         return found_globals if found_globals is not None else _globals()
 
-    fake.on(export.MODULE_KEY_CHUNK, key)
+    fake.on(export.IMAGE_KEY, key)
     fake.on(export.SDK_TICK_CHUNK, tick)
     fake.on(export.SDK_PAGE_CHUNK, page)
     fake.on(export.SDK_GLOBALS_CHUNK, globals_)
@@ -358,7 +358,7 @@ def test_no_game_thread_tick_is_a_clear_error(fake, home):
     async def stalled(request, conn):
         await asyncio.sleep(30)
 
-    fake.on(export.MODULE_KEY_CHUNK, key)
+    fake.on(export.IMAGE_KEY, key)
     fake.on(export.SDK_TICK_CHUNK, none_yet)
     with pytest.raises(CallFailed, match='no game-thread tick') as info:
         _dump(fake)
