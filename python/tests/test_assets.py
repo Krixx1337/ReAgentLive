@@ -36,11 +36,13 @@ CURVE = [
     {'ref': ref(2, 'CurveFloat'), 'name': 'C_Broken', 'class': 'CurveFloat', 'path': '/Game/Data/C_Broken.C_Broken'},
 ]
 TABLES = [{'ref': ref(3, 'DataTable'), 'name': 'DT_Items', 'class': 'DataTable', 'path': '/Game/Data/DT_Items.DT_Items'}]
+CURVE_TABLES = [{'ref': ref(4, 'CurveTable'), 'name': 'CT_Spread', 'class': 'CurveTable',
+                 'path': '/Game/Data/CT_Spread.CT_Spread'}]
 
 
 def serve(fake, classes, *, rows=3):
     """The fake agent: the build key, a tick, each class's objects, their values and a table's rows (2 a page)."""
-    asked = {'list': [], 'pages': [], 'rows': []}
+    asked = {'list': [], 'pages': [], 'rows': [], 'curves': []}
 
     async def key(request, conn):
         return KEY
@@ -67,6 +69,8 @@ def serve(fake, classes, *, rows=3):
             elif index == 3:
                 out.append({'values': {'RowStruct': {'ref': ref(9, 'ScriptStruct'), 'name': 'ItemRow',
                                                      'class': 'ScriptStruct'}}, 'table': 'DataTable'})
+            elif index == 4:
+                out.append({'values': {}, 'table': 'CurveTable'})
             else:
                 out.append({'values': {'_aaa': 2.5, 'Owner': {'ref': ref(7, 'Thing'), 'name': 'Bob', 'class': 'Thing'},
                                        'Keys': {'count': 1, 'rows': [{'Time': 1.0}]}}})
@@ -81,11 +85,18 @@ def serve(fake, classes, *, rows=3):
             out['next'] = first + 2
         return out
 
+    async def curve_rows(request, conn):
+        table, first, n = request.args
+        asked['curves'].append((table['ref'][0], first, n))
+        return {'table': ref(4, 'CurveTable'), 'curve': 'RichCurve', 'count': 1,
+                'rows': [{'name': 'Hip', 'row': {'curve': 'RichCurve', 'keys': [{'time': 0.0, 'value': 1.5}]}}]}
+
     fake.on(export.IMAGE_KEY, key)
     fake.on(export.SDK_TICK_CHUNK, tick)
     fake.on(_script(assets.LIST_SCRIPT), listing)
     fake.on(_script(assets.PAGE_SCRIPT), page)
     fake.on(_script(assets.ROWS_SCRIPT), table_rows)
+    fake.on(_script(assets.CURVES_SCRIPT), curve_rows)
     return asked
 
 
@@ -137,6 +148,16 @@ def test_each_object_is_a_file_with_an_index_and_a_summary(fake, home):
         ('CurveFloat', 'C_Speed', 'CurveFloat/Game_Data_C_Speed.C_Speed.json', None),
         ('DataTable', 'DT_Items', 'DataTable/Game_Data_DT_Items.DT_Items.json', None)]
     assert index['classes']['CurveFloat']['written'] == 1
+
+
+def test_a_curve_table_reads_its_rows_through_curve_table_lua(fake, home):
+    asked = serve(fake, {'CurveTable': CURVE_TABLES})
+    summary = run(fake, ['CurveTable'])
+    assert (summary['written'], summary['tables'], summary['rows']) == (1, 1, 1)
+    assert asked['curves'] == [(4, 0, assets.ROW_PAGE)] and asked['rows'] == []
+    table = read(home / 'assets' / 'game.exe-0000002a-10000' / 'CurveTable' / 'Game_Data_CT_Spread.CT_Spread.json')
+    assert table['table'] == {'curve': 'RichCurve', 'count': 1,
+                              'rows': [{'name': 'Hip', 'row': {'curve': 'RichCurve', 'keys': [{'time': 0.0, 'value': 1.5}]}}]}
 
 
 def test_a_class_asked_again_replaces_its_folder_and_keeps_the_others(fake, home):
