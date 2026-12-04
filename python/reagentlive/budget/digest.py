@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from ..ue.printer import ref_text
+from ..values import ref_text
 from .render import DEFAULT_OPTIONS, Options, display, dumps, entries, is_ext, kind
 
 MAX_NAMED_KEYS = 32      # A map with more keys folds them into one path, as an array's elements.
@@ -50,7 +50,7 @@ def size(value, options: Options = DEFAULT_OPTIONS, address: bool = False) -> in
 
 
 def is_container(value) -> bool:
-    """A map or array; a ref renders as its printer's text, so it is a scalar here."""
+    """A map or array; a ref renders as its text (values.ref_text), so it is a scalar here."""
     if isinstance(value, dict):
         return ref_text(value) is None
     return isinstance(value, (list, tuple)) and not is_ext(value)

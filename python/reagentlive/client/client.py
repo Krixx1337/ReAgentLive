@@ -33,7 +33,7 @@ import time
 from dataclasses import dataclass, field
 
 from .._resources import lua_root
-from ..ue.printer import parse_ref
+from ..values import parse_ref
 from . import status as status_module
 from .connection import RUNS_IN_FLIGHT, CallFailed, Connection
 from .frames import RUN, encode, frames, run_body

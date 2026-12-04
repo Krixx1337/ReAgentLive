@@ -59,6 +59,7 @@ from ..client.client import Client, Outcome, failed
 from ..client.connection import CallFailed
 from ..client.snapshot import REFRESH_CAP, CopyFailed, SnapshotCache, copy_range, refresh
 from .. import ida_store, labels
+from ..values import number
 from ..log import CallLog
 from .helper import Helper
 
@@ -121,28 +122,6 @@ class Answer:
     record: dict | None = None
 
 
-def _number(value) -> int | None:
-    """The one number reader of every address, size and count, as the helper's: an integer, a float that is a
-    whole number (some JSON writers send integers so), or decimal or "0x..." text (spaces around it ignored, and
-    one pair of double quotes: some MCP clients pass a union-typed argument's text with the quotes it was written
-    with)."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return int(value) if value.is_integer() else None
-    if isinstance(value, str):
-        text = value.strip()
-        if len(text) >= 2 and text[0] == text[-1] == '"':
-            text = text[1:-1]
-        try:
-            return int(text, 16) if text[:2].lower() == '0x' else int(text, 10)
-        except ValueError:
-            return None
-    return None
-
-
 def address_of(value, modules: list[dict], key: str = 'addr') -> int:
     """An address argument in any of its forms, as the helper reads them: a number, "0x..." text, {module, rva}
     or {base, offset} (module "base" is the main one). Raises CallFailed('validation') saying what it got."""
@@ -150,7 +129,7 @@ def address_of(value, modules: list[dict], key: str = 'addr') -> int:
     if isinstance(value, dict):
         if 'module' in value:
             module = _loaded(value['module'], modules) if isinstance(value['module'], str) else None
-            rva = _number(value.get('rva'))
+            rva = number(value.get('rva'))
             if module is None or rva is None or rva < 0:
                 raise CallFailed('validation', f'{key}: {{module, rva}} takes a module name and a number or "0x..." '
                                                f'rva; got {shown}')
@@ -160,11 +139,11 @@ def address_of(value, modules: list[dict], key: str = 'addr') -> int:
             return module['base'] + rva
         if 'base' in value:
             base = address_of(value['base'], modules, f'{key}.base')
-            offset = _number(value.get('offset', 0))
+            offset = number(value.get('offset', 0))
             if offset is None:
                 raise CallFailed('validation', f'{key}.offset: a number or "0x..." text; got {shown}')
             return base + offset
-    at = _number(value)
+    at = number(value)
     if at is None or at < 0:
         raise CallFailed('validation', f'{key}: an address is a number, "0x..." text, {{module, rva}} or '
                                        f'{{base, offset}}; got {shown}')
@@ -260,7 +239,7 @@ def _view(view, verb: str = 'xrefs') -> tuple[int, int]:
     view = view or {}
     if not isinstance(view, dict) or set(view) - {'cursor', 'limit'}:
         raise CallFailed('runtime', f'{verb}: view takes {{cursor, limit}}')
-    cursor, limit = _number(view.get('cursor', 0)), _number(view.get('limit', XREFS_LIMIT))
+    cursor, limit = number(view.get('cursor', 0)), number(view.get('limit', XREFS_LIMIT))
     if cursor is None or limit is None or cursor < 0 or limit < 0:
         raise CallFailed('runtime', f'{verb}: view.cursor and view.limit are numbers, 0 or more')
     return cursor, limit
@@ -317,7 +296,7 @@ def parse_live(live, modules: list[dict] | None = None) -> list[tuple[int, int]]
             address, length = item
         else:
             raise CallFailed('validation', f'live: each range is [address, length] or {{address, length}}, not {item!r}')
-        address, length = address_of(address, modules or [], 'live address'), _number(length)
+        address, length = address_of(address, modules or [], 'live address'), number(length)
         if length is None or length <= 0 or address <= 0:
             raise CallFailed('validation', f'live: {item!r} is not an address and a length above 0')
         out.append((address, length))
@@ -354,7 +333,7 @@ def explain_stop(value: dict, snapshots: list, live, notices: list[str], modules
     if not isinstance(stop, str) or not (stop.startswith('unreadable') or stop == 'undecodable'):
         return
     end = value.get('end') if isinstance(value.get('end'), dict) else {}
-    address = _number(end.get('address')) if end.get('address') is not None else _number(value.get('address'))
+    address = number(end.get('address')) if end.get('address') is not None else number(value.get('address'))
     if address is None:
         return
     page = address & ~(PAGE - 1)
@@ -394,11 +373,11 @@ def explain_bounds(value: dict, args: dict, notices: list[str]):
     view = args.get('view')
     if isinstance(view, dict) and 'cursor' in view:
         return
-    address = _number(value.get('address'))
+    address = number(value.get('address'))
     function = value.get('function') if isinstance(value.get('function'), dict) else {}
     if address is None:
         return
-    inside = _number(value.get('inside'))
+    inside = number(value.get('inside'))
     if inside is not None:
         notices.insert(0, f'disasm whole: {inside:#x} lies inside the function at {address:#x} (bounds '
                           f'{value.get("bounds")}{", start_sure " + str(function["start_sure"]) if function.get("start_sure") else ""}), '
@@ -430,7 +409,7 @@ def explain_near(value, notices: list[str]):
     """xrefs found nothing on an address no exception-table entry starts: the calls and jumps landing near it
     (`near_starts`) name likelier starts (the address may lie inside a function, or an analysed start be off)."""
     near = value.get('near_starts') if isinstance(value, dict) else None
-    address = _number(value.get('address')) if isinstance(value, dict) else None
+    address = number(value.get('address')) if isinstance(value, dict) else None
     if not near or address is None:
         return
     shown = ', '.join(f'{row["address"]} ({row["distance"]:+d}: {row["calls"]} calls, {row["jumps"]} jumps)'
@@ -445,7 +424,7 @@ def explain_before(value, notices: list[str]):
     address lies inside something starting there, such as a string with a prefix byte, whose xrefs list them.
     First when the page has no rows, so it reads as the answer rather than as nothing found."""
     before = value.get('starts_before') if isinstance(value, dict) else None
-    address = _number(value.get('address')) if isinstance(value, dict) else None
+    address = number(value.get('address')) if isinstance(value, dict) else None
     if not before or address is None:
         return
     shown = ', '.join(f'{row["address"]} ({row["hits"]} hit{"s" if row["hits"] != 1 else ""}, {row["before"]} '
@@ -652,10 +631,10 @@ class CodeTools:
         no page covers them."""
         ranges = parse_live(live, modules)
         if verb in ('disasm', 'sig-bytes'):
-            at = _number(args.get('addr'))
+            at = number(args.get('addr'))
             if at is not None and at > 0 and _holding(at, modules) is None and not any(
                     start <= at < start + length for start, length in ranges):
-                span = max(_number(args.get('len')) or 0, PAGE)
+                span = max(number(args.get('len')) or 0, PAGE)
                 ranges.append((at, span))
                 notices.append(outside_note(at, args.get('addr'), modules) + '; reading live bytes from the target')
         if verb == 'xrefs' and wanted:
@@ -722,7 +701,7 @@ class CodeTools:
         """xrefs once more with the stub pointers its first answer could not read (`thunks.reads`) read live now:
         one round, at most THUNK_READS pointers. The first answer stands when none reads."""
         thunks = (answer.get('value') or {}).get('thunks') if isinstance(answer.get('value'), dict) else None
-        reads = [a for a in map(_number, (thunks or {}).get('reads') or []) if a is not None][:THUNK_READS]
+        reads = [a for a in map(number, (thunks or {}).get('reads') or []) if a is not None][:THUNK_READS]
         if not reads:
             return answer
         spans: list[list[int]] = []
@@ -785,8 +764,8 @@ class CodeTools:
                     checked = {}
                     result = answer.get('value') if answer.get('ok') else None
                     for row in (result or {}).get('rows') or []:
-                        if isinstance(row, dict) and row.get('status') == 'ok' and _number(row.get('rva')) is not None:
-                            checked[_number(row['rva'])] = (str(row.get('name')), str(row.get('kind')))
+                        if isinstance(row, dict) and row.get('status') == 'ok' and number(row.get('rva')) is not None:
+                            checked[number(row['rva'])] = (str(row.get('name')), str(row.get('kind')))
                     self.checked[key] = checked
                     if result is None:
                         notices.append(f'labels: {path} did not check for {snap.module} '

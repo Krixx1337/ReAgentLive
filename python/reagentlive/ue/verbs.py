@@ -14,7 +14,7 @@ import time
 from .._resources import lua_root
 from ..client.client import Outcome, convert_args, failed
 from ..client.connection import CallFailed
-from ..code.verbs import _number
+from ..values import number
 from ..verbs import Answer, Tools
 from . import assets, export, kismet
 
@@ -338,7 +338,7 @@ async def _bytecode(tools: Tools, a: dict) -> Answer:
     for key in ('entry', 'to'):
         if key in a:   # "+0x10" as bytecode prints an offset reads as "0x10"
             given = a[key]
-            value = _number(given.strip().removeprefix('+') if isinstance(given, str) else given)
+            value = number(given.strip().removeprefix('+') if isinstance(given, str) else given)
             if value is None:
                 raise Refused(f'{key} must be a number or "0x..." text, not {given!r}')
             if value < 0:

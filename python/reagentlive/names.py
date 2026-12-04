@@ -49,7 +49,7 @@ from dataclasses import dataclass, field
 
 from . import paths
 from .fs import write_atomic
-from .ue.printer import ref_text
+from .values import ref_text
 
 CONFIG = 'reagentlive.json'
 IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')

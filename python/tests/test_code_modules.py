@@ -3,7 +3,8 @@ from types import SimpleNamespace
 import pytest
 
 from reagentlive.client.connection import CallFailed
-from reagentlive.code.verbs import (_number, _page, _view, address_of, explain_before, explain_holes, explain_near, explain_stop,
+from reagentlive.values import number
+from reagentlive.code.verbs import (_page, _view, address_of, explain_before, explain_holes, explain_near, explain_stop,
                                     explain_bounds, explain_thunks, fit_rows, lift_note, outside_note, parse_live, touched)
 
 MODULES = [{'name': 'Game.exe', 'base': 0x140000000, 'size': 0x1000000},
@@ -188,8 +189,8 @@ def test_every_address_form_reads_the_same_and_a_refusal_shows_what_it_got():
         assert 'got' in str(raised.value) or 'no loaded module' in str(raised.value)
     with pytest.raises(CallFailed, match='past the image of Game.exe'):
         address_of({'module': 'Game.exe', 'rva': 0x2000000}, MODULES)
-    assert _number('0x40000') == 0x40000 and _number(' 64 ') == 64 and _number(2.0) == 2 and _number('x') is None
-    assert _number('"0x100000"') == 0x100000   # a client's union-typed text with its quotes
+    assert number('0x40000') == 0x40000 and number(' 64 ') == 64 and number(2.0) == 2 and number('x') is None
+    assert number('"0x100000"') == 0x100000   # a client's union-typed text with its quotes
 
 
 def test_live_ranges_take_every_address_form():

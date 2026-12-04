@@ -34,7 +34,7 @@ from .export import (EXPORT_MAX_BYTES, SDK_PAGE_RETRIES, SDK_TICK_CHUNK, SDK_TIC
                      _check_outcome, _hang_killed, _no_tick)
 from ..fs import write_atomic
 from ..paths import under
-from .printer import ref_text
+from ..values import ref_text
 
 MAX_OBJECTS = 2000         # objects one call writes, at most
 PAGE_OBJECTS = 16          # objects one page call reads
