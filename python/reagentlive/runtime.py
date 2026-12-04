@@ -15,14 +15,14 @@ so a reused pid cannot fool it, and checks it every `PARENT_POLL` seconds.
 from __future__ import annotations
 
 import asyncio
-import ctypes
 import os
 import signal
 import socket
 import sys
 import threading
 import time
-from ctypes import wintypes
+
+from .win32 import SYNCHRONIZE, WAIT_TIMEOUT, kernel32 as _k32
 
 REBUILD_GAP = 1.0      # seconds between self-pipe rebuilds: a filter that closes every new pair costs a timer
 PARENT_POLL = 1.0      # seconds between looks at the parent process
@@ -91,21 +91,6 @@ def run(main):
     """Runs a coroutine to its end on a fresh `Loop`."""
     with asyncio.Runner(loop_factory=Loop) as runner:
         return runner.run(main)
-
-
-SYNCHRONIZE = 0x00100000
-WAIT_TIMEOUT = 0x102
-
-if sys.platform == 'win32':
-    _k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    _k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    _k32.OpenProcess.restype = wintypes.HANDLE
-    _k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-    _k32.WaitForSingleObject.restype = wintypes.DWORD
-    _k32.CloseHandle.argtypes = [wintypes.HANDLE]
-    _k32.CloseHandle.restype = wintypes.BOOL
-else:  # pragma: no cover
-    _k32 = None
 
 
 class ParentWatch:

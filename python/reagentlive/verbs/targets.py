@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from .. import names as names_module
 from ..client import status as status_module
 from ..client.status import ARMED_MS, StatusError, StatusView
+from ..win32 import process_alive
 
 # The argument every target-facing tool takes.
 TARGET = {'anyOf': [{'type': 'string'}, {'type': 'integer'}],
@@ -60,19 +61,6 @@ def exe_stem(name: str | None) -> str | None:
     if not name:
         return None
     return name[:-4] if name.lower().endswith('.exe') else name
-
-
-def process_alive(pid: int) -> bool:
-    k32 = status_module._k32
-    if k32 is None:
-        return False
-    handle = k32.OpenProcess(status_module.SYNCHRONIZE, False, pid)
-    if not handle:
-        return False
-    try:
-        return k32.WaitForSingleObject(handle, 0) == status_module.WAIT_TIMEOUT
-    finally:
-        k32.CloseHandle(handle)
 
 
 def live(prefix: str | None = None, pid: int | None = None) -> list[Agent]:
@@ -313,5 +301,5 @@ class Pool:
         self.detached = None
 
 
-__all__ = ['TARGET', 'TARGETS_TIMEOUT', 'Agent', 'NO_AGENT', 'Pool', 'TargetError', 'exe_stem', 'live', 'listing', 'process_alive',
+__all__ = ['TARGET', 'TARGETS_TIMEOUT', 'Agent', 'NO_AGENT', 'Pool', 'TargetError', 'exe_stem', 'live', 'listing',
            'resolve', 'summary']

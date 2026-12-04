@@ -19,6 +19,9 @@ import sys
 from ctypes import wintypes
 from dataclasses import dataclass
 
+from ..win32 import (PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZE, WAIT_TIMEOUT, MemoryInfo,
+                     kernel32 as _k32)
+
 MAGIC = 0x32764C52          # "RLv2"
 PROTOCOL_MAJOR = 2
 SECTION_BYTES = 360
@@ -32,49 +35,7 @@ _HASH, _TICK, _TICK_MS, _ENGINE_MS, _FLAGS, _LIVE_S = 32, 40, 48, 56, 64, 68
 _BUILD, _BUILD_BYTES, _ENDPOINT, _ENDPOINT_BYTES, _IMAGES, _IMAGE_COUNT = 72, 64, 136, 96, 232, 8
 
 FILE_MAP_READ = 0x0004
-SYNCHRONIZE = 0x00100000
-PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-WAIT_TIMEOUT = 0x102
 MEM_COMMIT = 0x1000
-
-
-class _MemoryInfo(ctypes.Structure):
-    """MEMORY_BASIC_INFORMATION (64-bit)."""
-    _fields_ = [('BaseAddress', ctypes.c_void_p), ('AllocationBase', ctypes.c_void_p),
-                ('AllocationProtect', wintypes.DWORD), ('PartitionId', wintypes.WORD), ('RegionSize', ctypes.c_size_t),
-                ('State', wintypes.DWORD), ('Protect', wintypes.DWORD), ('Type', wintypes.DWORD)]
-
-
-if sys.platform == 'win32':
-    # Our own WinDLL: argtypes set here never clash with another library's use of
-    # ctypes.windll. Pointer-sized results are c_void_p, never the default c_int.
-    _k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    _k32.OpenFileMappingW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
-    _k32.OpenFileMappingW.restype = wintypes.HANDLE
-    _k32.MapViewOfFile.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t]
-    _k32.MapViewOfFile.restype = ctypes.c_void_p
-    _k32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
-    _k32.UnmapViewOfFile.restype = wintypes.BOOL
-    _k32.VirtualQuery.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MemoryInfo), ctypes.c_size_t]
-    _k32.VirtualQuery.restype = ctypes.c_size_t
-    _k32.CloseHandle.argtypes = [wintypes.HANDLE]
-    _k32.CloseHandle.restype = wintypes.BOOL
-    _k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    _k32.OpenProcess.restype = wintypes.HANDLE
-    _k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-    _k32.WaitForSingleObject.restype = wintypes.DWORD
-    _k32.K32EnumProcesses.argtypes = [ctypes.POINTER(wintypes.DWORD), wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
-    _k32.K32EnumProcesses.restype = wintypes.BOOL
-    _k32.GetTickCount64.argtypes = []
-    _k32.GetTickCount64.restype = ctypes.c_uint64
-    _k32.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
-    _k32.ProcessIdToSessionId.restype = wintypes.BOOL
-    _k32.GetCurrentProcessId.restype = wintypes.DWORD
-    _k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
-                                                ctypes.POINTER(wintypes.DWORD)]
-    _k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
-else:  # pragma: no cover - the agent is Windows-only
-    _k32 = None
 
 
 class StatusError(Exception):
@@ -337,7 +298,7 @@ def _is_agent(name: str) -> bool:
         if not view:
             return False
         try:
-            info = _MemoryInfo()
+            info = MemoryInfo()
             if not _k32.VirtualQuery(view, ctypes.byref(info), ctypes.sizeof(info)) or info.State != MEM_COMMIT or \
                     info.RegionSize < SECTION_BYTES:
                 return False
@@ -369,13 +330,11 @@ def agents(prefix: str | None = None, pid: int | None = None) -> list[tuple[str,
 
 def find(prefix: str, pid: int | None = None) -> StatusView:
     """The status section of `pid`, or of the one process with a live agent
-    under `prefix` when no pid is given."""
+    under `prefix` when no pid is given (`agents`)."""
     if pid is not None:
         return StatusView(prefix, pid)
     found = []
-    for candidate in process_ids():
-        if candidate == 0:
-            continue
+    for _, candidate in agents(prefix):
         try:
             view = StatusView(prefix, candidate)
         except StatusError:
