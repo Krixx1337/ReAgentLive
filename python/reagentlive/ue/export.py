@@ -38,7 +38,8 @@ NAMED_BATCH = 32              # names one sdk_types.lua call looks up
 EXPORT_MAX_BYTES = 16 << 20
 DEFAULT_LABELS_TIMEOUT = 300.0
 DEFAULT_SDK_TIMEOUT = 120.0   # seconds per page
-SDK_PAGE_ROWS = 4000          # rows (owners, fields, enums) a page holds, whole owners only
+SDK_PAGE_ROWS = 1000          # rows (owners, fields, enums) a page holds, whole owners only; its return encodes
+                              # on one tick, so a bigger page held a tick past 8 ms in an unoptimized build
 SDK_TICK_WAIT = 10.0          # how long the dump waits for a game-thread tick
 SDK_UNREADABLE_SHOWN = 20     # unreadable owners named in the result (all are counted)
 SDK_PAGE_RETRIES = 3          # times a page killed by the hang guard is read again (pages are pure reads)

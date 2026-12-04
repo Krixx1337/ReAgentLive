@@ -67,7 +67,7 @@ local function function_rows(r, mods)
   return rows, count
 end
 function P.sdk_page(after, max, functions)
-  after, max = after or 0, max or 4000
+  after, max = after or 0, max or 1000
   if mtype(after) ~= 'integer' or after < 0 then error('sdk_page: after is the slot a page gave', 2) end
   if mtype(max) ~= 'integer' or max < 1 then error('sdk_page: max is a whole number of at least 1', 2) end
   if functions ~= nil and type(functions) ~= 'boolean' then error('sdk_page: functions is true or false', 2) end
