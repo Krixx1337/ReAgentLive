@@ -170,7 +170,7 @@ function U.field_find(args)
 end
 
 -- P.layout_field(p): a ue.props descriptor as the layout rows take it
--- (export_layout, the SDK dump): {name, type, offset, size, dim, flags,
+-- (the SDK dump): {name, type, offset, size, dim, flags,
 -- mask?, struct?, enum?, class? (the meta class when there is one),
 -- meta_class?, underlying? (an enum property's integer type), inner?,
 -- value? ({type, size, struct?, enum?, class?}), stride?, value_offset?},
