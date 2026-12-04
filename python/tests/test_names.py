@@ -161,7 +161,7 @@ def test_the_server_sends_the_natives_and_renames_results(fake, host):
     assert result_of(got.content[0].text) == {'names': {'Health': '_aaa'}, 'Health': 75, 'Plain': 1}
 
 
-def test_names_off_exposes_nothing(fake):
+def test_names_off_exposes_nothing(fake, agent_names_file):
     seen = []
 
     async def get(request, conn):
@@ -176,6 +176,33 @@ def test_names_off_exposes_nothing(fake):
     assert 'names' not in value and '_aaa' in value
     # A names file the agent loaded anyway (an earlier run wrote it) is turned off in the call's session.
     assert seen[0]['prelude'] == names.NAMES_OFF and 'P.names_use(nil)' in names.NAMES_OFF
+
+
+def test_names_off_goes_only_to_an_agent_that_may_hold_names(fake, names_files):
+    """No names file for the agent's exe and no count from it: nothing to turn off, so no prelude; a targets
+    call that counts rows in the agent's dict sends it again, one counting none stops it."""
+    seen, count = [], [0]
+
+    async def get(request, conn):
+        seen.append('prelude' in {f['name'] for f in request.body.get('files', [])})
+        return 1
+    fake.on(GET, get)
+
+    async def modules(request, conn):
+        return {'modules': [], 'mods': 0, 'names': count[0]}
+    from reagentlive.verbs import MODULES_CHUNK
+    fake.on(MODULES_CHUNK, modules)
+
+    async def body(mcp):
+        await mcp.call_tool('lua_read', {'chunk': GET})
+        count[0] = 3
+        await mcp.call_tool('targets', {})
+        await mcp.call_tool('lua_read', {'chunk': GET})
+        count[0] = 0
+        await mcp.call_tool('targets', {})
+        await mcp.call_tool('lua_read', {'chunk': GET})
+    mcp_session(fake, None, body)
+    assert seen == [False, True, False]
 
 
 def test_the_names_file_holds_the_map_as_dict_rows(host):

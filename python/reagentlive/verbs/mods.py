@@ -4,7 +4,7 @@ only starts, stops and lists them, one call each.
 A mod is Lua (files and/or a chunk) that defines `on_tick()`, and optionally `on_start()` and `on_stop()`.
 `start` sends the mod's files as arguments of `rl.mod_start` (the agent loads them into the mod's session
 `mod:<name>`, after the shipped library it embeds and with its names file's names, as a mod a player drops in
-its folder runs; with the host's names off, `names.NAMES_OFF` goes first), then yields until the mod leaves
+its folder runs; with the host's names off and names the agent may hold, `names.NAMES_OFF` goes first), then yields until the mod leaves
 `starting`:
 its row (running, waiting or paused), or off with the error that stopped it. A mod outlives the client
 that started it; any client, a read-only one too, lists and stops any mod.
@@ -54,7 +54,7 @@ def _name(name, star: bool = False) -> str:
 class Mods:
     def __init__(self, client: Client, *, start_wait: float = START_WAIT_S, stop_wait: float = STOP_WAIT_S):
         self.client, self.start_wait, self.stop_wait = client, start_wait, stop_wait
-        self.names_off = True   # the host's names are off for this agent (Tools.use_names)
+        self.names_off = True   # turn the agent's names off in the mod (Tools.mod_start sets it per start)
 
     def files(self, sources: list[Source]) -> list[dict]:
         """What the mod's session loads after the agent's own library: the mod's files, after NAMES_OFF when

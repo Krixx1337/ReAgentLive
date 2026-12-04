@@ -21,6 +21,7 @@ from dataclasses import dataclass, replace
 
 from .. import ida_workspace as ida_workspace_module
 from .. import scripts
+from .. import names as names_module
 from ..names import NAMES_OFF
 from ..budget import DEFAULT_MAX_CHARS, DEFAULT_OPTIONS, Options, render
 from ..client.client import Client, Outcome, convert_args, failed
@@ -43,10 +44,6 @@ class Answer:
     record: dict | None = None
 
 
-def _names_off() -> str:
-    return NAMES_OFF
-
-
 class Tools:
     def __init__(self, client: Client, log: CallLog | None = None, *, max_chars: int = DEFAULT_MAX_CHARS,
                  options: Options = DEFAULT_OPTIONS, helper=None, cache=None):
@@ -58,17 +55,31 @@ class Tools:
         self.named = False                           # name the target in every answer (the MCP server's pool)
         self.mods = Mods(client)
         self.names = None                            # the host's names (names.HostNames), when on
-        self.client.prelude = _names_off             # off until use_names turns them on
+        self.agent_names: tuple | None = None        # (generation, the rows of the agent's names dict) once known
+        self.client.prelude = self._names_off        # off until use_names turns them on
 
     def use_names(self, host):
         """Turns the host's names on (a names.HostNames) or off (None): the native members every chunk call
         carries, display names in results and error messages, the SDK file's readable names and the code tools'
         labels. The target's own display names come from its names file (names.py); off, every chunk call and
-        every mod this client starts turns them off in its session (names.NAMES_OFF)."""
+        every mod this client starts turns them off in its session (names.NAMES_OFF) while the agent may hold
+        some (holds_names)."""
         self.names = host
-        self.client.prelude = host.prelude if host is not None else _names_off
-        self.mods.names_off = host is None
+        self.client.prelude = host.prelude if host is not None else self._names_off
         self.code.labels = host.labels if host is not None else []
+
+    def holds_names(self) -> bool:
+        """Whether the agent may hold names of its own (loaded from its names file at its first session, chunk
+        or mod, never again): its dict's rows as this generation's `modules` call counted them, else whether its
+        exe's names file has rows now (the agent loads it at its first call), else (no agent named) True."""
+        connection = self.client.connection
+        if self.agent_names is not None and connection is not None and self.agent_names[0] == connection.generation:
+            return self.agent_names[1] > 0
+        name = self.target.name if self.target is not None else None
+        return bool(names_module.file_rows(name)) if name else True
+
+    def _names_off(self) -> str | None:
+        return NAMES_OFF if self.holds_names() else None
 
     @property
     def label(self) -> str | None:
@@ -164,6 +175,7 @@ class Tools:
     async def mod_start(self, name: str, *, chunk: str | None = None, file=None, replace: bool = False) -> Answer:
         """Starts a tick mod in the agent (verbs/mods.py): its row once it left `starting`, or the error that
         turned it off."""
+        self.mods.names_off = self.names is None and self.holds_names()
         return await self._mod('mod_start', self.mods.start(name, chunk=chunk, file=file, replace=replace))
 
     async def mod_stop(self, name: str) -> Answer:
@@ -201,5 +213,9 @@ class Tools:
         except CallFailed as error:
             return {'error': error.message}
         if outcome.ok:
-            return outcome.envelope.get('value')
+            value = outcome.envelope.get('value')
+            count = value.get('names') if isinstance(value, dict) else None
+            if isinstance(count, int) and not isinstance(count, bool) and outcome.generation is not None:
+                self.agent_names = (outcome.generation, count)
+            return value
         return {'error': (outcome.envelope.get('error') or {}).get('message')}

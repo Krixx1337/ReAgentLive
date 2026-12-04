@@ -47,6 +47,21 @@ def names_files(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture
+def agent_names_file(names_files):
+    """A names file with a row for this process's exe, as an earlier run left one for a fake agent here: the
+    agent may hold names, so a client with the host's names off turns them off (verbs.Tools.holds_names)."""
+    import os
+    from reagentlive import names
+    from reagentlive.client import status
+    from reagentlive.verbs.targets import exe_stem
+    path = names.names_file(exe_stem(status.process_name(os.getpid())))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', encoding='utf-8', newline='\n') as handle:
+        handle.write('_aaa\tHealth\n')
+    return path
+
+
+@pytest.fixture
 def rows():
     return [{'a': 0x7ff600001000 + i * 16, 'name': f'Obj_{i}', 'hp': i} for i in range(3000)]
 

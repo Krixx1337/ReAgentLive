@@ -53,7 +53,7 @@ def only(fake, chunk):
     return [request for request in fake.requests if request.chunk == chunk]
 
 
-def test_start_is_one_writing_call_carrying_the_mods_files(fake, tmp_path):
+def test_start_is_one_writing_call_carrying_the_mods_files(fake, tmp_path, agent_names_file):
     answering(fake, START_CHUNK, lambda request: {'name': request.args[0], 'state': 'running', 'strikes': 0})
     helper, main = tmp_path / 'helper.lua', tmp_path / 'fly.lua'
     helper.write_text('H = 1', encoding='utf-8')
@@ -69,7 +69,7 @@ def test_start_is_one_writing_call_carrying_the_mods_files(fake, tmp_path):
     name, files, chunk, opts, wait_us = request.args
     assert (name, chunk, opts, wait_us) == ('fly', 'X = 2', {'replace': True}, 20_000_000)
     # No library, no prelude: a mod runs as it would from the mods folder, but with the host's names off
-    # (none configured here) its session turns the agent's names off first.
+    # (none configured here) and a names file the agent loads, its session turns the agent's names off first.
     assert [file['name'] for file in files[:1]] == ['names-off'] and files[0]['text'] == NAMES_OFF
     files = files[1:]
     assert len(files) == 2
