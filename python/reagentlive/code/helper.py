@@ -126,27 +126,38 @@ def _remove_unused(folder: str, keep: set[str]) -> None:
 
 def hashed_copy(source: str, folder: str | None = None) -> str:
     """`source` and its DLLs copied to `<folder>/reagentlive-code-<hash>/` once (the DLLs linked from their library
-    set); returns the copied exe's path."""
+    set); returns the copied exe's path. Another client of another build may remove this build's set or copy as
+    unused between the steps (its own start's clean-up): then the whole is made once more."""
     folder = folder or under('bin')
     os.makedirs(folder, exist_ok=True)
     libraries = _libraries(source)
-    library_set = _library_set(libraries, folder)
-    digest = hashlib.sha256(os.path.basename(library_set).encode() + bytes(1))
     with open(source, 'rb') as handle:
-        digest.update(hashlib.file_digest(handle, 'sha256').digest())
-    target = os.path.join(folder, f'reagentlive-code-{digest.hexdigest()[:16]}')
+        exe_digest = hashlib.file_digest(handle, 'sha256').digest()
+    for attempt in range(2):
+        library_set = _library_set(libraries, folder)
+        digest = hashlib.sha256(os.path.basename(library_set).encode() + bytes(1) + exe_digest)
+        target = os.path.join(folder, f'reagentlive-code-{digest.hexdigest()[:16]}')
+        exe = os.path.join(target, os.path.basename(source))
 
-    def fill(temp):
-        shutil.copyfile(source, os.path.join(temp, os.path.basename(source)))
-        for path in libraries:
-            name = os.path.basename(path)
-            try:
-                os.link(os.path.join(library_set, name), os.path.join(temp, name))
-            except OSError:
-                shutil.copyfile(os.path.join(library_set, name), os.path.join(temp, name))
-    _publish(folder, target, fill)
+        def fill(temp):
+            shutil.copyfile(source, os.path.join(temp, os.path.basename(source)))
+            for path in libraries:
+                name = os.path.basename(path)
+                try:
+                    os.link(os.path.join(library_set, name), os.path.join(temp, name))
+                except OSError:
+                    shutil.copyfile(os.path.join(library_set, name), os.path.join(temp, name))
+        try:
+            _publish(folder, target, fill)
+        except OSError:
+            if attempt:
+                raise
+            continue
+        if os.path.isfile(exe) or attempt:
+            break
+        shutil.rmtree(target, ignore_errors=True)   # its exe removed under us: made again
     _remove_unused(folder, {target, library_set})
-    return os.path.join(target, os.path.basename(source))
+    return exe
 
 
 class Helper:
