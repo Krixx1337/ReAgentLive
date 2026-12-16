@@ -6,6 +6,8 @@ ReAgentLive plugs your AI assistant straight into a running game or app. It
 doesn't guess from wikis or old forum posts: it looks inside the program
 while it runs and comes back with the real answer, in minutes.
 
+[![Watch the ReAgentLive showcase on YouTube](https://img.youtube.com/vi/4Ae5JMR1ScA/maxresdefault.jpg)](https://youtu.be/4Ae5JMR1ScA)
+
 ## What it looks like
 
 **Explore**
